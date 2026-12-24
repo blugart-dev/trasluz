@@ -139,6 +139,11 @@ struct Geometry {
     /// relative to the first voxel center.
     lower: [f64; 3],
     upper: [f64; 3],
+    /// Union footprint bounds after accounting for in-plane shear drift.
+    virtual_lower: [f64; 3],
+    virtual_upper: [f64; 3],
+    /// True when bounds and rendering use the shear-corrected virtual grid.
+    shear_corrected: bool,
     s: f64,
     assignment: AxisAssignment,
 }
@@ -189,6 +194,11 @@ pub(crate) struct ImageMapping {
     pub row_step_patient_mm: [f64; 3],
     pub pixel_axis_spacing_mm: [f64; 2],
     pub slice_positions_mm: Vec<f64>,
+    pub gantry_tilt_deg: Option<f64>,
+    pub shear_slope_mm_per_mm: Option<[f64; 2]>,
+    pub shear_corrected: bool,
+    pub slice_drift_mm: Option<Vec<[f64; 2]>>,
+    pub slice_origins_mm: Option<Vec<[f64; 3]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,11 +250,7 @@ fn validate_window(window: Window) -> Result<(), Error> {
     Ok(())
 }
 
-fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
-    prepare_geometry_with_min_spacing(volume, None)
-}
-
-fn prepare_geometry_with_min_spacing(
+fn prepare_base_geometry_with_min_spacing(
     volume: &Volume,
     min_pixel_size: Option<f64>,
 ) -> Result<Geometry, Error> {
@@ -370,15 +376,67 @@ fn prepare_geometry_with_min_spacing(
     }
 
     let assignment = assign_axes(axes);
+    let (virtual_lower, virtual_upper) = if let Some(tilt) = &volume.gantry_tilt {
+        let mut min_drift = [f64::INFINITY; 2];
+        let mut max_drift = [f64::NEG_INFINITY; 2];
+        for drift in &tilt.slice_drift_mm {
+            for axis in 0..2 {
+                min_drift[axis] = min_drift[axis].min(drift[axis]);
+                max_drift[axis] = max_drift[axis].max(drift[axis]);
+            }
+        }
+        (
+            [min_drift[0] - dx * 0.5, min_drift[1] - dy * 0.5, lower[2]],
+            [
+                max_drift[0] + volume.cols as f64 * dx - dx * 0.5,
+                max_drift[1] + volume.rows as f64 * dy - dy * 0.5,
+                upper[2],
+            ],
+        )
+    } else {
+        (lower, upper)
+    };
     Ok(Geometry {
         axes,
         counts: [volume.cols, volume.rows, volume.slices],
         spacing: [dx, dy, dz],
         lower,
         upper,
+        virtual_lower,
+        virtual_upper,
+        shear_corrected: false,
         s,
         assignment,
     })
+}
+
+fn plane_normal_axis(geometry: &Geometry, plane: Plane) -> usize {
+    let (normal_patient, _, _, _, _) = plane_definition(plane);
+    geometry.assignment.axis_of_patient[normal_patient]
+}
+
+fn prepare_geometry_for_render_with_min_spacing(
+    volume: &Volume,
+    plane: Plane,
+    is_mip: bool,
+    min_pixel_size: Option<f64>,
+) -> Result<Geometry, Error> {
+    let mut geometry = prepare_base_geometry_with_min_spacing(volume, min_pixel_size)?;
+    let normal_axis = plane_normal_axis(&geometry, plane);
+    if volume.gantry_tilt.is_some() && (is_mip || normal_axis != AXIS_K) {
+        geometry.lower = geometry.virtual_lower;
+        geometry.upper = geometry.virtual_upper;
+        geometry.shear_corrected = true;
+    }
+    Ok(geometry)
+}
+
+fn prepare_geometry_for_render(
+    volume: &Volume,
+    plane: Plane,
+    is_mip: bool,
+) -> Result<Geometry, Error> {
+    prepare_geometry_for_render_with_min_spacing(volume, plane, is_mip, None)
 }
 
 fn patient_direction(patient_axis: usize, positive: bool) -> EdgeDirection {
@@ -479,6 +537,7 @@ fn image_mapping(
     config: &PlaneConfig,
     native_index: Option<usize>,
 ) -> ImageMapping {
+    let tilt = volume.gantry_tilt.as_ref();
     let s = geometry.s;
     let h_origin = screen_axis_coordinate(geometry, config.h_axis, 0, config.h_sign);
     let v_origin = screen_axis_coordinate(geometry, config.v_axis, 0, config.v_sign);
@@ -496,6 +555,16 @@ fn image_mapping(
     origin_axis_mm[config.h_axis] = h_origin;
     origin_axis_mm[config.v_axis] = v_origin;
     origin_axis_mm[config.normal_axis] = normal_origin;
+    let voxel_origin_axis = origin_axis_mm;
+    if let Some(tilt) = tilt
+        && !geometry.shear_corrected
+        && config.normal_axis == AXIS_K
+        && let Some(k) = fixed_normal_voxel_index
+        && let Some(drift) = tilt.slice_drift_mm.get(k)
+    {
+        origin_axis_mm[AXIS_I] += drift[0];
+        origin_axis_mm[AXIS_J] += drift[1];
+    }
     let mut column_step_mm = [0.0; 3];
     column_step_mm[config.h_axis] = h_step;
     let mut row_step_mm = [0.0; 3];
@@ -537,12 +606,12 @@ fn image_mapping(
         let column_mm = if axis == config.h_axis { h_step } else { 0.0 };
         let row_mm = if axis == config.v_axis { v_step } else { 0.0 };
         let (origin, column_step, row_step) = match axis {
-            AXIS_I => (origin_axis_mm[axis] / dx, column_mm / dx, row_mm / dx),
-            AXIS_J => (origin_axis_mm[axis] / dy, column_mm / dy, row_mm / dy),
+            AXIS_I => (voxel_origin_axis[axis] / dx, column_mm / dx, row_mm / dx),
+            AXIS_J => (voxel_origin_axis[axis] / dy, column_mm / dy, row_mm / dy),
             _ => {
                 if uniform_z && z_gap != 0.0 {
                     (
-                        origin_axis_mm[axis] / z_gap,
+                        voxel_origin_axis[axis] / z_gap,
                         column_mm / z_gap,
                         row_mm / z_gap,
                     )
@@ -554,7 +623,7 @@ fn image_mapping(
                         geometry.spacing[AXIS_K].max(f64::MIN_POSITIVE)
                     };
                     (
-                        k_index_for_mm(origin_axis_mm[axis]),
+                        k_index_for_mm(voxel_origin_axis[axis]),
                         column_mm / step_source,
                         row_mm / step_source,
                     )
@@ -564,6 +633,9 @@ fn image_mapping(
         origin_voxel[axis] = origin;
         column_step_voxel[axis] = column_step;
         row_step_voxel[axis] = row_step;
+    }
+    if geometry.shear_corrected {
+        voxel_affine_exact = false;
     }
 
     ImageMapping {
@@ -586,6 +658,11 @@ fn image_mapping(
         row_step_patient_mm,
         pixel_axis_spacing_mm: [dx, dy],
         slice_positions_mm: volume.z_positions_mm.clone(),
+        gantry_tilt_deg: tilt.map(|tilt| tilt.signed_angle_deg),
+        shear_slope_mm_per_mm: tilt.map(|tilt| tilt.slope_mm_per_mm),
+        shear_corrected: geometry.shear_corrected,
+        slice_drift_mm: tilt.map(|tilt| tilt.slice_drift_mm.clone()),
+        slice_origins_mm: tilt.map(|tilt| tilt.slice_origins_mm.clone()),
     }
 }
 
@@ -679,12 +756,13 @@ fn downscale_max(
 fn capped_geometry(
     volume: &Volume,
     plane: Plane,
+    is_mip: bool,
     max_size: usize,
 ) -> Result<(Geometry, PlaneConfig), Error> {
     if max_size == 0 {
         return Err(render_error("image max_size must be at least 1 pixel"));
     }
-    let base_geometry = prepare_geometry_with_min_spacing(volume, None)?;
+    let base_geometry = prepare_geometry_for_render_with_min_spacing(volume, plane, is_mip, None)?;
     let (_, h_patient, _, v_patient, _) = plane_definition(plane);
     let h_axis = base_geometry.assignment.axis_of_patient[h_patient];
     let v_axis = base_geometry.assignment.axis_of_patient[v_patient];
@@ -714,7 +792,8 @@ fn capped_geometry(
         ));
     }
     for _ in 0..32 {
-        let geometry = prepare_geometry_with_min_spacing(volume, Some(target))?;
+        let geometry =
+            prepare_geometry_for_render_with_min_spacing(volume, plane, is_mip, Some(target))?;
         let config = plane_config(&geometry, plane)?;
         if config.width <= max_size && config.height <= max_size {
             return Ok((geometry, config));
@@ -810,7 +889,7 @@ pub(crate) fn slice_required_native_slices(
     plane: Plane,
     index: usize,
 ) -> Result<Vec<usize>, Error> {
-    let geometry = prepare_geometry(volume)?;
+    let geometry = prepare_geometry_for_render(volume, plane, false)?;
     let config = plane_config(&geometry, plane)?;
     let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
     if config.normal_axis == AXIS_K {
@@ -1047,6 +1126,218 @@ fn depth_coordinates(volume: &Volume, geometry: &Geometry, axis: usize) -> Vec<f
     }
 }
 
+fn raw_index_in_footprint(raw: f64, count: usize) -> bool {
+    raw.is_finite() && raw >= -0.5 - 1e-9 && raw <= count as f64 - 0.5 + 1e-9
+}
+
+fn bilinear_raw(volume: &Volume, i_raw: f64, j_raw: f64, k: usize, all_loaded: bool) -> f64 {
+    let make_axis_sample = |raw: f64, count: usize| -> AxisSample {
+        let max = (count - 1) as f64;
+        let clamped = if raw.is_nan() {
+            0.0
+        } else {
+            raw.clamp(0.0, max)
+        };
+        let index0 = (clamped.floor() as usize).min(count - 1);
+        let index1 = (index0 + 1).min(count - 1);
+        let fraction = if index0 == index1 {
+            0.0
+        } else {
+            clamped - index0 as f64
+        };
+        AxisSample {
+            index0,
+            index1,
+            fraction,
+        }
+    };
+    let i_pos = make_axis_sample(i_raw, volume.cols);
+    let j_pos = make_axis_sample(j_raw, volume.rows);
+    let k_pos = AxisSample {
+        index0: k,
+        index1: k,
+        fraction: 0.0,
+    };
+    sample_axes(volume, i_pos, j_pos, k_pos, all_loaded)
+}
+
+/// Sample the shear-corrected virtual volume at native-axis coordinates
+/// `[I, J, K]` in millimetres relative to the first slice origin. Native
+/// acquired pixels exist only on slice planes K; points outside a slice's
+/// acquired in-plane footprint return `None` so callers can mask them.
+fn sample_virtual(
+    volume: &Volume,
+    geometry: &Geometry,
+    coords: [f64; 3],
+    all_loaded: bool,
+) -> Option<f64> {
+    let tilt = volume.gantry_tilt.as_ref()?;
+    let k_pos = axis_sample(volume, geometry, AXIS_K, coords[AXIS_K]);
+    let sample_slice = |k: usize| -> Option<f64> {
+        let drift = tilt.slice_drift_mm.get(k)?;
+        let raw_i = (coords[AXIS_I] - drift[0]) / geometry.spacing[AXIS_I];
+        let raw_j = (coords[AXIS_J] - drift[1]) / geometry.spacing[AXIS_J];
+        if !raw_index_in_footprint(raw_i, volume.cols)
+            || !raw_index_in_footprint(raw_j, volume.rows)
+        {
+            return None;
+        }
+        Some(bilinear_raw(volume, raw_i, raw_j, k, all_loaded))
+    };
+    if k_pos.index0 == k_pos.index1 || k_pos.fraction <= 0.0 {
+        sample_slice(k_pos.index0)
+    } else if k_pos.fraction >= 1.0 {
+        sample_slice(k_pos.index1)
+    } else {
+        match (sample_slice(k_pos.index0), sample_slice(k_pos.index1)) {
+            (Some(a), Some(b)) => Some(a + (b - a) * k_pos.fraction),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+}
+
+fn sheared_depth_coordinates(
+    volume: &Volume,
+    geometry: &Geometry,
+    axis: usize,
+) -> Result<Vec<f64>, Error> {
+    if axis == AXIS_K {
+        return Ok(volume.z_positions_mm.clone());
+    }
+    let tilt = volume
+        .gantry_tilt
+        .as_ref()
+        .ok_or_else(|| render_error("missing shear metadata for corrected MIP"))?;
+    let drift_index = if axis == AXIS_I { 0 } else { 1 };
+    let count = if axis == AXIS_I {
+        volume.cols
+    } else {
+        volume.rows
+    };
+    let spacing = geometry.spacing[axis];
+    let mut min_drift = f64::INFINITY;
+    let mut max_drift = f64::NEG_INFINITY;
+    for drift in &tilt.slice_drift_mm {
+        min_drift = min_drift.min(drift[drift_index]);
+        max_drift = max_drift.max(drift[drift_index]);
+    }
+    let start = min_drift;
+    let end = max_drift + (count.saturating_sub(1)) as f64 * spacing;
+    let mut coordinates = Vec::new();
+    let mut value = start;
+    while value <= end + 1e-9 {
+        coordinates.push(value);
+        if coordinates.len() > MAX_IMAGE_DIM {
+            return Err(render_error(
+                "sheared MIP depth extent exceeds the supported sample limit",
+            ));
+        }
+        value += spacing;
+    }
+    if coordinates.last().is_none_or(|&last| last < end - 1e-9) {
+        coordinates.push(end);
+    }
+    Ok(coordinates)
+}
+
+fn render_slice_sheared(
+    volume: &Volume,
+    geometry: &Geometry,
+    config: &PlaneConfig,
+    native_index: usize,
+    window: Window,
+) -> Result<RenderedImage, Error> {
+    let total = checked_pixel_count(config.width, config.height)?;
+    let expected_samples = volume.rows * volume.cols;
+    let monochrome1 = volume.monochrome1;
+    let all_loaded = volume
+        .data
+        .iter()
+        .all(|slice| slice.raw.len() == expected_samples);
+    let fixed_normal = axis_center_coordinate(volume, geometry, config.normal_axis, native_index);
+    let h_coordinates: Vec<f64> = (0..config.width)
+        .map(|col| screen_axis_coordinate(geometry, config.h_axis, col, config.h_sign))
+        .collect();
+    let v_coordinates: Vec<f64> = (0..config.height)
+        .map(|row| screen_axis_coordinate(geometry, config.v_axis, row, config.v_sign))
+        .collect();
+    let compute_row = |row: usize, out_row: &mut [u8]| {
+        let v_coordinate = v_coordinates[row];
+        for (col, out_pixel) in out_row.iter_mut().enumerate() {
+            let mut coords = [0.0; 3];
+            coords[config.h_axis] = h_coordinates[col];
+            coords[config.v_axis] = v_coordinate;
+            coords[config.normal_axis] = fixed_normal;
+            *out_pixel = match sample_virtual(volume, geometry, coords, all_loaded) {
+                Some(value) => display_byte(window.level(value), monochrome1),
+                None => 0,
+            };
+        }
+    };
+    let pixels = parallel_rows(config.width, config.height, total, &compute_row);
+    Ok(RenderedImage {
+        width: config.width,
+        height: config.height,
+        pixels,
+    })
+}
+
+fn render_mip_sheared(
+    volume: &Volume,
+    window: Window,
+    geometry: &Geometry,
+    config: &PlaneConfig,
+) -> Result<RenderedImage, Error> {
+    let total = checked_pixel_count(config.width, config.height)?;
+    let expected_samples = volume.rows * volume.cols;
+    let monochrome1 = volume.monochrome1;
+    let all_loaded = volume
+        .data
+        .iter()
+        .all(|slice| slice.raw.len() == expected_samples);
+    let depth = sheared_depth_coordinates(volume, geometry, config.normal_axis)?;
+    if depth.is_empty() {
+        return Err(render_error("MIP has no depth samples"));
+    }
+    let h_coordinates: Vec<f64> = (0..config.width)
+        .map(|col| screen_axis_coordinate(geometry, config.h_axis, col, config.h_sign))
+        .collect();
+    let v_coordinates: Vec<f64> = (0..config.height)
+        .map(|row| screen_axis_coordinate(geometry, config.v_axis, row, config.v_sign))
+        .collect();
+    let total_samples = total.saturating_mul(depth.len());
+    let compute_row = |row: usize, out_row: &mut [u8]| {
+        let v_coordinate = v_coordinates[row];
+        for (col, out_pixel) in out_row.iter_mut().enumerate() {
+            let mut coords = [0.0; 3];
+            coords[config.h_axis] = h_coordinates[col];
+            coords[config.v_axis] = v_coordinate;
+            let mut maximum: Option<f64> = None;
+            for &depth_coordinate in &depth {
+                coords[config.normal_axis] = depth_coordinate;
+                if let Some(value) = sample_virtual(volume, geometry, coords, all_loaded) {
+                    maximum = Some(match maximum {
+                        Some(current) => current.max(value),
+                        None => value,
+                    });
+                }
+            }
+            *out_pixel = match maximum {
+                Some(value) => display_byte(window.level(value), monochrome1),
+                None => 0,
+            };
+        }
+    };
+    let pixels = parallel_rows(config.width, config.height, total_samples, &compute_row);
+    Ok(RenderedImage {
+        width: config.width,
+        height: config.height,
+        pixels,
+    })
+}
+
 fn render_slice_with_geometry(
     volume: &Volume,
     plane: Plane,
@@ -1056,6 +1347,10 @@ fn render_slice_with_geometry(
     config: &PlaneConfig,
 ) -> Result<(RenderedImage, usize), Error> {
     let native_index = canonical_plane_native_index(geometry, config, plane, index)?;
+    if geometry.shear_corrected {
+        let image = render_slice_sheared(volume, geometry, config, native_index, window)?;
+        return Ok((image, native_index));
+    }
     let total = checked_pixel_count(config.width, config.height)?;
     let expected_samples = volume.rows * volume.cols;
     let monochrome1 = volume.monochrome1;
@@ -1106,6 +1401,9 @@ fn render_mip_with_geometry(
     geometry: &Geometry,
     config: &PlaneConfig,
 ) -> Result<RenderedImage, Error> {
+    if geometry.shear_corrected {
+        return render_mip_sheared(volume, window, geometry, config);
+    }
     let total = checked_pixel_count(config.width, config.height)?;
     let depth = depth_coordinates(volume, geometry, config.normal_axis);
     if depth.is_empty() {
@@ -1212,7 +1510,7 @@ pub fn render_slice(
     window: Window,
 ) -> Result<RenderedImage, Error> {
     validate_window(window)?;
-    let geometry = prepare_geometry(volume)?;
+    let geometry = prepare_geometry_for_render(volume, plane, false)?;
     let config = plane_config(&geometry, plane)?;
     let (image, _) = render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
     Ok(image)
@@ -1222,7 +1520,7 @@ pub fn render_slice(
 /// normal axis.
 pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<RenderedImage, Error> {
     validate_window(window)?;
-    let geometry = prepare_geometry(volume)?;
+    let geometry = prepare_geometry_for_render(volume, plane, true)?;
     let config = plane_config(&geometry, plane)?;
     render_mip_with_geometry(volume, window, &geometry, &config)
 }
@@ -1235,7 +1533,7 @@ pub(crate) fn render_slice_capped(
     max_size: usize,
 ) -> Result<(RenderedImage, RenderMetadata), Error> {
     validate_window(window)?;
-    let base_geometry = prepare_geometry(volume)?;
+    let base_geometry = prepare_geometry_for_render(volume, plane, false)?;
     let base_config = plane_config(&base_geometry, plane)?;
     let (native_image, native_index) =
         render_slice_with_geometry(volume, plane, index, window, &base_geometry, &base_config)?;
@@ -1245,7 +1543,7 @@ pub(crate) fn render_slice_capped(
             render_metadata(volume, &base_geometry, &base_config, Some(native_index)),
         ));
     }
-    let (target_geometry, target_config) = capped_geometry(volume, plane, max_size)?;
+    let (target_geometry, target_config) = capped_geometry(volume, plane, false, max_size)?;
     let scale = target_geometry.s / base_geometry.s;
     let image = downscale_area(
         &native_image,
@@ -1279,7 +1577,7 @@ pub(crate) fn render_mip_capped(
     max_size: usize,
 ) -> Result<(RenderedImage, RenderMetadata), Error> {
     validate_window(window)?;
-    let base_geometry = prepare_geometry(volume)?;
+    let base_geometry = prepare_geometry_for_render(volume, plane, true)?;
     let base_config = plane_config(&base_geometry, plane)?;
     let native_image = render_mip_with_geometry(volume, window, &base_geometry, &base_config)?;
     if base_config.width <= max_size && base_config.height <= max_size {
@@ -1288,7 +1586,7 @@ pub(crate) fn render_mip_capped(
             render_metadata(volume, &base_geometry, &base_config, None),
         ));
     }
-    let (target_geometry, target_config) = capped_geometry(volume, plane, max_size)?;
+    let (target_geometry, target_config) = capped_geometry(volume, plane, true, max_size)?;
     let scale = target_geometry.s / base_geometry.s;
     let image = downscale_max(
         &native_image,

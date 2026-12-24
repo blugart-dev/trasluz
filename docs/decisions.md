@@ -1084,3 +1084,88 @@ unsupported encodings are refused with clear reasons.
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D33 — Gantry-tilted CT / sheared stack support (2026-12-24)
+
+Previously any in-plane slice-origin drift beyond the rounding tolerance was
+refused. Routine head CT uses gantry tilt (for example GE 22 degrees and
+Toshiba -21.5 degrees, about 2 mm in-plane offset per slice), so linear
+in-plane shear is now modeled explicitly. Tests were written first and observed
+RED before implementation.
+
+- **Assembly/detection (`src/volume.rs`):** after sorting by true normal
+  projection, each slice's actual origin is decomposed in the common
+  orthonormal basis `(row_dir, col_dir, normal)` into normal position
+  `z_positions_mm` and in-plane drift `(drift_row, drift_col)`. When maximum
+  drift exceeds the existing pixel/rounding tolerance (`max(1e-3 mm,
+  0.03*min(pixel_spacing), 0.01 mm)`), a least-squares single-shear slope
+  through the first slice is fitted (`drift = slope * z`). If any slice
+  residual exceeds that tolerance, assembly fails as irregular offsets (no
+  single gantry-tilt shear). Small in-tolerance residual stacks take the
+  original non-tilted path, preserving all existing output bytes and pins.
+- **True positions:** `Volume` stores a `GantryTilt` with signed angle,
+  magnitude, slope in `[row_dir, col_dir]` mm/mm, actual per-slice drifts, and
+  actual sorted ImagePositionPatient origins. `probe.patient_mm` for a tilted
+  stack is the true slice origin plus native in-plane voxel offsets. Variable
+  slice spacing with tilt is fitted/positioned using true normal positions
+  (never compressed to index spacing); missing/non-uniform warnings continue
+  to work alongside the tilt warning.
+- **Tilt warnings:** a linear shear appends a warning such as
+  `gantry tilt 22.000 degrees (magnitude 22.000 degrees): slice origins drift
+  in-plane at 0.400 mm per mm along the slice normal; axial slices remain
+  acquired pixels, coronal/sagittal/MIP views are shear-corrected by in-plane
+  interpolation`. The signed angle follows the dominant drift component along
+  row_dir/col_dir; both signed and magnitude values are printed to three
+  decimals. `series` summaries, CLI `slice`/`mip` stderr, and MCP render
+  metadata `warnings` all carry it automatically from volume warnings.
+- **Native acquired slices:** axial slices (plane normal = native slice axis K)
+  keep the original acquired-grid rendering path unchanged: no in-plane shear
+  resampling, no background masking, and pixel values are acquired pixels
+  (windowed as usual). Probe values and ROI statistics likewise stay on
+  untouched native slices.
+- **Shear-corrected views (`src/render.rs`):** for tilted stacks, coronal,
+  sagittal, and all MIP views use a virtual unsheared grid. Each sampled point
+  `(I,J,K)` corresponds to acquired slice `k` at raw coordinates
+  `((I - drift_row[k])/dx, (J - drift_col[k])/dy)` with bilinear in-plane
+  interpolation; an in-plane footprint check (`[-0.5, count-0.5]`) rejects
+  points outside acquired data. Coronal/sagittal vertical interpolation across
+  true normal positions uses available valid slices; MIP skips invalid samples
+  entirely (never treats background as a value and never clamps outside data
+  into the max). Output footprint bounds along I/J are the union of all shifted
+  acquired slice footprints (`min/max drift + count*spacing`), so nothing is
+  cropped; MIP depth coordinates along a sheared in-plane normal span the union
+  of shifted slice centers. Outside-data pixels are background `0`; MONOCHROME1
+  inversion/windowing is not applied to background. Native axial slice output
+  sizes/grids and canonical plane index rules/ranges remain as documented;
+  axial/coronal/sagittal ordering and screen orientation rules are unchanged.
+  Non-tilted volumes take the original render functions byte-for-byte.
+- **Mapping (`src/render.rs`, `src/mcp.rs`):** native tilted axial slice
+  mapping keeps acquired voxel indices and adds that slice's actual drift to
+  patient mapping (`origin_patient_mm` is the true pixel patient position).
+  Tilted render metadata additionally includes `gantry_tilt_deg`,
+  `shear_slope_mm_per_mm`, `shear_corrected`, `slice_drift_mm`,
+  `slice_origins_mm`, and `background_outside_data` (only when tilted, so
+  non-tilted metadata JSON stays unchanged). Corrected views map through the
+  virtual grid with `voxel_affine_exact: false` to flag the slice-dependent
+  raw-voxel conversion.
+- **Tests added/updated:** volume assembly/probe/true positions for positive and
+  negative shear, variable spacing with tilt, irregular offsets refused, and the
+  previous 2-slice "real shear refused" test updated to distinguish linear
+  shear (accepted) from irregular offsets (refused); render tests for untouched
+  native axial slices, shear-corrected sagittal/coronal in-plane interpolation
+  along both axes, background masking, MIP gap masking/no clamping, and
+  corrected coronal/sagittal MIPs; CLI series/probe/axial slice/MIP/coronal/
+  sagittal warnings and output extent tests; MCP tilt warning, true probe
+  patient positions, and axial per-slice mapping test.
+
+## D34 — Verification record after gantry-tilt support (2026-12-24)
+
+- `cargo test --offline` passed: 122 integration tests across CLI (19), MCP
+  (12), JPEG Lossless (11), parser (18), RLE (6), sequences (7), rendering
+  (24), render pinning (2), and volume assembly (23); 0 failed, 2 ignored
+  (opt-in release perf/profile tests).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- Non-tilted render pins and CLI PNG pins stayed byte-identical. No new
+  dependencies and no git commands were used.

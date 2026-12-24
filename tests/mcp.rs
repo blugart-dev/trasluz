@@ -1898,3 +1898,92 @@ fn mcp_render_metadata_reports_volume_warnings() {
     }
     session.finish();
 }
+
+#[test]
+fn mcp_tilted_series_warns_and_reports_true_mapping_and_probe_positions() {
+    let root = TempDir::new("mcp_tilted");
+    let uid = "1.2.3.971.1";
+    for k in 0..2usize {
+        let samples: Vec<i32> = (0..6)
+            .map(|i| (k * 30 + (i / 3) * 10 + (i % 3)) as i32)
+            .collect();
+        let mut spec = explicit_spec(
+            uid,
+            2,
+            3,
+            samples,
+            [1.0, 1.0],
+            [10.0, 20.0 + 2.0 * k as f64, 30.0 + 5.0 * k as f64],
+        );
+        spec.slice_spacing_hint = Some(5.0);
+        root.write(&format!("tilted/{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+    let probe = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "tilted",
+            "series_uid": uid,
+            "x": 1,
+            "y": 1,
+            "z": 1
+        }),
+    );
+    assert!(probe.get("isError").is_none(), "probe error: {probe:?}");
+    let probe_json = content_json(&probe);
+    assert_eq!(probe_json["value"], json!(41.0));
+    assert_eq!(probe_json["patient_mm"], json!([11.0, 23.0, 35.0]));
+
+    let render = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "tilted",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 1,
+            "window": "127.5,255"
+        }),
+    );
+    assert!(render.get("isError").is_none(), "render error: {render:?}");
+    let (meta, _) = content_png(&render);
+    let warnings = meta["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings.iter().any(|warning| {
+            let text = warning.as_str().unwrap_or("").to_lowercase();
+            text.contains("gantry tilt") && text.contains("21.801")
+        }),
+        "metadata warnings: {warnings:?}"
+    );
+    let mapping = &meta["image_mapping"];
+    assert_eq!(mapping["origin_voxel"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(mapping["column_step_voxel"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(mapping["row_step_voxel"], json!([0.0, 1.0, 0.0]));
+    assert_eq!(mapping["origin_patient_mm"], json!([10.0, 22.0, 35.0]));
+    assert_eq!(mapping["column_step_patient_mm"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(mapping["row_step_patient_mm"], json!([0.0, 1.0, 0.0]));
+    assert_eq!(mapping["shear_corrected"], json!(false));
+    let tilt_deg = mapping["gantry_tilt_deg"].as_f64().expect("tilt angle");
+    assert!((tilt_deg - (0.4f64).atan().to_degrees()).abs() < 1e-9);
+
+    let coronal = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "tilted",
+            "series_uid": uid,
+            "plane": "coronal",
+            "index": 0,
+            "window": "127.5,255"
+        }),
+    );
+    assert!(
+        coronal.get("isError").is_none(),
+        "coronal error: {coronal:?}"
+    );
+    let (coronal_meta, _) = content_png(&coronal);
+    assert_eq!(
+        coronal_meta["image_mapping"]["shear_corrected"],
+        json!(true)
+    );
+    session.finish();
+}

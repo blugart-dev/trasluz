@@ -1865,3 +1865,151 @@ fn cli_skips_palette_color_and_modality_lut_with_clear_reasons() {
         assert!(String::from_utf8_lossy(&probe.stderr).contains("skipped"));
     }
 }
+
+#[test]
+fn cli_sheared_series_warns_probes_true_positions_and_renders() {
+    let dir = TempDir::new("cli_sheared");
+    let uid = "1.2.3.970.1";
+    let rows = 2usize;
+    let cols = 3usize;
+    for k in 0..3usize {
+        let samples: Vec<i32> = (0..rows * cols)
+            .map(|i| (k * 30 + (i / cols) * 10 + (i % cols)) as i32)
+            .collect();
+        let mut slice = spec(
+            uid,
+            "CT",
+            rows as u16,
+            cols as u16,
+            samples,
+            [1.0, 1.0],
+            [10.0, 20.0 + 2.0 * k as f64, 30.0 + 5.0 * k as f64],
+        );
+        slice.slice_spacing_hint = Some(5.0);
+        dir.write(&format!("s_{k}.dcm"), &image_bytes(&slice));
+    }
+    let series_output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        series_output.status.success(),
+        "series stderr: {}",
+        String::from_utf8_lossy(&series_output.stderr)
+    );
+    let series_json: Value = serde_json::from_slice(&series_output.stdout).expect("series JSON");
+    let warnings = series_json["series"][0]["warnings"]
+        .as_array()
+        .expect("series warnings");
+    assert!(
+        warnings.iter().any(|warning| {
+            let lower = warning.as_str().unwrap_or("").to_lowercase();
+            lower.contains("gantry tilt") && lower.contains("21.801")
+        }),
+        "series warnings should include gantry tilt 21.801: {warnings:?}"
+    );
+
+    let probe_output = voxel(&[
+        s("probe"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(uid),
+        s("--voxel"),
+        s("1,1,1"),
+    ]);
+    assert!(
+        probe_output.status.success(),
+        "probe stderr: {}",
+        String::from_utf8_lossy(&probe_output.stderr)
+    );
+    let probe_json: Value = serde_json::from_slice(&probe_output.stdout).expect("probe JSON");
+    assert_eq!(probe_json["value"], json!(41.0));
+    assert_eq!(probe_json["patient_mm"], json!([11.0, 23.0, 35.0]));
+
+    let axial_out = dir.path().join("axial.png");
+    let axial_output = voxel(&[
+        s("slice"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(uid),
+        s("--plane"),
+        s("axial"),
+        s("--index"),
+        s("1"),
+        s("--window"),
+        s("127.5,255"),
+        s("--out"),
+        path_arg(&axial_out),
+    ]);
+    assert!(
+        axial_output.status.success(),
+        "slice stderr: {}",
+        String::from_utf8_lossy(&axial_output.stderr)
+    );
+    let axial_stderr = String::from_utf8_lossy(&axial_output.stderr).to_lowercase();
+    assert!(
+        axial_stderr.contains("warning")
+            && axial_stderr.contains("gantry tilt")
+            && axial_stderr.contains("21.801"),
+        "slice stderr should carry gantry tilt warning: {axial_stderr}"
+    );
+    let (width, height, _, _, pixels) = decode_png(&std::fs::read(&axial_out).expect("axial PNG"));
+    assert_eq!((width, height), (3, 2));
+    assert_eq!(
+        pixels,
+        vec![30, 31, 32, 40, 41, 42],
+        "native axial slice must be acquired pixels untouched"
+    );
+
+    let mip_out = dir.path().join("mip.png");
+    let mip_output = voxel(&[
+        s("mip"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(uid),
+        s("--plane"),
+        s("axial"),
+        s("--window"),
+        s("127.5,255"),
+        s("--out"),
+        path_arg(&mip_out),
+    ]);
+    assert!(
+        mip_output.status.success(),
+        "mip stderr: {}",
+        String::from_utf8_lossy(&mip_output.stderr)
+    );
+    let mip_stderr = String::from_utf8_lossy(&mip_output.stderr).to_lowercase();
+    assert!(mip_stderr.contains("gantry tilt") && mip_stderr.contains("21.801"));
+    let (width, height, _, _, _) = decode_png(&std::fs::read(&mip_out).expect("mip PNG"));
+    assert_eq!(
+        (width, height),
+        (3, 6),
+        "corrected axial MIP extent includes all shifted slice footprints"
+    );
+
+    for plane in ["coronal", "sagittal"] {
+        let out = dir.path().join(format!("{plane}.png"));
+        let output = voxel(&[
+            s("slice"),
+            dir_arg(dir.path()),
+            s("--series"),
+            s(uid),
+            s("--plane"),
+            s(plane),
+            s("--index"),
+            s("0"),
+            s("--window"),
+            s("127.5,255"),
+            s("--out"),
+            path_arg(&out),
+        ]);
+        assert!(
+            output.status.success(),
+            "{plane} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .to_lowercase()
+                .contains("gantry tilt")
+        );
+    }
+}

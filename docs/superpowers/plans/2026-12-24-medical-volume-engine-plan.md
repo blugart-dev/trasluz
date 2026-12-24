@@ -291,3 +291,21 @@
   2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
   -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
   crates.
+
+## Gantry-Tilt / Sheared Stack Support Addendum (2026-12-24)
+
+- **Tests first:** added failing regression tests across `tests/volume.rs`,
+  `tests/render.rs`, `tests/cli.rs`, and `tests/mcp.rs`; observed RED for
+  sheared assembly/probe/warnings, corrected renders/background masking,
+  irregular-offset refusal, variable-spacing true positioning, CLI, and MCP.
+- **Implemented:** linear-shear detection/fitting with irregular-offset refusal
+  and true per-slice origins; signed/magnitude gantry tilt warnings across
+  series/CLI/MCP; untouched native axial slices/probe/ROI data; virtual
+  shear-corrected in-plane bilinear rendering for coronal/sagittal/MIP with
+  union extents, background `0` masking, and MIP invalid-sample skipping;
+  variable-spacing true position support; shear-aware mapping metadata;
+  non-tilted path left byte-identical.
+- **Current verification (D34):** `cargo test --offline` — exit 0, 122 passed,
+  2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
+  -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
+  crates.

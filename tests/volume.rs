@@ -597,16 +597,183 @@ fn rounded_oblique_and_real_world_ipp_tolerances_assemble_but_real_shear_is_refu
         .expect("tiny rounding residual on sub-mm pixels must assemble");
     assert_eq!(ge_volume.slices, 3);
 
-    // A genuine shear is still rejected.
+    // A genuine linear shear is now assembled as gantry tilt.
     let shear = |z: f64, x: f64, value: i32| {
         base_spec(SERIES_A, 1, 1, vec![value], [0.47, 0.47], [x, 0.0, z])
     };
-    let err = assemble_specs(&[shear(0.0, 0.0, 1), shear(2.0, 0.4, 2)])
-        .expect_err("real shear must remain refused");
+    let tilted = assemble_specs(&[shear(0.0, 0.0, 1), shear(2.0, 0.4, 2), shear(4.0, 0.8, 3)])
+        .expect("linear shear is gantry tilt");
+    assert!(
+        tilted
+            .warnings
+            .iter()
+            .any(|warning| warning.to_lowercase().contains("gantry tilt")),
+        "warnings: {:?}",
+        tilted.warnings
+    );
+
+    // Irregular offsets that no single shear explains are still refused.
+    let err = assemble_specs(&[shear(0.0, 0.0, 1), shear(2.0, 0.4, 2), shear(4.0, 0.4, 3)])
+        .expect_err("irregular in-plane offsets must remain refused");
     assert!(matches!(err, Error::Geometry(_)));
     let message = err.to_string().to_lowercase();
     assert!(
-        message.contains("gantry tilt") || message.contains("in-plane"),
+        message.contains("gantry tilt")
+            && message.contains("in-plane")
+            && (message.contains("irregular") || message.contains("single")),
+        "message: {err}"
+    );
+}
+
+#[test]
+fn sheared_stack_assembles_with_true_probe_positions_and_tilt_warning() {
+    let rows = 3u16;
+    let cols = 4u16;
+    let spacing_y = 1.0;
+    let slice_spacing = 5.0;
+    let in_plane_offset = 2.0;
+    let origin = [10.0, 20.0, 30.0];
+    let make = |k: usize, offset: f64| {
+        let mut spec = base_spec(
+            SERIES_A,
+            rows,
+            cols,
+            (0..usize::from(rows) * usize::from(cols))
+                .map(|i| (k * 10 + i) as i32)
+                .collect(),
+            [spacing_y, 1.0],
+            [
+                origin[0],
+                origin[1] + offset * k as f64,
+                origin[2] + slice_spacing * k as f64,
+            ],
+        );
+        spec.slice_spacing_hint = Some(slice_spacing);
+        spec
+    };
+    let volume = assemble_specs(&[
+        make(0, in_plane_offset),
+        make(1, in_plane_offset),
+        make(2, in_plane_offset),
+    ])
+    .expect("sheared stack must assemble");
+    assert_eq!(volume.slices, 3);
+    assert_eq!(volume.z_positions_mm, vec![0.0, 5.0, 10.0]);
+    let expected_angle = (in_plane_offset / slice_spacing).atan().to_degrees();
+    assert!(
+        volume.warnings.iter().any(|warning| {
+            let lower = warning.to_lowercase();
+            lower.contains("gantry tilt") && warning.contains(&format!("{expected_angle:.3}"))
+        }),
+        "warnings should include gantry tilt angle {expected_angle:.3}: {:?}",
+        volume.warnings
+    );
+
+    assert_eq!(volume.probe(0, 0, 0).unwrap().patient_mm, origin);
+    // Slice 1 has ImagePositionPatient [10, 22, 35]. Voxel (1, 2, 1) is at
+    // x=+1 mm, y=+2 mm from that true slice origin in the acquired slice plane.
+    let probe = volume.probe(1, 2, 1).unwrap();
+    assert_eq!(probe.patient_mm, [11.0, 24.0, 35.0]);
+    assert_eq!(probe.value, 10.0 + (2 * usize::from(cols) + 1) as f64);
+    let probe2 = volume.probe(2, 1, 2).unwrap();
+    assert_eq!(probe2.patient_mm, [12.0, 25.0, 40.0]);
+    assert_eq!(probe2.value, 20.0 + (usize::from(cols) + 2) as f64);
+
+    // Negative drift reports a signed negative angle as well as its magnitude.
+    let volume_neg = assemble_specs(&[
+        make(0, -in_plane_offset),
+        make(1, -in_plane_offset),
+        make(2, -in_plane_offset),
+    ])
+    .expect("negative sheared stack must assemble");
+    assert!(
+        volume_neg.warnings.iter().any(|warning| {
+            warning.to_lowercase().contains("gantry tilt")
+                && warning.contains(&format!("-{expected_angle:.3}"))
+        }),
+        "warnings should include signed negative gantry tilt: {:?}",
+        volume_neg.warnings
+    );
+    assert_eq!(
+        volume_neg.probe(0, 1, 2).unwrap().patient_mm,
+        [10.0, 17.0, 40.0]
+    );
+}
+
+#[test]
+fn sheared_stack_with_variable_spacing_uses_true_slice_positions() {
+    let in_plane_slope = 0.4;
+    let z_positions = [0.0, 2.0, 5.0];
+    let origin = [100.0, 200.0, 300.0];
+    let specs: Vec<ImageSpec> = z_positions
+        .iter()
+        .enumerate()
+        .map(|(k, &z)| {
+            let mut spec = base_spec(
+                SERIES_A,
+                2,
+                2,
+                vec![k as i32 + 1, k as i32 + 2, k as i32 + 3, k as i32 + 4],
+                [1.0, 1.0],
+                [origin[0], origin[1] + in_plane_slope * z, origin[2] + z],
+            );
+            spec.slice_spacing_hint = Some(2.0);
+            spec
+        })
+        .collect();
+    let volume = assemble_specs(&specs).expect("variable-spacing sheared stack must assemble");
+    assert_eq!(volume.z_positions_mm, vec![0.0, 2.0, 5.0]);
+    assert!(
+        volume
+            .warnings
+            .iter()
+            .any(|warning| warning.to_lowercase().contains("gantry tilt")),
+        "warnings: {:?}",
+        volume.warnings
+    );
+    for (k, &z) in z_positions.iter().enumerate() {
+        let expected = [
+            origin[0] + 1.0,
+            origin[1] + in_plane_slope * z + 1.0,
+            origin[2] + z,
+        ];
+        let probe = volume.probe(1, 1, k).unwrap();
+        for (axis, &wanted) in expected.iter().enumerate() {
+            assert_approx(
+                probe.patient_mm[axis],
+                wanted,
+                1e-9,
+                "variable-spacing tilted probe axis",
+            );
+        }
+    }
+}
+
+#[test]
+fn irregular_positive_in_plane_offsets_are_refused() {
+    let make = |z: f64, drift: f64, value: i32| {
+        base_spec(
+            SERIES_A,
+            1,
+            1,
+            vec![value],
+            [1.0, 1.0],
+            [5.0, 7.0 + drift, 9.0 + z],
+        )
+    };
+    let err = assemble_specs(&[
+        make(0.0, 0.0, 1),
+        make(2.0, 1.4, 2),
+        make(4.0, 1.0, 3),
+        make(6.0, 4.2, 4),
+    ])
+    .expect_err("non-linear offsets must be refused");
+    assert!(matches!(err, Error::Geometry(_)));
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("gantry tilt")
+            && message.contains("in-plane")
+            && (message.contains("irregular") || message.contains("single")),
         "message: {err}"
     );
 }

@@ -67,8 +67,9 @@ Writes compact JSON to stdout:
     are skipped with clear unsupported reasons.
   - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
     parsed series refused during assembly for geometry/format reasons
-    (inconsistent orientation such as a mixed localizer, gantry tilt,
-    duplicates, inconsistent spacing/dimensions/modality, multi-frame, etc.).
+    (inconsistent orientation such as a mixed localizer, irregular in-plane
+    offsets that do not fit a single gantry-tilt shear, duplicates,
+    inconsistent spacing/dimensions/modality, multi-frame, etc.).
   - `file` is the base file name inside `<dir>`. File-level entries are ordered
     by file name, followed by series-level entries ordered by UID. Directory
     entries (subdirectories) are reported as skipped files because scanning is
@@ -158,7 +159,9 @@ Writes JSON:
   `RescaleIntercept`.
 - `patient_mm` is in DICOM patient coordinates (LPS: X left, Y posterior,
   Z superior), relative to the first sorted slice's `ImagePositionPatient`
-  and using the actual slice positions along the slice normal.
+  and using the actual slice positions along the slice normal. For a sheared
+  (gantry-tilted) stack, `patient_mm` is the voxel's true position on its own
+  acquired slice, including that slice's in-plane origin drift.
 
 ### Errors
 
@@ -264,7 +267,15 @@ Render JSON text includes:
   `patient_mm = origin_patient_mm + col*column_step_patient_mm +
   row*row_step_patient_mm`. When `voxel_affine_exact` is false (a non-uniform
   slice stack used as a screen axis), map through `origin_axis_mm`/steps and
-  `slice_positions_mm` instead.
+  `slice_positions_mm` instead. For gantry-tilted volumes, additional fields
+  describe the shear: `gantry_tilt_deg`, `shear_slope_mm_per_mm`,
+  `shear_corrected` (false for native axial slices, true for corrected
+  coronal/sagittal/MIP views), `slice_drift_mm`, `slice_origins_mm`, and
+  `background_outside_data`. Native axial slice mapping maps image pixels to
+  acquired voxel indices and reports true patient positions including that
+  slice's drift. Corrected views map through the shear-corrected virtual grid;
+  `voxel_affine_exact` is false there because converting virtual coordinates
+  back to acquired raw voxels involves the slice-dependent shear.
 
 Window names (case-insensitive; `soft_tissue`/`soft tissue` accepted):
 
@@ -371,15 +382,17 @@ clients; there is no authentication, TLS, or write tool.
   axis closest to the slice axis (superior +Z for axial stacks, +Y for
   coronal stacks, +X for sagittal stacks; oblique stacks follow the assigned
   patient axis). Duplicate slices and real in-plane drift (gantry tilt /
-  sheared stack) are refused; inconsistent geometry, spacing, dimensions,
-  orientation, or modality are refused (a mixed-orientation 3-plane localizer
-  reports mixed orientations, not a spacing hint error). The in-plane drift
-  tolerance is proportional to pixel size and coordinate rounding (3% of the
-  smaller pixel spacing with a 0.01 mm rounding allowance), so rounded valid
-  oblique/GE stacks assemble while real shear remains refused. Enhanced
-  multi-frame objects with per-frame/shared functional groups are rejected with
-  an explicit multi-frame-not-supported reason rather than “missing
-  PixelSpacing”.
+  sheared stack) are supported when all slice origins fit a single linear
+  in-plane drift versus true slice-normal position. The drift tolerance is
+  proportional to pixel size and coordinate rounding (3% of the smaller pixel
+  spacing with a 0.01 mm rounding allowance), so rounded valid oblique/GE
+  stacks assemble. Irregular offsets that no single shear explains are
+  refused with a clear gantry-tilt/shear error. Inconsistent geometry,
+  spacing, dimensions, orientation, or modality are refused (a
+  mixed-orientation 3-plane localizer reports mixed orientations, not a
+  spacing hint error). Enhanced multi-frame objects with per-frame/shared
+  functional groups are rejected with an explicit multi-frame-not-supported
+  reason rather than “missing PixelSpacing”.
 - **Gaps:** the nominal slice spacing uses `SpacingBetweenSlices` when
   consistent with the actual slice positions, otherwise the typical (median)
   actual gap. Invalid non-positive `SliceThickness`/`SpacingBetweenSlices`
@@ -388,12 +401,19 @@ clients; there is no authentication, TLS, or write tool.
   positions are preserved for probing and interpolation; the missing gap is
   not collapsed. `slice`/`mip` print volume warnings to stderr, and MCP render
   metadata includes them in `warnings`.
-- **Tilt warning:** compute the maximum angle between the three volume axes
+- **Tilt warnings:** compute the maximum angle between the three volume axes
   and their assigned patient axes. If that maximum exceeds 0.5 degrees (with a
   small `1e-6` degree tolerance), append a warning containing the angle to
   three decimal places, for example:
   `volume is tilted 2.000 degrees from the patient axes (maximum axis
-  deviation exceeds the 0.5 degree threshold)`.
+  deviation exceeds the 0.5 degree threshold)`. A linear in-plane slice-origin
+  drift (gantry tilt) additionally adds a warning with the signed angle and
+  its magnitude to three decimal places, for example
+  `gantry tilt 22.000 degrees (magnitude 22.000 degrees): slice origins drift
+  in-plane at 0.400 mm per mm along the slice normal; axial slices remain
+  acquired pixels, coronal/sagittal/MIP views are shear-corrected by in-plane
+  interpolation`. Both `series` and MCP render metadata include these
+  warnings; CLI `slice`/`mip` write them to stderr.
 - **Screen orientation:** radiological convention, independent of sign flips
   or 90-degree in-plane axis swaps in `ImageOrientationPatient`, and independent
   of whether the volume was acquired axially, sagittally, coronally, or
@@ -412,6 +432,24 @@ clients; there is no authentication, TLS, or write tool.
   gaps are interpolated across their real physical span. Native-grid-aligned
   output samples reproduce native values exactly, and a small tilt does not
   add a rotation interpolation.
+  - **Native axial (acquired) slices** stay untouched: no shear resampling or
+    data masking is applied, so their pixels are the acquired pixels (same as
+    an unsheared volume).
+  - **Gantry-tilted coronal, sagittal, and MIP views** are corrected by
+    resampling each slice in-plane (bilinear interpolation) in a virtual
+    unsheared volume grid, using the actual per-slice in-plane drift and true
+    slice-normal positions (so variable slice spacing combined with tilt stays
+    at true positions). Output extents cover the union of shifted acquired
+    footprints so no data is cropped. Points outside every acquired slice's
+    in-plane footprint are shown as background `0` and are never treated as
+    data (MIP maxima skip invalid samples instead of clamping/using
+    background). Coronal/sagittal slice indices/ranges, canonical ordering,
+    and screen orientation rules stay as documented; native axial slice
+    indices remain the sorted acquired slices.
+  - `probe` values and ROI statistics always use the untouched acquired native
+    slices; `probe.patient_mm` and oblique/native-slice mappings include the
+    true per-slice origin drift. Non-tilted volumes take the original
+    rendering path and remain byte-identical, verified by pin tests.
 - **PNG:** 8-bit grayscale, no ancillary metadata, deterministic bytes for the
   same input and dependency version. Rendered images are capped at 16384
   pixels per dimension and 33,554,432 pixels total.
@@ -499,7 +537,10 @@ the CLI PNG pin test.
   acquisitions. Reslicing stays along the volume's own axes; it does not
   perform a patient-space rotation interpolation to produce a plane strictly
   between volume axes. Near 45-degree axis-assignment ties use the documented
-  lexicographic rule. Gantry tilt is refused, not corrected. Duplicate slices
+  lexicographic rule. A gantry-tilted stack encoded as linear in-plane drift
+  of slice origins with consistent orientation is supported (warned with tilt
+  angle, with corrected coronal/sagittal/MIP views); irregular offsets that no
+  single shear explains are refused, not corrected. Duplicate slices
   are refused, not resolved. In directory scans these series-level refusals
   appear in `skipped` with the UID and reason, and selecting that UID fails
   with the same reason. Missing slices are warned about and interpolated
@@ -509,10 +550,15 @@ the CLI PNG pin test.
   Slice thickness/overlap, irregular acquisition gaps beyond the
   nominal-spacing heuristic, and slice-to-slice motion are not modeled.
 - **Rendering:** no GPU, no patient-space oblique/curved reformatting, no volume
-  rendering, no alternative interpolation kernels (clamped trilinear only for
-  native rendering; MCP downscaling adds area-weighted slice averaging and
+  rendering, no alternative interpolation kernels (clamped trilinear for
+  native rendering, bilinear in-plane interpolation for gantry-shear
+  correction; MCP downscaling adds area-weighted slice averaging and
   max-preserving MIP pooling), no window presets in the CLI (MCP has named
-  presets and auto windowing), and no annotation/scale overlays.
+  presets and auto windowing), and no annotation/scale overlays. Gantry-tilt
+  correction models a single linear shear of slice origins with consistent
+  orientation; it is not a general non-affine motion correction, and pixels
+  outside acquired slice footprints are background rather than extrapolated
+  data. Native axial slices are never shear-resampled.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
   malformed RLE/JPEG, bad JPEG Huffman tables, truncated JPEG scans, JPEG/DICOM

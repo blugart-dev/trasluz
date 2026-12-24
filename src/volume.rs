@@ -155,6 +155,25 @@ pub struct SliceData {
     pub intercept: f64,
 }
 
+/// Linear in-plane drift of slice origins (gantry tilt) that can be corrected
+/// by resampling in-plane for non-native planes and MIPs.
+#[derive(Debug, Clone)]
+pub struct GantryTilt {
+    /// Signed tilt angle in degrees (sign follows the dominant in-plane drift
+    /// component along row_dir/col_dir; magnitude is `angle_deg`).
+    pub signed_angle_deg: f64,
+    /// Magnitude of the tilt angle in degrees, `atan(|slope|)`.
+    pub angle_deg: f64,
+    /// In-plane displacement per millimetre along the slice normal, in
+    /// `[row_dir, col_dir]` (native I/J) coordinates.
+    pub slope_mm_per_mm: [f64; 2],
+    /// Actual per-sorted-slice in-plane drift relative to the first slice,
+    /// in `[row_dir, col_dir]` mm.
+    pub slice_drift_mm: Vec<[f64; 2]>,
+    /// Actual sorted ImagePositionPatient for each slice.
+    pub slice_origins_mm: Vec<[f64; 3]>,
+}
+
 /// Assembled volume in sorted slice order.
 #[derive(Debug, Clone)]
 pub struct Volume {
@@ -175,6 +194,8 @@ pub struct Volume {
     pub normal: [f64; 3],
     /// Actual slice positions along `normal`, relative to the first slice.
     pub z_positions_mm: Vec<f64>,
+    /// Present when the stack has a linear in-plane shear (gantry tilt).
+    pub gantry_tilt: Option<GantryTilt>,
     pub data: Vec<SliceData>,
 }
 
@@ -380,6 +401,21 @@ impl Volume {
     /// Patient-space position (LPS, millimetres) of integer voxel indices.
     pub fn patient_mm(&self, x: usize, y: usize, z: usize) -> Result<[f64; 3], Error> {
         self.validate_voxel(x, y, z)?;
+        if let Some(tilt) = &self.gantry_tilt {
+            let dx = self.spacing_mm[2];
+            let dy = self.spacing_mm[1];
+            let mut point = *tilt
+                .slice_origins_mm
+                .get(z)
+                .ok_or_else(|| geometry_error("slice origin is missing"))?;
+            point = add_scaled(point, self.row_dir, x as f64 * dx);
+            point = add_scaled(point, self.col_dir, y as f64 * dy);
+            return Ok([
+                clean_zero(point[0]),
+                clean_zero(point[1]),
+                clean_zero(point[2]),
+            ]);
+        }
         let z_position = self
             .z_positions_mm
             .get(z)
@@ -568,25 +604,82 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     let origin = images[first_index].image_position;
     let first_projection = projections[first_index];
     let mut z_positions_mm = Vec::with_capacity(order.len());
+    let mut slice_drift_mm = Vec::with_capacity(order.len());
+    let mut slice_origins_mm = Vec::with_capacity(order.len());
+    let tilt_tolerance = TILT_EPS.max(0.03 * dx.min(dy)).max(TILT_ROUNDING_EPS);
+    let mut max_drift = 0.0_f64;
     for &index in &order {
         let difference = sub(images[index].image_position, origin);
-        let normal_component = dot(difference, oriented_normal);
-        let in_plane = [
-            difference[0] - oriented_normal[0] * normal_component,
-            difference[1] - oriented_normal[1] * normal_component,
-            difference[2] - oriented_normal[2] * normal_component,
-        ];
-        let in_plane_offset = norm(in_plane);
-        let tilt_tolerance = TILT_EPS.max(0.03 * dx.min(dy)).max(TILT_ROUNDING_EPS);
-        if in_plane_offset > tilt_tolerance {
-            return Err(geometry_error(format!(
-                "gantry tilt or non-orthogonal slice stack detected: slice at {:.3} mm along normal has {:.4} mm in-plane offset; refusing to assemble",
-                normal_component, in_plane_offset
-            )));
-        }
+        let drift_row = dot(difference, row0);
+        let drift_col = dot(difference, col0);
+        max_drift = max_drift.max(drift_row.hypot(drift_col));
         let z = projections[index] - first_projection;
         z_positions_mm.push(if z == 0.0 { 0.0 } else { z });
+        slice_drift_mm.push([drift_row, drift_col]);
+        slice_origins_mm.push(images[index].image_position);
     }
+
+    let gantry_tilt = if max_drift > tilt_tolerance {
+        let denominator: f64 = z_positions_mm.iter().map(|z| z * z).sum();
+        if !denominator.is_finite() || denominator <= 0.0 {
+            return Err(geometry_error(
+                "gantry tilt shear cannot be fitted because slice positions are degenerate",
+            ));
+        }
+        let slope_row: f64 = z_positions_mm
+            .iter()
+            .zip(&slice_drift_mm)
+            .map(|(z, drift)| z * drift[0])
+            .sum::<f64>()
+            / denominator;
+        let slope_col: f64 = z_positions_mm
+            .iter()
+            .zip(&slice_drift_mm)
+            .map(|(z, drift)| z * drift[1])
+            .sum::<f64>()
+            / denominator;
+        if !slope_row.is_finite() || !slope_col.is_finite() {
+            return Err(geometry_error(
+                "gantry tilt shear fit produced non-finite slope; refusing to assemble",
+            ));
+        }
+        let mut max_residual = 0.0_f64;
+        let mut worst_z = 0.0_f64;
+        for (z, drift) in z_positions_mm.iter().zip(&slice_drift_mm) {
+            let residual = (drift[0] - slope_row * z).hypot(drift[1] - slope_col * z);
+            if residual > max_residual {
+                max_residual = residual;
+                worst_z = *z;
+            }
+        }
+        if max_residual > tilt_tolerance {
+            return Err(geometry_error(format!(
+                "irregular in-plane slice offsets do not fit a single gantry tilt shear: slice at {:.3} mm along normal has {:.4} mm residual in-plane offset; refusing to assemble",
+                worst_z, max_residual
+            )));
+        }
+        let angle_deg = slope_row.hypot(slope_col).atan().to_degrees();
+        let signed_angle_deg = if slope_row.abs() >= slope_col.abs() {
+            if slope_row >= 0.0 {
+                angle_deg
+            } else {
+                -angle_deg
+            }
+        } else if slope_col >= 0.0 {
+            angle_deg
+        } else {
+            -angle_deg
+        };
+        Some(GantryTilt {
+            signed_angle_deg,
+            angle_deg,
+            slope_mm_per_mm: [slope_row, slope_col],
+            slice_drift_mm,
+            slice_origins_mm,
+        })
+    } else {
+        None
+    };
 
     let gaps: Vec<f64> = z_positions_mm
         .windows(2)
@@ -666,6 +759,14 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
             final_assignment.max_tilt_deg
         ));
     }
+    if let Some(tilt) = &gantry_tilt {
+        warnings.push(format!(
+            "gantry tilt {:.3} degrees (magnitude {:.3} degrees): slice origins drift in-plane at {:.3} mm per mm along the slice normal; axial slices remain acquired pixels, coronal/sagittal/MIP views are shear-corrected by in-plane interpolation",
+            tilt.signed_angle_deg,
+            tilt.angle_deg,
+            tilt.slope_mm_per_mm[0].hypot(tilt.slope_mm_per_mm[1])
+        ));
+    }
 
     let data: Vec<SliceData> = order
         .iter()
@@ -697,6 +798,7 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         col_dir: col0,
         normal: oriented_normal,
         z_positions_mm,
+        gantry_tilt,
         data,
     })
 }

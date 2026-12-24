@@ -303,7 +303,47 @@ fn render_metadata_json(
     let edges = metadata.screen_edges;
     let mapping = &metadata.image_mapping;
     let size = json!({"width": image.width, "height": image.height});
-    json!({
+    let mut mapping_json = json!({
+        "pixel_center_convention": "integer (col,row) coordinates are pixel centers; col increases left-to-right, row increases top-to-bottom",
+        "width": image.width,
+        "height": image.height,
+        "mm_per_pixel": metadata.mm_per_pixel,
+        "column_axis": voxel_axis_name(mapping.column_axis),
+        "row_axis": voxel_axis_name(mapping.row_axis),
+        "normal_axis": voxel_axis_name(mapping.normal_axis),
+        "column_direction": mapping.column_direction,
+        "row_direction": mapping.row_direction,
+        "normal_projection": mapping.normal_projection,
+        "fixed_normal_voxel_index": mapping.fixed_normal_voxel_index,
+        "voxel_affine_exact": mapping.voxel_affine_exact,
+        "origin_voxel": mapping.origin_voxel,
+        "column_step_voxel": mapping.column_step_voxel,
+        "row_step_voxel": mapping.row_step_voxel,
+        "origin_axis_mm": mapping.origin_axis_mm,
+        "column_step_mm": mapping.column_step_mm,
+        "row_step_mm": mapping.row_step_mm,
+        "origin_patient_mm": mapping.origin_patient_mm,
+        "column_step_patient_mm": mapping.column_step_patient_mm,
+        "row_step_patient_mm": mapping.row_step_patient_mm,
+        "pixel_axis_spacing_mm": {
+            "x": mapping.pixel_axis_spacing_mm[0],
+            "y": mapping.pixel_axis_spacing_mm[1]
+        },
+        "slice_positions_mm": mapping.slice_positions_mm,
+        "voxel_formula": "voxel = origin_voxel + col * column_step_voxel + row * row_step_voxel (when voxel_affine_exact is true; for non-uniform slice positions use origin_axis_mm + col*column_step_mm + row*row_step_mm and slice_positions_mm)",
+        "patient_formula": "patient_mm = origin_patient_mm + col * column_step_patient_mm + row * row_step_patient_mm"
+    });
+    if let Some(tilt) = mapping.gantry_tilt_deg {
+        mapping_json["gantry_tilt_deg"] = json!(tilt);
+        mapping_json["shear_slope_mm_per_mm"] =
+            json!(mapping.shear_slope_mm_per_mm.unwrap_or([0.0, 0.0]));
+        mapping_json["shear_corrected"] = json!(mapping.shear_corrected);
+        mapping_json["slice_drift_mm"] = json!(mapping.slice_drift_mm.as_deref().unwrap_or(&[]));
+        mapping_json["slice_origins_mm"] =
+            json!(mapping.slice_origins_mm.as_deref().unwrap_or(&[]));
+        mapping_json["background_outside_data"] = json!(true);
+    }
+    let mut metadata_json = json!({
         "plane": plane.as_str(),
         "index": index,
         "width": image.width,
@@ -330,37 +370,13 @@ fn render_metadata_json(
             "bottom": edges.bottom.direction
         },
         "warnings": warnings,
-        "image_mapping": {
-            "pixel_center_convention": "integer (col,row) coordinates are pixel centers; col increases left-to-right, row increases top-to-bottom",
-            "width": image.width,
-            "height": image.height,
-            "mm_per_pixel": metadata.mm_per_pixel,
-            "column_axis": voxel_axis_name(mapping.column_axis),
-            "row_axis": voxel_axis_name(mapping.row_axis),
-            "normal_axis": voxel_axis_name(mapping.normal_axis),
-            "column_direction": mapping.column_direction,
-            "row_direction": mapping.row_direction,
-            "normal_projection": mapping.normal_projection,
-            "fixed_normal_voxel_index": mapping.fixed_normal_voxel_index,
-            "voxel_affine_exact": mapping.voxel_affine_exact,
-            "origin_voxel": mapping.origin_voxel,
-            "column_step_voxel": mapping.column_step_voxel,
-            "row_step_voxel": mapping.row_step_voxel,
-            "origin_axis_mm": mapping.origin_axis_mm,
-            "column_step_mm": mapping.column_step_mm,
-            "row_step_mm": mapping.row_step_mm,
-            "origin_patient_mm": mapping.origin_patient_mm,
-            "column_step_patient_mm": mapping.column_step_patient_mm,
-            "row_step_patient_mm": mapping.row_step_patient_mm,
-            "pixel_axis_spacing_mm": {
-                "x": mapping.pixel_axis_spacing_mm[0],
-                "y": mapping.pixel_axis_spacing_mm[1]
-            },
-            "slice_positions_mm": mapping.slice_positions_mm,
-            "voxel_formula": "voxel = origin_voxel + col * column_step_voxel + row * row_step_voxel (when voxel_affine_exact is true; for non-uniform slice positions use origin_axis_mm + col*column_step_mm + row*row_step_mm and slice_positions_mm)",
-            "patient_formula": "patient_mm = origin_patient_mm + col * column_step_patient_mm + row * row_step_patient_mm"
-        }
-    })
+        "image_mapping": mapping_json
+    });
+    if let Some(tilt) = mapping.gantry_tilt_deg {
+        metadata_json["gantry_tilt_deg"] = json!(tilt);
+        metadata_json["shear_corrected"] = json!(mapping.shear_corrected);
+    }
+    metadata_json
 }
 
 fn tools_list() -> Value {
