@@ -11,9 +11,9 @@ use std::thread;
 use serde::Serialize;
 
 use crate::dicom::{
-    DicomImage, DimensionIndexDefinition, FrameMetadata, PatientIdentifiers,
-    configured_decode_memory_budget, extract_patient_identifiers, extract_series_uid,
-    pack_raw_sample, parse_dicom, parse_dicom_metadata, parse_dicom_selected_frames,
+    DicomImage, DimensionIndexDefinition, FrameMetadata, configured_decode_memory_budget,
+    extract_series_uid, pack_raw_sample, parse_dicom, parse_dicom_metadata,
+    parse_dicom_selected_frames,
 };
 use crate::error::Error;
 
@@ -138,13 +138,89 @@ impl SkippedEntry {
     }
 }
 
+/// Collapse an internal skip/error message to a fixed, allow-listed category
+/// containing no file names, folder names, or file-derived text.
+pub(crate) fn safe_skip_reason(reason: &str) -> String {
+    let lower = reason.to_ascii_lowercase();
+    let fixed = if lower.contains("missing dicm") || lower.contains("not a dicom") {
+        "not a DICOM Part 10 file (missing DICM magic at offset 128)"
+    } else if lower.contains("too large") || lower.contains("maximum supported file size") {
+        "file exceeds the maximum supported size"
+    } else if lower.contains("unreadable file") || lower.contains("unusable files") {
+        "series contains one or more unusable files; refusing to assemble a possibly partial series"
+    } else if lower.contains("could not be read") || lower.contains("i/o error") {
+        "file could not be read"
+    } else if lower.contains("directory entry was not scanned") {
+        "subdirectory was not scanned (flat scan only)"
+    } else if lower.contains("symbolic link") || lower.contains("reparse") {
+        "symbolic link or reparse point was not traversed"
+    } else if lower.contains("not a regular file") {
+        "not a regular file"
+    } else if lower.contains("samplesperpixel")
+        || lower.contains("color")
+        || lower.contains("multi-sample")
+    {
+        "unsupported SamplesPerPixel: color/multi-sample pixel data is not supported"
+    } else if lower.contains("photometric")
+        || lower.contains("palette")
+        || lower.contains("rgb")
+        || lower.contains("ybr")
+    {
+        "unsupported PhotometricInterpretation (only monochrome grayscale is supported)"
+    } else if lower.contains("modality lut") {
+        "unsupported Modality LUT Sequence"
+    } else if lower.contains("memory budget")
+        || lower.contains("memory requirement")
+        || lower.contains("safety limit")
+    {
+        "image exceeds the configured decode memory or safety limit"
+    } else if lower.contains("transfer syntax") {
+        "unsupported transfer syntax"
+    } else if lower.contains("multi-frame") {
+        "unsupported multi-frame object"
+    } else if lower.contains("mosaic") {
+        "unsupported Siemens mosaic image"
+    } else if lower.contains("jpeg-ls") {
+        "invalid or unsupported JPEG-LS image data"
+    } else if lower.contains("jpeg") {
+        "invalid or unsupported JPEG image data"
+    } else if lower.contains("rle") {
+        "invalid or unsupported RLE image data"
+    } else if lower.contains("duplicate") {
+        "duplicate slice position; refusing to assemble"
+    } else if lower.contains("orientation") {
+        "mixed or invalid slice orientation"
+    } else if lower.contains("gantry tilt") || lower.contains("shear") || lower.contains("in-plane")
+    {
+        "irregular in-plane slice offsets do not fit a single gantry tilt shear"
+    } else if lower.contains("modality") {
+        "inconsistent modality across slices"
+    } else if lower.contains("pixelspacing")
+        || lower.contains("spacing")
+        || lower.contains("positions are degenerate")
+    {
+        "inconsistent or invalid slice spacing"
+    } else if lower.contains("dimensions") || lower.contains("rows") || lower.contains("columns") {
+        "inconsistent image dimensions across slices"
+    } else if lower.contains("missing pixeldata")
+        || lower.contains("not an image")
+        || lower.contains("non-image")
+    {
+        "not a supported grayscale image object"
+    } else if lower.contains("unsupported") {
+        "unsupported DICOM object or encoding"
+    } else {
+        "unusable DICOM file or series"
+    };
+    fixed.to_string()
+}
+
 /// Result of scanning a directory for usable series and skipped entries.
 #[derive(Debug, Clone)]
 pub struct DirectoryScan {
     pub volumes: Vec<Volume>,
     pub skipped: Vec<SkippedEntry>,
     skipped_reasons: BTreeMap<String, Vec<String>>,
-    pub(crate) redaction_tokens: Vec<String>,
 }
 
 impl DirectoryScan {
@@ -231,7 +307,6 @@ pub struct Volume {
     pub body_part: Option<String>,
     pub diffusion_b_value: Option<f64>,
     pub diffusion_gradient_orientation: Option<[f64; 3]>,
-    pub(crate) patient_identifiers: PatientIdentifiers,
     pub source_directory: Option<PathBuf>,
     /// ImagePositionPatient of the first sorted slice.
     pub image_position: [f64; 3],
@@ -410,50 +485,7 @@ fn typical_gap(gaps: &[f64]) -> f64 {
     }
 }
 
-pub(crate) fn redaction_tokens_from_identifiers(identifiers: &PatientIdentifiers) -> Vec<String> {
-    let mut tokens = BTreeSet::new();
-    let mut add = |text: &str| {
-        let trimmed = text.trim();
-        if trimmed.chars().count() >= 2 {
-            tokens.insert(trimmed.to_string());
-        }
-    };
-    if let Some(name) = identifiers.patient_name.as_deref() {
-        add(name);
-        for part in name.split(|ch: char| {
-            matches!(ch, '^' | '=' | '/' | '\\' | ',' | ';') || ch.is_ascii_whitespace()
-        }) {
-            add(part);
-        }
-    }
-    if let Some(patient_id) = identifiers.patient_id.as_deref() {
-        add(patient_id);
-    }
-    if let Some(accession) = identifiers.accession_number.as_deref() {
-        add(accession);
-    }
-    if let Some(birth_date) = identifiers.patient_birth_date.as_deref() {
-        add(birth_date);
-        let trimmed = birth_date.trim();
-        if trimmed.len() == 8 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-            add(&format!(
-                "{}-{}-{}",
-                &trimmed[0..4],
-                &trimmed[4..6],
-                &trimmed[6..8]
-            ));
-        }
-    }
-    let mut sorted: Vec<String> = tokens.into_iter().collect();
-    sorted.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
-    sorted
-}
-
 impl Volume {
-    pub(crate) fn redaction_tokens(&self) -> Vec<String> {
-        redaction_tokens_from_identifiers(&self.patient_identifiers)
-    }
-
     pub fn summary(&self) -> SeriesSummary {
         SeriesSummary {
             uid: self.series_uid.clone(),
@@ -945,7 +977,6 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
             .frame_metadata
             .first()
             .and_then(|metadata| metadata.diffusion_gradient_orientation),
-        patient_identifiers: first.patient_identifiers.clone(),
         source_directory: None,
         image_position: origin,
         row_dir: row0,
@@ -1108,7 +1139,6 @@ fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -> DicomImag
         study_uid: source.study_uid.clone(),
         study_description: source.study_description.clone(),
         body_part: source.body_part.clone(),
-        patient_identifiers: source.patient_identifiers.clone(),
         warnings: source.warnings.clone(),
         pixel_digests: vec![
             source
@@ -1199,12 +1229,6 @@ fn candidate_features(candidate: &SliceCandidate, images: &[DicomImage]) -> Feat
     if let Some(value) = &metadata.acquisition_number {
         features.insert("acquisition_number".to_string(), value.clone());
     }
-    if let Some(value) = &metadata.acquisition_time {
-        features.insert("acquisition_time".to_string(), value.clone());
-    }
-    if let Some(value) = &metadata.content_time {
-        features.insert("content_time".to_string(), value.clone());
-    }
     if let Some(value) = &metadata.temporal_position_identifier {
         features.insert("temporal_position_identifier".to_string(), value.clone());
     }
@@ -1270,8 +1294,6 @@ fn attribute_priority(label: &str) -> u32 {
         "diffusion_gradient_orientation",
         "inversion_time",
         "acquisition_number",
-        "acquisition_time",
-        "content_time",
         "temporal_position_identifier",
         "temporal_position_index",
         "trigger_time",
@@ -1378,6 +1400,9 @@ fn exact_duplicate_equal(
             || !rm.image_position[axis].is_finite()
             || (lm.image_position[axis] - rm.image_position[axis]).abs() > DUPLICATE_EPS
     }) {
+        return false;
+    }
+    if lm.acquisition_time != rm.acquisition_time || lm.content_time != rm.content_time {
         return false;
     }
     let mut left_features = candidate_features(left, images);
@@ -1771,65 +1796,6 @@ fn parse_temporal_number(value: &str) -> Option<f64> {
         .filter(|number| number.is_finite())
 }
 
-fn parse_tm_number(value: &str) -> Option<f64> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.contains(':') {
-        let parts: Vec<&str> = trimmed.split(':').collect();
-        if parts.len() < 2 || parts.len() > 3 {
-            return None;
-        }
-        let hours = parts[0].parse::<f64>().ok()?;
-        let minutes = parts[1].parse::<f64>().ok()?;
-        let seconds = if parts.len() == 3 {
-            parts[2].parse::<f64>().ok()?
-        } else {
-            0.0
-        };
-        let total = hours * 3600.0 + minutes * 60.0 + seconds;
-        return total.is_finite().then_some(total);
-    }
-    let (whole, fraction) = match trimmed.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (trimmed, None),
-    };
-    if !whole.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    let (hours, minutes, seconds) = match whole.len() {
-        6 => (
-            whole[0..2].parse::<f64>().ok()?,
-            whole[2..4].parse::<f64>().ok()?,
-            whole[4..6].parse::<f64>().ok()?,
-        ),
-        4 => (
-            whole[0..2].parse::<f64>().ok()?,
-            whole[2..4].parse::<f64>().ok()?,
-            0.0,
-        ),
-        2 => (whole[0..2].parse::<f64>().ok()?, 0.0, 0.0),
-        _ => return parse_temporal_number(trimmed),
-    };
-    let fractional = match fraction {
-        Some(fraction) if !fraction.is_empty() => {
-            let digits: String = fraction
-                .chars()
-                .take_while(|ch| ch.is_ascii_digit())
-                .collect();
-            if digits.is_empty() {
-                0.0
-            } else {
-                format!("0.{digits}").parse::<f64>().ok()?
-            }
-        }
-        _ => 0.0,
-    };
-    let total = hours * 3600.0 + minutes * 60.0 + seconds + fractional;
-    total.is_finite().then_some(total)
-}
-
 fn temporal_key(candidate: &SliceCandidate) -> Vec<f64> {
     let metadata = &candidate.metadata;
     let mut key = Vec::new();
@@ -1844,16 +1810,6 @@ fn temporal_key(candidate: &SliceCandidate) -> Vec<f64> {
         .as_deref()
         .and_then(parse_temporal_number)
     {
-        key.push(value);
-    }
-    if let Some(value) = metadata
-        .acquisition_time
-        .as_deref()
-        .and_then(parse_tm_number)
-    {
-        key.push(value);
-    }
-    if let Some(value) = metadata.content_time.as_deref().and_then(parse_tm_number) {
         key.push(value);
     }
     if let Some(value) = metadata
@@ -1982,20 +1938,6 @@ fn split_order_key(
                 .acquisition_number
                 .as_deref()
                 .and_then(parse_temporal_number)
-                .unwrap_or(f64::INFINITY),
-        );
-        numbers.push(
-            metadata
-                .acquisition_time
-                .as_deref()
-                .and_then(parse_tm_number)
-                .unwrap_or(f64::INFINITY),
-        );
-        numbers.push(
-            metadata
-                .content_time
-                .as_deref()
-                .and_then(parse_tm_number)
                 .unwrap_or(f64::INFINITY),
         );
         numbers.push(
@@ -2373,7 +2315,6 @@ struct ParsedDirectoryFiles {
     skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
     non_image_reasons_by_uid: BTreeMap<String, Vec<String>>,
     unreadable_files: Vec<String>,
-    redaction_tokens: Vec<String>,
 }
 
 struct FileOutcome {
@@ -2382,7 +2323,6 @@ struct FileOutcome {
     uid_problem: Option<(String, String)>,
     non_image_problem: Option<(String, String)>,
     unreadable: Option<String>,
-    redaction_tokens: Vec<String>,
 }
 
 enum BoundedFileRead {
@@ -2453,7 +2393,6 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
                 uid_problem: None,
                 non_image_problem: None,
                 unreadable: None,
-                redaction_tokens: Vec::new(),
             };
         }
         BoundedFileRead::TooLarge(size) => {
@@ -2468,7 +2407,6 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
                 uid_problem: None,
                 non_image_problem: None,
                 unreadable: None,
-                redaction_tokens: Vec::new(),
             };
         }
         BoundedFileRead::Io(reason) => {
@@ -2479,7 +2417,6 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
                 uid_problem: None,
                 non_image_problem: None,
                 unreadable: Some(file_name),
-                redaction_tokens: Vec::new(),
             };
         }
     };
@@ -2489,27 +2426,21 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
         parse_dicom(&bytes)
     };
     match parsed {
-        Ok(image) => {
-            let redaction_tokens = redaction_tokens_from_identifiers(&image.patient_identifiers);
-            FileOutcome {
-                scanned: Some(ScannedFile {
-                    path: path.to_path_buf(),
-                    image,
-                }),
-                skip: None,
-                uid_problem: None,
-                non_image_problem: None,
-                unreadable: None,
-                redaction_tokens,
-            }
-        }
+        Ok(image) => FileOutcome {
+            scanned: Some(ScannedFile {
+                path: path.to_path_buf(),
+                image,
+            }),
+            skip: None,
+            uid_problem: None,
+            non_image_problem: None,
+            unreadable: None,
+        },
         Err(err) => {
             let non_image = matches!(&err, Error::NotImage(_));
             let reason = err.to_string();
             let uid_reason = extract_series_uid(&bytes)
                 .map(|uid| (uid, format!("file '{file_name}': {reason}")));
-            let redaction_tokens =
-                redaction_tokens_from_identifiers(&extract_patient_identifiers(&bytes));
             let (uid_problem, non_image_problem) = if non_image {
                 (None, uid_reason)
             } else {
@@ -2521,7 +2452,6 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
                 uid_problem,
                 non_image_problem,
                 unreadable: None,
-                redaction_tokens,
             }
         }
     }
@@ -2650,9 +2580,7 @@ fn finish_directory_files(
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut non_image_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut unreadable_files = Vec::new();
-    let mut redaction_tokens = BTreeSet::new();
     for outcome in outcomes {
-        redaction_tokens.extend(outcome.redaction_tokens);
         if let Some(scanned) = outcome.scanned {
             files.push(scanned);
         }
@@ -2683,7 +2611,6 @@ fn finish_directory_files(
         skip_reasons_by_uid,
         non_image_reasons_by_uid,
         unreadable_files,
-        redaction_tokens: redaction_tokens.into_iter().collect(),
     })
 }
 
@@ -2730,20 +2657,24 @@ fn scan_directory_with_mode_options(
     recursive: bool,
 ) -> Result<DirectoryScan, Error> {
     let parsed = collect_directory_files_mode(dir, true, recursive)?;
-    let mut grouped: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
+    let mut grouped: BTreeMap<(String, PathBuf), Vec<ScannedFile>> = BTreeMap::new();
     for file in parsed.files {
+        let directory = file
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         grouped
-            .entry(file.image.series_uid.clone())
+            .entry((file.image.series_uid.clone(), directory))
             .or_default()
             .push(file);
     }
-    let image_uids: BTreeSet<String> = grouped.keys().cloned().collect();
+    let image_uids: BTreeSet<String> = grouped.keys().map(|(uid, _)| uid.clone()).collect();
     let non_image_reasons = parsed.non_image_reasons_by_uid;
-    let redaction_tokens = parsed.redaction_tokens;
     let mut volumes = Vec::new();
     let mut series_skips = Vec::new();
     let mut skipped_reasons = parsed.skip_reasons_by_uid;
-    for (uid, files) in grouped {
+    for ((uid, _directory), files) in grouped {
         if !parsed.unreadable_files.is_empty() {
             let reason = format!(
                 "directory contains unreadable file(s) ({}) that could belong to this series; refusing to assemble a possibly partial series",
@@ -2829,7 +2760,6 @@ fn scan_directory_with_mode_options(
         volumes,
         skipped,
         skipped_reasons,
-        redaction_tokens,
     })
 }
 
@@ -3061,15 +2991,42 @@ pub(crate) fn load_selected_series_metadata(
     dir: &Path,
     series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
+    load_selected_series_metadata_impl(dir, series_uid, false)
+}
+
+pub(crate) fn load_selected_series_metadata_private(
+    dir: &Path,
+    series_uid: &str,
+) -> Result<SelectedSeries, Error> {
+    load_selected_series_metadata_impl(dir, series_uid, true)
+}
+
+fn load_selected_series_metadata_impl(
+    dir: &Path,
+    series_uid: &str,
+    private_details: bool,
+) -> Result<SelectedSeries, Error> {
     let original_series_uid = series_uid
         .split('#')
         .next()
         .unwrap_or(series_uid)
         .to_string();
-    let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
+    let entries = fs::read_dir(dir).map_err(|err| {
+        if private_details {
+            Error::Usage("directory is not accessible".to_string())
+        } else {
+            Error::Io(err).with_path(dir)
+        }
+    })?;
     let mut paths = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|err| Error::Io(err).with_path(dir))?;
+        let entry = entry.map_err(|err| {
+            if private_details {
+                Error::Usage("directory is not accessible".to_string())
+            } else {
+                Error::Io(err).with_path(dir)
+            }
+        })?;
         let path = entry.path();
         if matches!(entry.file_type(), Ok(file_type) if file_type.is_file()) {
             paths.push(path);
@@ -3090,10 +3047,18 @@ pub(crate) fn load_selected_series_metadata(
                 paths_and_images.push((path, *image));
             }
             SelectedFileOutcome::Failed { file_name, reason } => {
-                problems.push(format!("file '{file_name}': {reason}"));
+                if private_details {
+                    problems.push(safe_skip_reason(&reason));
+                } else {
+                    problems.push(format!("file '{file_name}': {reason}"));
+                }
             }
             SelectedFileOutcome::NonImage { file_name, reason } => {
-                non_image_problems.push(format!("file '{file_name}': {reason}"));
+                if private_details {
+                    non_image_problems.push(safe_skip_reason(&reason));
+                } else {
+                    non_image_problems.push(format!("file '{file_name}': {reason}"));
+                }
             }
             SelectedFileOutcome::Unreadable { file_name, reason } => {
                 if unreadable.is_none() {
@@ -3103,9 +3068,16 @@ pub(crate) fn load_selected_series_metadata(
         }
     }
     if let Some((file_name, reason)) = unreadable {
-        return Err(Error::Usage(format!(
-            "cannot select series '{series_uid}': file '{file_name}' could not be read ({reason}); refusing to assemble a possibly partial series"
-        )));
+        let message = if private_details {
+            format!(
+                "cannot select series '{series_uid}': a file could not be read; refusing to assemble a possibly partial series"
+            )
+        } else {
+            format!(
+                "cannot select series '{series_uid}': file '{file_name}' could not be read ({reason}); refusing to assemble a possibly partial series"
+            )
+        };
+        return Err(Error::Usage(message));
     }
     if !problems.is_empty() {
         let reason = if paths_and_images.is_empty() {
@@ -3127,10 +3099,15 @@ pub(crate) fn load_selected_series_metadata(
         )));
     }
     if paths_and_images.is_empty() {
-        return Err(Error::Usage(format!(
-            "series '{series_uid}' was not found in directory {}",
-            dir.display()
-        )));
+        let message = if private_details {
+            format!("series '{series_uid}' was not found")
+        } else {
+            format!(
+                "series '{series_uid}' was not found in directory {}",
+                dir.display()
+            )
+        };
+        return Err(Error::Usage(message));
     }
     let paths: Vec<PathBuf> = paths_and_images
         .iter()
@@ -3140,8 +3117,14 @@ pub(crate) fn load_selected_series_metadata(
         .into_iter()
         .map(|(_, image)| image)
         .collect();
-    let mut groups = assemble_series_groups(&images)
-        .map_err(|err| Error::Usage(format!("series '{series_uid}' was skipped: {}", err)))?;
+    let mut groups = assemble_series_groups(&images).map_err(|err| {
+        let reason = if private_details {
+            safe_skip_reason(&err.to_string())
+        } else {
+            err.to_string()
+        };
+        Error::Usage(format!("series '{series_uid}' was skipped: {reason}"))
+    })?;
     if let Some(position) = groups
         .iter()
         .position(|group| group.volume.series_uid == series_uid)
@@ -3173,9 +3156,14 @@ pub(crate) fn load_selected_series_metadata(
             uids.join(", ")
         )))
     } else {
-        Err(Error::Usage(format!(
-            "series '{series_uid}' was not found in directory {}",
-            dir.display()
-        )))
+        let message = if private_details {
+            format!("series '{series_uid}' was not found")
+        } else {
+            format!(
+                "series '{series_uid}' was not found in directory {}",
+                dir.display()
+            )
+        };
+        Err(Error::Usage(message))
     }
 }

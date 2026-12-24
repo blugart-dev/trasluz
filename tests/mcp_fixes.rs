@@ -707,7 +707,8 @@ fn siemens_mosaic_dti_reports_b_values_and_orders_split_volumes() {
     assert!(
         series
             .iter()
-            .all(|entry| entry.get("description").is_some())
+            .all(|entry| entry.get("description").is_none()),
+        "descriptions are omitted by default: {series:?}"
     );
     session.finish();
 }

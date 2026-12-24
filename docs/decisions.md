@@ -2029,3 +2029,71 @@ live in one directory so the reported path can be opened directly.
 - `cargo fmt --check` passed.
 - No new dependencies, no network, and no git commands were used. All tests
   generate synthetic DICOM bytes; no patient data or clinical files were added.
+
+## D55 — Closing-review fixes: pass assignment, allow-listed MCP privacy,
+## folder ids, and per-folder recursive listings (2026-12-25)
+
+Tests were added first in `tests/review4.rs` and observed failing before the
+fixes: dynamic phase slices were reported mixed as `[0, 110, 20]` with
+`temporal_pass=1`; the default MCP response leaked `Clinic`, a malformed
+optional warning value, and `[redacted]`-corrupted UIDs; and recursive listing
+announced `folderA` with 8 slices while opening that folder returned 4. No
+crates, network, or git commands were used. Earlier decisions superseded here:
+D53's token rewriting/redaction and time-based pass ordering, and D53's
+single-source-directory wording for recursive listings.
+
+1. **Dynamic pass assignment:** removed `AcquisitionTime` and `ContentTime`
+   from `temporal_key`, `split_order_key`, `candidate_features`, and the
+   attribute priority, restoring the D45/ff3c401 occurrence-rank pass
+   assignment based on trigger/frame-reference/acquisition-number/temporal
+   identifiers/instance number. Out-of-order or midnight-crossing times can no
+   longer swap slices between phases. The parser fields and duplicate identity
+   check still compare `AcquisitionTime`/`ContentTime` (explicitly in
+   `exact_duplicate_equal`), so blank/different-time-point slices are still not
+   collapsed as exact duplicates. Regression tests cover unsorted
+   AcquisitionTime and cross-midnight ContentTime dynamic series, and that
+   differing ContentTime values are not dropped as duplicates.
+2. **Privacy without text rewriting:** removed all identifier token redaction
+   and `sanitize_text`/`sanitize_value` rewriting (and the parser's
+   PatientName/PatientID/PatientBirthDate/AccessionNumber extraction) that
+   could leak Latin-1/case-varied names, corrupt UIDs/modality/JSON keys (for
+   example PatientID `826`), and missed folder/file names. By default MCP
+   outputs only an allow-list: UIDs, modality, fixed enumerated/numeric
+   attributes (dimensions, spacing, b-value/gradient, allow-listed canonical
+   DICOM body parts, window/plane/shape/direction enums, fixed formulas, and
+   numbers). Descriptions (study/series/split) are omitted, skipped entries
+   omit file names and use fixed safe reason categories, malformed optional
+   warning details are reduced to the fixed field-name warning, selected-series
+   loading uses a private error path with no file/folder names or raw parser
+   text, and default errors contain no filesystem paths. Default list responses
+   refer to every folder (including root) by a deterministic opaque stable id
+   `dir-<16 hex>` hashed from the root-relative folder path; every MCP tool
+   accepts these ids as `directory`, and explicit caller-relative paths remain
+   accepted and confined as before. `--show-free-text` (and aliases including
+   `--show-real-text`/`--show-paths`) turns real text and paths on with no
+   rewriting: raw descriptions, relative folder paths, skipped file paths,
+   warnings, and public loader error details. README carries a clear warning
+   that this flag may expose PHI.
+3. **Listing/opening agreement across folders:** recursive directory scans now
+   group and assemble series per parent folder (keyed by UID + source folder),
+   so each listed entry's `directory` opens with the same slice count the
+   listing announced. A series split across two folders is listed as separate
+   per-folder entries instead of a combined 8-slice entry pointing at only one
+   folder. Regression test splits an 8-slice series across two folders and
+   verifies each entry opens with matching slices and works for probing.
+4. **README:** rewrote the README concisely against current behavior, fixed the
+   redaction/`directory` claims (default allow-list, opaque ids, explicit paths,
+   flag warning), removed the obsolete statement that enhanced multi-frame is
+   rejected, and condensed rambling performance/enhanced/limitation sections
+   while keeping the medical-device notice and license.
+
+## D56 — Verification record after closing-review fixes (2026-12-25)
+
+- `cargo test --offline` passed: 202 integration tests across all test files
+  (including 4 new `review4` tests); 0 failed, 2 ignored (opt-in release
+  performance/profile tests in `tests/perf.rs`). Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies, no network, and no git commands were used. All tests
+  generate synthetic DICOM bytes and temporary directories only.

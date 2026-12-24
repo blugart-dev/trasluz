@@ -421,7 +421,13 @@ fn mcp_list_series_reports_skipped_and_omits_patient_identity() {
     assert_eq!(skipped.len(), 2, "skipped: {skipped:?}");
     let color_entry = skipped
         .iter()
-        .find(|entry| entry["file"] == json!("color.dcm"))
+        .find(|entry| {
+            entry["reason"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("color")
+        })
         .expect("color skipped entry");
     let color_reason = color_entry["reason"].as_str().unwrap().to_lowercase();
     assert!(
@@ -432,7 +438,13 @@ fn mcp_list_series_reports_skipped_and_omits_patient_identity() {
     );
     let notes_entry = skipped
         .iter()
-        .find(|entry| entry["file"] == json!("notes.txt"))
+        .find(|entry| {
+            entry["reason"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("dicom")
+        })
         .expect("notes skipped entry");
     assert!(
         notes_entry["reason"]
@@ -440,6 +452,14 @@ fn mcp_list_series_reports_skipped_and_omits_patient_identity() {
             .unwrap()
             .to_lowercase()
             .contains("dicom")
+    );
+    assert!(
+        skipped.iter().all(|entry| entry.get("file").is_none()),
+        "default responses must not expose file names: {skipped:?}"
+    );
+    assert!(
+        !raw.contains("color.dcm") && !raw.contains("notes.txt"),
+        "file names leaked: {raw}"
     );
     for secret in ["DOE^JOHN", "PATIENT-SECRET-123", "19700101"] {
         assert!(

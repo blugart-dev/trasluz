@@ -162,7 +162,6 @@ pub struct DicomImage {
     pub study_uid: Option<String>,
     pub study_description: Option<String>,
     pub body_part: Option<String>,
-    pub(crate) patient_identifiers: PatientIdentifiers,
     /// Non-fatal warnings collected while parsing optional/display metadata.
     pub warnings: Vec<String>,
     pub(crate) pixel_digests: Vec<Option<u128>>,
@@ -170,15 +169,6 @@ pub struct DicomImage {
 }
 
 type Tag = (u16, u16);
-
-/// Patient-identifying values read only for redaction of untrusted free text.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PatientIdentifiers {
-    pub patient_name: Option<String>,
-    pub patient_id: Option<String>,
-    pub accession_number: Option<String>,
-    pub patient_birth_date: Option<String>,
-}
 
 const TAG_META_TS_UID: Tag = (0x0002, 0x0010);
 const TAG_SOP_CLASS_UID: Tag = (0x0008, 0x0016);
@@ -799,7 +789,6 @@ struct RawFields {
     study_uid: Option<String>,
     study_description: Option<String>,
     body_part: Option<String>,
-    patient_identifiers: PatientIdentifiers,
     shared_functional_groups: Option<FunctionalGroup>,
     per_frame_functional_groups: Vec<FunctionalGroup>,
     dimension_indices: Vec<DimensionIndexDefinition>,
@@ -943,7 +932,6 @@ impl RawFields {
             study_uid: None,
             study_description: None,
             body_part: None,
-            patient_identifiers: PatientIdentifiers::default(),
             shared_functional_groups: None,
             per_frame_functional_groups: Vec::new(),
             dimension_indices: Vec::new(),
@@ -1241,36 +1229,28 @@ fn parse_defined_element(
                     .push(optional_warning("SeriesDescription", &err)),
             }
         }
-        TAG_PATIENT_NAME => match expect_vr(header, &[*b"PN"]).and_then(|()| decode_text(value)) {
-            Ok(text) if !text.is_empty() => fields.patient_identifiers.patient_name = Some(text),
-            Ok(_) => {}
-            Err(err) => fields.warnings.push(optional_warning("PatientName", &err)),
-        },
-        TAG_PATIENT_ID => match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
-            Ok(text) if !text.is_empty() => fields.patient_identifiers.patient_id = Some(text),
-            Ok(_) => {}
-            Err(err) => fields.warnings.push(optional_warning("PatientID", &err)),
-        },
+        TAG_PATIENT_NAME => {
+            if let Err(err) = expect_vr(header, &[*b"PN"]).and_then(|()| decode_text(value)) {
+                fields.warnings.push(optional_warning("PatientName", &err));
+            }
+        }
+        TAG_PATIENT_ID => {
+            if let Err(err) = expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+                fields.warnings.push(optional_warning("PatientID", &err));
+            }
+        }
         TAG_PATIENT_BIRTH_DATE => {
-            match expect_vr(header, &[*b"DA"]).and_then(|()| decode_text(value)) {
-                Ok(text) if !text.is_empty() => {
-                    fields.patient_identifiers.patient_birth_date = Some(text)
-                }
-                Ok(_) => {}
-                Err(err) => fields
+            if let Err(err) = expect_vr(header, &[*b"DA"]).and_then(|()| decode_text(value)) {
+                fields
                     .warnings
-                    .push(optional_warning("PatientBirthDate", &err)),
+                    .push(optional_warning("PatientBirthDate", &err));
             }
         }
         TAG_ACCESSION_NUMBER => {
-            match expect_vr(header, &[*b"SH"]).and_then(|()| decode_text(value)) {
-                Ok(text) if !text.is_empty() => {
-                    fields.patient_identifiers.accession_number = Some(text)
-                }
-                Ok(_) => {}
-                Err(err) => fields
+            if let Err(err) = expect_vr(header, &[*b"SH"]).and_then(|()| decode_text(value)) {
+                fields
                     .warnings
-                    .push(optional_warning("AccessionNumber", &err)),
+                    .push(optional_warning("AccessionNumber", &err));
             }
         }
         TAG_ACQUISITION_TIME => {
@@ -2870,7 +2850,6 @@ struct ValidatedImage {
     study_uid: Option<String>,
     study_description: Option<String>,
     body_part: Option<String>,
-    patient_identifiers: PatientIdentifiers,
     instance_number: Option<i32>,
     monochrome1: bool,
     lossy_image_compression: bool,
@@ -2914,7 +2893,6 @@ impl ValidatedImage {
             study_uid: self.study_uid.clone(),
             study_description: self.study_description.clone(),
             body_part: self.body_part.clone(),
-            patient_identifiers: self.patient_identifiers.clone(),
             warnings: self.warnings.clone(),
             pixel_digests: self.pixel_digests.clone(),
             frames: Vec::new(),
@@ -3679,7 +3657,6 @@ fn validate_image_fields(
     let study_uid = fields.study_uid.clone();
     let study_description = fields.study_description.clone();
     let body_part = fields.body_part.clone();
-    let patient_identifiers = fields.patient_identifiers.clone();
     let mut warnings = fields.warnings.clone();
     push_unique_warnings(&mut warnings, fields.top_descriptors.warnings.clone());
     if let Some(shared) = &fields.shared_functional_groups {
@@ -3736,7 +3713,6 @@ fn validate_image_fields(
         study_uid,
         study_description,
         body_part,
-        patient_identifiers,
         instance_number: fields.instance_number,
         monochrome1,
         lossy_image_compression,
@@ -4301,84 +4277,6 @@ pub(crate) fn extract_series_uid(data: &[u8]) -> Option<String> {
         let _ = read_bytes(data, &mut pos, len, data.len()).ok()?;
     }
     None
-}
-
-/// Best-effort extraction of patient identifiers for redacting untrusted
-/// free text from skipped or malformed files. Bounds-checked and never panics.
-pub(crate) fn extract_patient_identifiers(data: &[u8]) -> PatientIdentifiers {
-    let mut ids = PatientIdentifiers::default();
-    if data.len() < 132 || data.get(128..132) != Some(b"DICM") {
-        return ids;
-    }
-    let mut pos = 132usize;
-    let Ok(transfer_syntax_uid) = parse_transfer_syntax_uid(data, &mut pos) else {
-        return ids;
-    };
-    let implicit = match TransferSyntax::from_uid(&transfer_syntax_uid) {
-        Ok(TransferSyntax::ImplicitVrLittleEndian) => true,
-        Ok(_) => false,
-        Err(_) => {
-            if transfer_syntax_uid == "1.2.840.10008.1.2.2"
-                || transfer_syntax_uid == "1.2.840.10008.1.2.1.99"
-            {
-                return ids;
-            }
-            false
-        }
-    };
-    while pos < data.len() {
-        let Ok(header) = read_header(data, &mut pos, data.len(), !implicit) else {
-            break;
-        };
-        if header.tag.0 == 0xFFFE || header.tag == TAG_PIXEL_DATA {
-            break;
-        }
-        if header.length == UNDEFINED_LENGTH {
-            let explicit_sq = !implicit && header.vr == Some(*b"SQ");
-            let legal_sequence =
-                explicit_sq || implicit || (!implicit && header.vr == Some(*b"UN"));
-            if !legal_sequence {
-                break;
-            }
-            if skip_sequence(data, &mut pos, data.len(), implicit, 1, true).is_err() {
-                break;
-            }
-            continue;
-        }
-        if !implicit && header.vr == Some(*b"SQ") {
-            let Ok(len) = checked_item_len(header.length, "sequence value") else {
-                break;
-            };
-            let Some(end) = pos.checked_add(len) else {
-                break;
-            };
-            if end > data.len() {
-                break;
-            }
-            pos = end;
-            continue;
-        }
-        let Ok(len) = checked_item_len(header.length, "element") else {
-            break;
-        };
-        let Ok(value) = read_bytes(data, &mut pos, len, data.len()) else {
-            break;
-        };
-        let Ok(text) = decode_text(value) else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        match header.tag {
-            TAG_PATIENT_NAME => ids.patient_name = Some(text),
-            TAG_PATIENT_ID => ids.patient_id = Some(text),
-            TAG_ACCESSION_NUMBER => ids.accession_number = Some(text),
-            TAG_PATIENT_BIRTH_DATE => ids.patient_birth_date = Some(text),
-            _ => {}
-        }
-    }
-    ids
 }
 
 /// Read and parse a DICOM Part 10 file from disk.

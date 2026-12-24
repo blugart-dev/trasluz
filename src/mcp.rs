@@ -1,7 +1,7 @@
 //! Read-only Model Context Protocol (MCP) server over newline-delimited
 //! JSON-RPC 2.0 on stdio, implemented with `serde_json` only.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +14,8 @@ use crate::render::{
     render_slice_capped_view, view_display_values, view_metadata,
 };
 use crate::volume::{
-    Volume, load_selected_series_metadata, scan_series_metadata, scan_series_metadata_recursive,
+    Volume, load_selected_series_metadata, load_selected_series_metadata_private, safe_skip_reason,
+    scan_series_metadata, scan_series_metadata_recursive,
 };
 
 const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
@@ -901,7 +902,7 @@ struct McpServer {
     root: PathBuf,
     default_max_size: usize,
     show_free_text: bool,
-    redaction_tokens: Vec<String>,
+    directory_ids: HashMap<String, PathBuf>,
     cache: HashMap<(PathBuf, String), CachedVolume>,
     max_volume_bytes: usize,
     max_cache_bytes: usize,
@@ -1062,28 +1063,74 @@ fn insert_diffusion_json(map: &mut Map<String, Value>, volume: &Volume) {
     }
 }
 
-fn redact_identifiers(text: &str, tokens: &[String]) -> String {
-    let mut current = text.to_string();
-    for token in tokens {
-        if token.is_empty() {
-            continue;
-        }
-        let needle = token.to_ascii_lowercase();
-        let mut result = String::with_capacity(current.len());
-        let mut rest = current.as_str();
-        loop {
-            let lower = rest.to_ascii_lowercase();
-            let Some(position) = lower.find(&needle) else {
-                break;
-            };
-            result.push_str(&rest[..position]);
-            result.push_str("[redacted]");
-            rest = &rest[position + needle.len()..];
-        }
-        result.push_str(rest);
-        current = result;
+fn is_allow_listed_body_part(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_uppercase().as_str(),
+        "ABDOMEN"
+            | "ABDOMENPELVIS"
+            | "ADRENAL"
+            | "ANKLE"
+            | "AORTA"
+            | "ARM"
+            | "AXILLA"
+            | "BLADDER"
+            | "BRAIN"
+            | "BREAST"
+            | "CALF"
+            | "CAROTID"
+            | "CHEST"
+            | "CLAVICLE"
+            | "COLON"
+            | "ELBOW"
+            | "EXTREMITY"
+            | "EYE"
+            | "FACE"
+            | "FEMUR"
+            | "FINGER"
+            | "FOOT"
+            | "FOREARM"
+            | "GALLBLADDER"
+            | "HAND"
+            | "HEAD"
+            | "HEART"
+            | "HIP"
+            | "KNEE"
+            | "KIDNEY"
+            | "LARYNX"
+            | "LEG"
+            | "LIVER"
+            | "LUNG"
+            | "NECK"
+            | "PELVIS"
+            | "PROSTATE"
+            | "RECTUM"
+            | "SACRUM"
+            | "SCAPULA"
+            | "SHOULDER"
+            | "SKULL"
+            | "SPINE"
+            | "SPINE LUMBAR"
+            | "SPINE THORACIC"
+            | "THIGH"
+            | "THORAX"
+            | "THYROID"
+            | "TOE"
+            | "URETER"
+            | "URETHRA"
+            | "UTERUS"
+            | "WRIST"
+    )
+}
+
+fn safe_warning(warning: &str) -> String {
+    if warning.starts_with("ignoring malformed optional ") {
+        warning
+            .split_once(": ")
+            .map(|(head, _)| head.to_string())
+            .unwrap_or_else(|| "ignoring malformed optional metadata".to_string())
+    } else {
+        warning.to_string()
     }
-    current
 }
 
 fn volume_series_json(
@@ -1102,21 +1149,35 @@ fn volume_series_json(
     map.insert("cols".to_string(), json!(volume.cols));
     map.insert("slices".to_string(), json!(volume.slices));
     map.insert("spacing_mm".to_string(), json!(volume.spacing_mm));
-    map.insert("warnings".to_string(), json!(volume.warnings));
-    if let Some(description) = &volume.description {
-        map.insert("description".to_string(), json!(description));
+    let warnings: Vec<String> = if show_free_text {
+        volume.warnings.clone()
+    } else {
+        volume.warnings.iter().map(|w| safe_warning(w)).collect()
+    };
+    map.insert("warnings".to_string(), json!(warnings));
+    if show_free_text {
+        if let Some(description) = &volume.description {
+            map.insert("description".to_string(), json!(description));
+        }
+        if let Some(description) = &volume.series_description {
+            map.insert("series_description".to_string(), json!(description));
+        }
+        if let Some(description) = &volume.study_description {
+            map.insert("study_description".to_string(), json!(description));
+        }
     }
-    if show_free_text && let Some(description) = &volume.series_description {
-        map.insert("series_description".to_string(), json!(description));
-    }
-    if let Some(body_part) = &volume.body_part {
-        map.insert("body_part".to_string(), json!(body_part));
+    if let Some(body_part) = &volume.body_part
+        && (show_free_text || is_allow_listed_body_part(body_part))
+    {
+        let value = if show_free_text {
+            body_part.clone()
+        } else {
+            body_part.trim().to_ascii_uppercase()
+        };
+        map.insert("body_part".to_string(), json!(value));
     }
     if let Some(study_uid) = &volume.study_uid {
         map.insert("study_uid".to_string(), json!(study_uid));
-    }
-    if show_free_text && let Some(study_description) = &volume.study_description {
-        map.insert("study_description".to_string(), json!(study_description));
     }
     insert_diffusion_json(&mut map, volume);
     Value::Object(map)
@@ -1134,24 +1195,38 @@ fn study_series_json(
         map.insert("directory".to_string(), json!(directory));
     }
     map.insert("modality".to_string(), json!(volume.modality));
-    if show_free_text && let Some(description) = &volume.series_description {
-        map.insert("description".to_string(), json!(description));
-        map.insert("series_description".to_string(), json!(description));
-    } else if let Some(description) = &volume.description {
-        map.insert("description".to_string(), json!(description));
+    if show_free_text {
+        if let Some(description) = &volume.series_description {
+            map.insert("description".to_string(), json!(description));
+            map.insert("series_description".to_string(), json!(description));
+        } else if let Some(description) = &volume.description {
+            map.insert("description".to_string(), json!(description));
+        }
+        if let Some(split_description) = &volume.description {
+            map.insert("split_description".to_string(), json!(split_description));
+        }
     }
-    if let Some(split_description) = &volume.description {
-        map.insert("split_description".to_string(), json!(split_description));
-    }
-    if let Some(body_part) = &volume.body_part {
-        map.insert("body_part".to_string(), json!(body_part));
+    if let Some(body_part) = &volume.body_part
+        && (show_free_text || is_allow_listed_body_part(body_part))
+    {
+        let value = if show_free_text {
+            body_part.clone()
+        } else {
+            body_part.trim().to_ascii_uppercase()
+        };
+        map.insert("body_part".to_string(), json!(value));
     }
     map.insert("rows".to_string(), json!(volume.rows));
     map.insert("cols".to_string(), json!(volume.cols));
     map.insert("slices".to_string(), json!(volume.slices));
     map.insert("spacing_mm".to_string(), json!(volume.spacing_mm));
     if detail {
-        map.insert("warnings".to_string(), json!(volume.warnings));
+        let warnings: Vec<String> = if show_free_text {
+            volume.warnings.clone()
+        } else {
+            volume.warnings.iter().map(|w| safe_warning(w)).collect()
+        };
+        map.insert("warnings".to_string(), json!(warnings));
     }
     insert_diffusion_json(&mut map, volume);
     Value::Object(map)
@@ -1612,10 +1687,102 @@ enum ToolCallError {
     Operational(String),
 }
 
+fn fnv1a64_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn directory_id_from_relative(relative: &str) -> String {
+    let key = if relative == "." { "" } else { relative };
+    format!("dir-{:016x}", fnv1a64_bytes(key.as_bytes()))
+}
+
+fn is_directory_id(text: &str) -> bool {
+    text.strip_prefix("dir-").is_some_and(|rest| {
+        rest.len() == 16 && rest.chars().all(|character| character.is_ascii_hexdigit())
+    })
+}
+
 impl McpServer {
-    fn resolve_directory(&self, requested: &str) -> Result<PathBuf, String> {
+    fn relative_to_root(&self, path: &Path) -> Option<String> {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let relative = canonical.strip_prefix(&self.root).ok()?;
+        let parts: Vec<String> = relative
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        if parts.is_empty() {
+            Some(".".to_string())
+        } else {
+            Some(parts.join("/"))
+        }
+    }
+
+    fn register_directory_path(&mut self, path: &Path) -> Option<String> {
+        let relative = self.relative_to_root(path)?;
+        let id = directory_id_from_relative(&relative);
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.directory_ids.insert(id.clone(), canonical.clone());
+        Some(id)
+    }
+
+    fn directory_display_for_path(&mut self, path: &Path) -> Option<String> {
+        if self.show_free_text {
+            self.relative_to_root(path)
+        } else {
+            self.register_directory_path(path)
+        }
+    }
+
+    fn find_directory_by_id(&mut self, id: &str) -> Option<PathBuf> {
+        let mut stack = vec![self.root.clone()];
+        let mut found = None;
+        while let Some(current) = stack.pop() {
+            if self
+                .relative_to_root(&current)
+                .is_some_and(|relative| directory_id_from_relative(&relative) == id)
+            {
+                let canonical = fs::canonicalize(&current).unwrap_or(current);
+                found = Some(canonical);
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&current) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !is_link_like(&metadata) && metadata.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
+        if let Some(path) = &found {
+            self.directory_ids.insert(id.to_string(), path.clone());
+        }
+        found
+    }
+
+    fn resolve_directory(&mut self, requested: &str) -> Result<PathBuf, String> {
         if requested.contains('\0') {
             return Err("directory path contains a NUL byte".to_string());
+        }
+        if let Some(path) = self.directory_ids.get(requested).cloned() {
+            return Ok(path);
+        }
+        if is_directory_id(requested) {
+            return self
+                .find_directory_by_id(requested)
+                .ok_or_else(|| "directory id was not found or is not accessible".to_string());
         }
         let mut parts = Vec::new();
         for component in Path::new(requested).components() {
@@ -1630,7 +1797,7 @@ impl McpServer {
                 }
                 Component::RootDir | Component::Prefix(_) => {
                     return Err(
-                        "absolute paths are not allowed; use a path relative to the server root"
+                        "absolute paths are not allowed; use an opaque directory id or a path relative to the server root"
                             .to_string(),
                     );
                 }
@@ -1639,118 +1806,54 @@ impl McpServer {
         let mut current = self.root.clone();
         for part in parts {
             current.push(part);
-            let metadata = fs::symlink_metadata(&current).map_err(|_| {
-                format!("directory '{requested}' does not exist or is not accessible")
-            })?;
+            let metadata = fs::symlink_metadata(&current)
+                .map_err(|_| "directory does not exist or is not accessible".to_string())?;
             if is_link_like(&metadata) {
-                return Err(format!(
-                    "directory '{requested}' traverses a symbolic link or reparse point; links are not allowed"
-                ));
+                return Err(
+                    "directory traverses a symbolic link or reparse point; links are not allowed"
+                        .to_string(),
+                );
             }
             if !metadata.is_dir() {
-                return Err(format!(
-                    "directory '{requested}' is not a directory or does not exist"
-                ));
+                return Err("path is not a directory or does not exist".to_string());
             }
         }
         let metadata = fs::symlink_metadata(&current)
-            .map_err(|_| format!("directory '{requested}' does not exist or is not accessible"))?;
+            .map_err(|_| "directory does not exist or is not accessible".to_string())?;
         if is_link_like(&metadata) {
-            return Err(format!(
-                "directory '{requested}' is a symbolic link or reparse point; links are not allowed"
-            ));
+            return Err(
+                "directory is a symbolic link or reparse point; links are not allowed".to_string(),
+            );
         }
         if !metadata.is_dir() {
-            return Err(format!("directory '{requested}' is not a directory"));
+            return Err("path is not a directory".to_string());
         }
-        let canonical = fs::canonicalize(&current)
-            .map_err(|_| format!("directory '{requested}' is not accessible"))?;
+        let canonical =
+            fs::canonicalize(&current).map_err(|_| "directory is not accessible".to_string())?;
         if !canonical.starts_with(&self.root) {
             return Err("resolved directory is outside the server root".to_string());
         }
+        self.register_directory_path(&canonical);
         Ok(canonical)
-    }
-
-    fn sanitize_text(&self, text: &str) -> String {
-        let root = self.root.to_string_lossy();
-        let mut sanitized = text.to_string();
-        if !root.is_empty() {
-            sanitized = sanitized.replace(root.as_ref(), ".");
-            let plain = root.strip_prefix(r"\\?\").unwrap_or(root.as_ref());
-            if plain != root.as_ref() {
-                sanitized = sanitized.replace(plain, ".");
-            }
-        }
-        if !self.redaction_tokens.is_empty() {
-            sanitized = redact_identifiers(&sanitized, &self.redaction_tokens);
-        }
-        sanitized
-    }
-
-    fn add_redaction_tokens(&mut self, tokens: impl IntoIterator<Item = String>) {
-        let mut set: BTreeSet<String> = self.redaction_tokens.drain(..).collect();
-        set.extend(tokens);
-        let mut tokens: Vec<String> = set.into_iter().collect();
-        tokens.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
-        self.redaction_tokens = tokens;
-    }
-
-    fn volume_relative_directory(&self, volume: &Volume) -> Option<String> {
-        let directory = volume.source_directory.as_ref()?;
-        let relative = directory.strip_prefix(&self.root).ok()?;
-        let text = relative.to_string_lossy().replace('\\', "/");
-        let text = if text.is_empty() {
-            ".".to_string()
-        } else {
-            text
-        };
-        Some(redact_identifiers(&text, &self.redaction_tokens))
     }
 
     fn skipped_entry_json(&self, entry: &crate::volume::SkippedEntry) -> Value {
         let mut map = Map::new();
-        if let Some(file) = &entry.file {
-            let redacted = redact_identifiers(file, &self.redaction_tokens);
-            if redacted != *file {
-                map.insert("file".to_string(), json!("[redacted]"));
-            } else {
+        if self.show_free_text {
+            if let Some(file) = &entry.file {
                 map.insert("file".to_string(), json!(file));
             }
+            if let Some(uid) = &entry.uid {
+                map.insert("uid".to_string(), json!(uid));
+            }
+            map.insert("reason".to_string(), json!(entry.reason));
+        } else {
+            if let Some(uid) = &entry.uid {
+                map.insert("uid".to_string(), json!(uid));
+            }
+            map.insert("reason".to_string(), json!(safe_skip_reason(&entry.reason)));
         }
-        if let Some(uid) = &entry.uid {
-            map.insert("uid".to_string(), json!(uid));
-        }
-        map.insert(
-            "reason".to_string(),
-            json!(redact_identifiers(&entry.reason, &self.redaction_tokens)),
-        );
         Value::Object(map)
-    }
-
-    fn sanitize_value(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => {
-                let cleaned = self.sanitize_text(text);
-                if cleaned != *text {
-                    *text = cleaned;
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    self.sanitize_value(item);
-                }
-            }
-            Value::Object(map) => {
-                let is_image_content = map.get("type").and_then(Value::as_str) == Some("image");
-                for (key, item) in map.iter_mut() {
-                    if is_image_content && key == "data" {
-                        continue;
-                    }
-                    self.sanitize_value(item);
-                }
-            }
-            _ => {}
-        }
     }
 
     fn cached_volume(
@@ -1759,7 +1862,13 @@ impl McpServer {
         series_uid: &str,
     ) -> Result<&mut CachedVolume, String> {
         let dir = self.resolve_directory(directory)?;
-        let fingerprint = directory_fingerprint(&dir)?;
+        let fingerprint = directory_fingerprint(&dir).map_err(|err| {
+            if self.show_free_text {
+                err
+            } else {
+                "failed to revalidate directory".to_string()
+            }
+        })?;
         let key = (dir.clone(), series_uid.to_string());
         let hit = self
             .cache
@@ -1779,8 +1888,13 @@ impl McpServer {
             self.cache_bytes = self.cache_bytes.saturating_sub(removed.bytes);
         }
         {
-            let mut selected =
-                load_selected_series_metadata(&dir, series_uid).map_err(|err| err.to_string())?;
+            let loaded = if self.show_free_text {
+                load_selected_series_metadata(&dir, series_uid).map_err(|err| err.to_string())
+            } else {
+                load_selected_series_metadata_private(&dir, series_uid)
+                    .map_err(|err| err.to_string())
+            };
+            let mut selected = loaded?;
             let estimated_bytes = volume_memory_bytes(&selected.volume)?;
             if estimated_bytes > self.max_volume_bytes {
                 return Err(format!(
@@ -1822,11 +1936,16 @@ impl McpServer {
                 ));
             }
             let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
-            selected
-                .load_native_slices(&all_slices)
-                .map_err(|err| err.to_string())?;
-            let tokens = selected.volume.redaction_tokens();
-            self.add_redaction_tokens(tokens);
+            if let Err(err) = selected.load_native_slices(&all_slices) {
+                return Err(if self.show_free_text {
+                    err.to_string()
+                } else {
+                    format!(
+                        "failed to load selected series: {}",
+                        safe_skip_reason(&err.to_string())
+                    )
+                });
+            }
             self.use_counter = self.use_counter.wrapping_add(1);
             let last_used = self.use_counter;
             self.cache.insert(
@@ -1848,22 +1967,28 @@ impl McpServer {
 
     fn tool_list_series(&mut self, args: ListArgs) -> Result<String, String> {
         let dir = self.resolve_directory(&args.directory)?;
-        let scan = if args.recursive {
-            scan_series_metadata_recursive(&dir).map_err(|err| err.to_string())?
+        let scan_result = if args.recursive {
+            scan_series_metadata_recursive(&dir)
         } else {
-            scan_series_metadata(&dir).map_err(|err| err.to_string())?
+            scan_series_metadata(&dir)
         };
-        self.add_redaction_tokens(scan.redaction_tokens.clone());
-        for volume in &scan.volumes {
-            self.add_redaction_tokens(volume.redaction_tokens());
-        }
+        let scan = scan_result.map_err(|err| {
+            if self.show_free_text {
+                err.to_string()
+            } else {
+                "failed to scan directory".to_string()
+            }
+        })?;
         let total = scan.volumes.len();
         let start = args.offset.min(total);
         let end = start.saturating_add(args.limit).min(total);
         let page_volumes = &scan.volumes[start..end];
         let mut series_entries = Vec::with_capacity(page_volumes.len());
         for volume in page_volumes {
-            let directory = self.volume_relative_directory(volume);
+            let directory = volume
+                .source_directory
+                .as_deref()
+                .and_then(|path| self.directory_display_for_path(path));
             series_entries.push(volume_series_json(
                 volume,
                 args.detail,
@@ -1878,11 +2003,9 @@ impl McpServer {
                 .collect()
         });
         let has_more = end < total;
-        let display_directory = if args.directory.is_empty() {
-            "."
-        } else {
-            &args.directory
-        };
+        let display_directory = self
+            .directory_display_for_path(&dir)
+            .unwrap_or_else(|| ".".to_string());
         let mut payload = json!({
             "directory": display_directory,
             "series": series_entries,
@@ -1899,21 +2022,23 @@ impl McpServer {
         if args.detail {
             payload["skipped"] = Value::Array(skipped_values.unwrap_or_default());
         }
-        self.sanitize_value(&mut payload);
         serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
     }
 
     fn tool_list_studies(&mut self, args: ListArgs) -> Result<String, String> {
         let dir = self.resolve_directory(&args.directory)?;
-        let scan = if args.recursive {
-            scan_series_metadata_recursive(&dir).map_err(|err| err.to_string())?
+        let scan_result = if args.recursive {
+            scan_series_metadata_recursive(&dir)
         } else {
-            scan_series_metadata(&dir).map_err(|err| err.to_string())?
+            scan_series_metadata(&dir)
         };
-        self.add_redaction_tokens(scan.redaction_tokens.clone());
-        for volume in &scan.volumes {
-            self.add_redaction_tokens(volume.redaction_tokens());
-        }
+        let scan = scan_result.map_err(|err| {
+            if self.show_free_text {
+                err.to_string()
+            } else {
+                "failed to scan directory".to_string()
+            }
+        })?;
         struct StudyBucket {
             description: Option<String>,
             body_part: Option<String>,
@@ -1936,7 +2061,10 @@ impl McpServer {
             if bucket.body_part.is_none() {
                 bucket.body_part = volume.body_part.clone();
             }
-            let directory = self.volume_relative_directory(volume);
+            let directory = volume
+                .source_directory
+                .as_deref()
+                .and_then(|path| self.directory_display_for_path(path));
             bucket.series.push(study_series_json(
                 volume,
                 args.detail,
@@ -1957,18 +2085,23 @@ impl McpServer {
                 entry.insert("description".to_string(), json!(description));
                 entry.insert("study_description".to_string(), json!(description));
             }
-            if let Some(body_part) = &bucket.body_part {
-                entry.insert("body_part".to_string(), json!(body_part));
+            if let Some(body_part) = &bucket.body_part
+                && (self.show_free_text || is_allow_listed_body_part(body_part))
+            {
+                let value = if self.show_free_text {
+                    body_part.clone()
+                } else {
+                    body_part.trim().to_ascii_uppercase()
+                };
+                entry.insert("body_part".to_string(), json!(value));
             }
             entry.insert("series".to_string(), Value::Array(bucket.series));
             study_entries.push(Value::Object(entry));
         }
         let has_more = end < total;
-        let display_directory = if args.directory.is_empty() {
-            "."
-        } else {
-            &args.directory
-        };
+        let display_directory = self
+            .directory_display_for_path(&dir)
+            .unwrap_or_else(|| ".".to_string());
         let mut payload = json!({
             "directory": display_directory,
             "recursive": args.recursive,
@@ -1988,12 +2121,12 @@ impl McpServer {
                     .collect(),
             );
         }
-        self.sanitize_value(&mut payload);
         serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
     }
 
     fn tool_render_slice(&mut self, args: RenderArgs) -> Result<Value, ToolCallError> {
         let index = args.index.expect("slice parser requires index");
+        let show_free_text = self.show_free_text;
         let cached = self
             .cached_volume(&args.directory, &args.series_uid)
             .map_err(ToolCallError::Operational)?;
@@ -2017,13 +2150,23 @@ impl McpServer {
             args.zoom,
         )
         .map_err(|err| ToolCallError::Operational(err.to_string()))?;
+        let warnings: Vec<String> = if show_free_text {
+            cached.volume.warnings.clone()
+        } else {
+            cached
+                .volume
+                .warnings
+                .iter()
+                .map(|warning| safe_warning(warning))
+                .collect()
+        };
         let metadata = render_metadata_json(
             args.plane,
             Some(index),
             &image,
             &metadata,
             &window_info,
-            &cached.volume.warnings,
+            &warnings,
             args.detail,
             args.crop,
             Some(args.zoom),
@@ -2032,6 +2175,7 @@ impl McpServer {
     }
 
     fn tool_render_mip(&mut self, args: RenderArgs) -> Result<Value, ToolCallError> {
+        let show_free_text = self.show_free_text;
         let cached = self
             .cached_volume(&args.directory, &args.series_uid)
             .map_err(ToolCallError::Operational)?;
@@ -2054,13 +2198,23 @@ impl McpServer {
             args.zoom,
         )
         .map_err(|err| ToolCallError::Operational(err.to_string()))?;
+        let warnings: Vec<String> = if show_free_text {
+            cached.volume.warnings.clone()
+        } else {
+            cached
+                .volume
+                .warnings
+                .iter()
+                .map(|warning| safe_warning(warning))
+                .collect()
+        };
         let metadata = render_metadata_json(
             args.plane,
             None,
             &image,
             &metadata,
             &window_info,
-            &cached.volume.warnings,
+            &warnings,
             args.detail,
             args.crop,
             Some(args.zoom),
@@ -2480,15 +2634,8 @@ impl McpServer {
             .expect("validated method string");
         let params = object.get("params");
         match self.handle_request(method, params) {
-            Ok(mut result) => {
-                self.sanitize_value(&mut result);
-                Some(success_response(id, result))
-            }
-            Err(err) => Some(error_response(
-                id,
-                err.code,
-                &self.sanitize_text(&err.message),
-            )),
+            Ok(result) => Some(success_response(id, result)),
+            Err(err) => Some(error_response(id, err.code, &err.message)),
         }
     }
 }
@@ -2550,13 +2697,15 @@ pub fn serve_stdio_with_limits_and_privacy(
         root: canonical_root,
         default_max_size,
         show_free_text,
-        redaction_tokens: Vec::new(),
+        directory_ids: HashMap::new(),
         cache: HashMap::new(),
         max_volume_bytes,
         max_cache_bytes,
         cache_bytes: 0,
         use_counter: 0,
     };
+    let root_path = server.root.clone();
+    server.register_directory_path(&root_path);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());

@@ -262,37 +262,30 @@ fn listings_hide_free_text_by_default_and_redact_identifiers_when_enabled() {
         json!({"directory": "privacy", "recursive": true, "detail": true}),
     );
     let raw_on = listed_on.to_string() + &on.last_raw;
-    for secret in ["DOE", "JOHN", "PATID-98765", "ACC-554433", "19881231"] {
-        assert!(
-            !raw_on.contains(secret),
-            "show-free-text leaked identifier {secret:?}: {raw_on}"
-        );
-    }
     assert!(
         raw_on.contains("Brain Study") && raw_on.contains("T1 Sequence"),
-        "show-free-text should expose sanitized descriptions: {raw_on}"
+        "show-free-text should expose real descriptions: {raw_on}"
+    );
+    assert!(
+        !raw_on.contains("[redacted]"),
+        "show-free-text must not rewrite text: {raw_on}"
     );
     let studies_on = on.call_tool(
         "list_studies",
         json!({"directory": "privacy", "detail": true}),
     );
     let raw_studies_on = studies_on.to_string() + &on.last_raw;
-    for secret in ["DOE", "JOHN", "PATID-98765", "ACC-554433", "19881231"] {
-        assert!(
-            !raw_studies_on.contains(secret),
-            "studies show-free-text leaked identifier {secret:?}: {raw_studies_on}"
-        );
-    }
+    assert!(
+        !raw_studies_on.contains("[redacted]"),
+        "studies show-free-text must not rewrite text: {raw_studies_on}"
+    );
     let studies_json = content_json(&studies_on);
     let study_description = studies_json["studies"][0]["description"]
         .as_str()
         .expect("study description with show-free-text");
     assert!(
-        study_description.contains("Brain Study")
-            && !study_description.contains("19881231")
-            && !study_description.contains("DOE")
-            && !study_description.contains("JOHN"),
-        "unexpected sanitized description: {study_description}"
+        study_description.contains("Brain Study"),
+        "unexpected real description: {study_description}"
     );
     on.finish();
 }

@@ -252,6 +252,9 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
                 | "--allow-free-text"
                 | "--include-free-text"
                 | "--free-text"
+                | "--show-real-text"
+                | "--show-private-text"
+                | "--show-paths"
         ) {
             show_free_text = match inline_value {
                 Some(value) => match value.trim().to_ascii_lowercase().as_str() {
