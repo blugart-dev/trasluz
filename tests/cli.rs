@@ -930,7 +930,7 @@ fn series_handles_hospital_cd_folder_junk() {
     color.samples_per_pixel = 3;
     dir.write("color.dcm", &image_bytes(&color));
 
-    // Unsupported compressed syntax (JPEG Baseline).
+    // Unsupported compressed syntax (JPEG 2000).
     let compressed_uid = "1.2.3.62";
     let compressed_spec = spec(
         compressed_uid,
@@ -941,7 +941,7 @@ fn series_handles_hospital_cd_folder_junk() {
         [1.0, 1.0],
         [0.0, 0.0, 0.0],
     );
-    let mut compressed = file_meta(TS_JPEG_BASELINE);
+    let mut compressed = file_meta(TS_JPEG2000_LOSSLESS);
     compressed.extend_from_slice(&image_dataset_bytes(&compressed_spec));
     dir.write("compressed.dcm", &compressed);
 
@@ -1016,7 +1016,7 @@ fn series_handles_hospital_cd_folder_junk() {
         .to_string();
     assert!(
         compressed_reason.to_lowercase().contains("transfer syntax")
-            && compressed_reason.contains(TS_JPEG_BASELINE),
+            && compressed_reason.contains(TS_JPEG2000_LOSSLESS),
         "reason: {compressed_reason}"
     );
 
@@ -1101,7 +1101,7 @@ fn series_all_unusable_reports_skipped_json() {
 fn series_reports_unsupported_transfer_syntax_as_skipped() {
     let dir = TempDir::new("cli_bad_ts");
     let spec = mip_volume();
-    let mut bytes = file_meta(TS_JPEG_BASELINE);
+    let mut bytes = file_meta(TS_JPEG2000_LOSSLESS);
     bytes.extend_from_slice(&image_dataset_bytes(&spec));
     dir.write("jpeg.dcm", &bytes);
 
@@ -1119,7 +1119,7 @@ fn series_reports_unsupported_transfer_syntax_as_skipped() {
         reason.to_lowercase().contains("transfer syntax"),
         "reason: {reason}"
     );
-    assert!(reason.contains(TS_JPEG_BASELINE), "reason: {reason}");
+    assert!(reason.contains(TS_JPEG2000_LOSSLESS), "reason: {reason}");
     assert_skipped_selection_fails(dir.path(), "1.2.3.10", reason, "jpeg_selected");
 }
 

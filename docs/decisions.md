@@ -30,20 +30,27 @@ consequence are stated explicitly.
 - File Meta Information (group `0002`) is always parsed as Explicit VR Little
   Endian, as required by Part 10. The dataset uses the syntax named by
   `(0002,0010) TransferSyntaxUID`.
-- Five transfer syntax UIDs are accepted:
+- Nine transfer syntax UIDs are accepted (the first five were initial; D41/D42
+  added JPEG DCT and JPEG-LS):
   - `1.2.840.10008.1.2` — Implicit VR Little Endian
   - `1.2.840.10008.1.2.1` — Explicit VR Little Endian
   - `1.2.840.10008.1.2.5` — RLE Lossless
+  - `1.2.840.10008.1.2.4.50` — JPEG Baseline (8-bit, SOF0)
+  - `1.2.840.10008.1.2.4.51` — JPEG Extended Sequential (8/12-bit, SOF1)
+  - `1.2.840.10008.1.2.4.80` — JPEG-LS Lossless
+  - `1.2.840.10008.1.2.4.81` — JPEG-LS Near-Lossless
   - `1.2.840.10008.1.2.4.57` — JPEG Lossless Process 14
   - `1.2.840.10008.1.2.4.70` — JPEG Lossless Selection Value 1
-- Any other transfer syntax (baseline/lossy JPEG, JPEG-LS, JPEG 2000,
-  Deflated, Big Endian, etc.) fails with a clear unsupported-transfer-syntax
-  error naming the UID. JPEG Lossless details are in D22.
+- Any other transfer syntax (JPEG 2000, Deflated Explicit VR, Big Endian,
+  etc.) fails with a clear unsupported-transfer-syntax error naming the UID.
+  JPEG Lossless details are in D22; JPEG DCT/JPEG-LS in D41/D42 and lossy
+  labels in D43.
 - RLE Lossless uses Explicit VR Little Endian for its dataset and encapsulated
   (undefined-length) Pixel Data. Defined-length Pixel Data under RLE is
   rejected; encapsulated Pixel Data under either uncompressed syntax is
-  rejected. JPEG Lossless likewise requires encapsulated undefined-length
-  Pixel Data; defined-length JPEG Lossless is rejected.
+  rejected. JPEG Lossless, JPEG Baseline/Extended, and JPEG-LS likewise require
+  encapsulated undefined-length Pixel Data; defined-length data under those
+  compressed syntaxes is rejected.
 
 ## D3 — Sequences and malformed input
 
@@ -151,6 +158,8 @@ Superseded and clarified by D18 after the independent check; current rules:
   reuse the metadata scan to choose and fully decode only the selected series
   and, where possible, only the needed native slice(s). The skipped-entry
   contract and selection-error messages are unchanged.
+  - **Update (D41–D43):** JPEG Baseline/Extended, JPEG-LS lossless/near-lossless
+    are now also supported; Deflated Explicit VR remains unsupported.
 
 ## D7 — Geometry, ordering, duplicates, missing slices, tilt
 
@@ -436,10 +445,11 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
     `PixelData` is reported specifically as not a supported image object),
   - colour/multi-sample secondary captures (reason names `SamplesPerPixel` and
     color/grayscale),
-  - unsupported transfer syntaxes such as baseline JPEG or JPEG 2000 (reason
-    names "transfer syntax" and the UID). JPEG Lossless is supported (D22);
-    invalid JPEG Lossless headers/tables/dimensions/colour/missing-EOI are
-    skipped with the underlying parse/unsupported reason.
+  - unsupported transfer syntaxes such as JPEG 2000 or Deflated Explicit VR
+    (reason names "transfer syntax" and the UID). JPEG Lossless (D22), JPEG
+    Baseline/Extended, and JPEG-LS (D41–D43) are supported; invalid headers/
+    tables/dimensions/colour/missing-EOI are skipped with the underlying
+    parse/unsupported reason.
 - Series-level failures (a parsed group that cannot be assembled without
   distorting geometry) become `{"uid": "...", "reason": "..."}`; e.g. a
   two-file localizer with two orientations in one series, duplicate slices,
@@ -531,7 +541,9 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
   (predictors 1-7 accepted for both; Selection Value 1 files commonly use
   predictor 1, but accepting all valid predictors is tolerant and harmless).
   Baseline DCT, arithmetic, hierarchical, progressive/differential, and other
-  JPEG processes are rejected with a clear unsupported/parse reason.
+  JPEG processes are rejected by the lossless-syntax decoder with a clear
+  unsupported/parse reason (separate DCT and JPEG-LS decoders are covered by
+  D41/D42).
 - **Supported codestream features:** single component with 1x1 sampling,
   precision 2..=16 bits, predictors 1-7, point transform `Al < P`, restart
   intervals whose MCU count is a multiple of the row width (single 1x1
@@ -1413,3 +1425,148 @@ RED before implementation.
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D41 — JPEG Baseline / Extended Sequential DCT (2026-12-24)
+
+- **Scope:** ITU-T T.81 sequential DCT Huffman decoding for DICOM transfer
+  syntaxes `1.2.840.10008.1.2.4.50` (Baseline, SOF0, 8-bit) and
+  `1.2.840.10008.1.2.4.51` (Extended Sequential, SOF1, 8 or 12-bit).
+  Decoder lives in `src/dicom/jpeg_dct.rs`, written from scratch with no
+  libjpeg dependency.
+- **Supported codestream features:** single component with 1x1 sampling, DQT
+  with 8- or 16-bit quantization values (natural/zigzag mapping validated),
+  canonical DC/AC DHT tables (oversubscription, symbol counts, truncation,
+  invalid AC symbols, and DC symbol range checked), sequential DRI restart
+  intervals with DC predictor reset and RST0..RST7 cycling, non-multiple-of-8
+  dimensions cropped from 8x8 MCUs, multi-frame bitstreams,
+  frames split across arbitrary fragments with trailing zero/FF padding, and
+  encapsulated Pixel Data with or without a Basic Offset Table (BOT entry
+  count, offsets, and strictly increasing fragment starts validated).
+- **IDCT accuracy:** implemented the accurate integer ISLOW algorithm using
+  the same fixed-point constants (`CONST_BITS=13`, `PASS1_BITS=2` for 8-bit
+  and `1` for 12-bit) and descale/range-clamp behaviour as libjpeg. Synthetic
+  tests compare every decoded pixel to an independent direct floating-point
+  IDCT of the quantized coefficients and require difference <=1 (flat 8/12-bit
+  blocks exact). During development, Pillow/libjpeg 8-bit baseline streams
+  decoded pixel-for-pixel identically (max diff 0); the 12-bit path follows
+  the same libjpeg ISLOW algorithm.
+- **DICOM mapping:** frame dimensions are checked against Rows/Columns;
+  precision must match the transfer syntax (`.50` 8-bit SOF0, `.51` SOF1
+  8/12-bit) and not exceed BitsAllocated. Decoded samples are masked/sign
+  extended through the existing `BitsStored`/`HighBit`/`PixelRepresentation`
+  rule, preserving signed and sub-bitsample behaviour.
+- **Rejections/limits:** color/multi-component and non-1x1 sampling are
+  rejected clearly; progressive (SOF2/CA), arithmetic (DAC/SOF9), lossless
+  (SOF3/etc.), hierarchical/differential, unsupported markers, malformed
+  DQT/DHT/DRI/SOS, multiple scans, dimension mismatches, bad restart markers,
+  missing EOI, trailing junk, and defined-length Pixel Data under a JPEG
+  transfer syntax are errors. Coefficient/DC predictors and dequantized values
+  are bounded so hostile bitstreams cannot overflow/panic/loop. Metadata-only
+  `series` validation parses headers/tables/fragments and scans entropy to EOI
+  without reconstructing samples; selected-frame decoding scans unrequested
+  no-BOT streams structurally and decodes only requested frames. The existing
+  per-frame sample cap, fragment cap, and configured decode-memory budget apply.
+- **Test-first evidence:** independent synthetic DCT encoder/reference IDCT
+  (`tests/common/jpeg_dct.rs`) and `tests/dicom_jpeg_dct.rs` were written and
+  observed failing (7 failed) before the decoder existed/integrated. Coverage
+  includes 8/12-bit baseline/extended, non-multiple dimensions, restart marker
+  cycling/reset, signed/sub-bitsample storage, BOT/no-BOT fragmented
+  multi-frame, truncation at every prefix, malformed tables/headers/dimensions,
+  and rejected progressive/arithmetic/colour modes.
+
+## D42 — JPEG-LS Lossless / Near-Lossless (2026-12-24)
+
+- **Scope:** ITU-T T.87 JPEG-LS decoding for DICOM transfer syntaxes
+  `1.2.840.10008.1.2.4.80` (lossless) and `.81` (near-lossless), implemented
+  from scratch in `src/dicom/jpeg_ls.rs`.
+- **Supported codestream features:** single-component grayscale, precision
+  2..=16 bits, precision <= BitsAllocated, SOF55 dimensions matched to DICOM
+  Rows/Columns, SOS NEAR parameter (`.80` requires NEAR=0; `.81` allows
+  near-lossless NEAR and reconstructs values with T.87 clamping/modulo),
+  LOCO-I MED regular mode, run mode with `RUNindex`/run interruption and
+  RST-free line boundaries, adaptive Golomb-Rice coding with T.87
+  `qbpp`/`limit`/escape handling, boundaries including first-row/last2
+  handling, context A/B/C/N state update/reset, `0xFF` + 7-bit escaping, LSE
+  type-1 coding parameter overrides (zero fields mean T.87 defaults;
+  MAXVAL/T1/T2/T3/RESET validated), multi-frame bitstreams, frames split over
+  fragments, and BOT/no-BOT encapsulated assembly with the same BOT checks as
+  the other JPEG decoders. Decoded samples are masked/sign-extended via the
+  existing DICOM `BitsStored`/`HighBit`/`PixelRepresentation` rule.
+- **External validation:** development cross-checks against ffmpeg's JPEG-LS
+  encoder/decoder for 8-bit and 16-bit streams, lossless and near-lossless
+  (NEAR=1, 2) matched exactly (all pixels equal), including run mode, 0xFF
+  escaping, and 16-bit signed patterns. Repository tests use an independent
+  synthetic T.87 encoder (`tests/common/jpeg_ls.rs`).
+- **Rejections/limits:** color/multi-component and non-1x1 sampling rejected;
+  mapping table selectors, palette/mapping LSE types 2/3, oversize LSE type 4,
+  line/sample interleaving, point transform, DNL zero-height frames, and
+  nonzero DRI restart intervals are rejected with clear unsupported/parse
+  reasons (DRI zero disables restarts and is accepted; DRI payload lengths
+  2/3/4 are parsed). Invalid thresholds/reset/MAXVAL/NEAR, malformed markers,
+  truncated scans, invalid Golomb/run codes, zero-bit exhaustion, bad BOTs,
+  and trailing junk error without panic or loop. Metadata-only validation
+  checks headers/LSE/SOS parameters and EOI-terminated scans; selected-frame
+  BOT decoding decodes only requested frames, and no-BOT unrequested streams
+  are scanned structurally. Existing per-frame/fragment/decode-memory limits
+  apply unchanged.
+- **Test-first evidence:** `tests/common/jpeg_ls.rs` and
+  `tests/dicom_jpeg_ls.rs` were written before the decoder and include
+  precision 2-16 exact roundtrips, near-lossless error bound checks, run mode,
+  FF escaping, fragments/BOT, signed storage, LSE/options, truncation at every
+  prefix, and hostile headers. The initial targeted test run stopped at the
+  DCT test binary's failures before JPEG-LS ran, so its separate initial RED
+  output was not logged; the tests were authored before implementation and
+  were observed failing on bugs during development before the final green run.
+
+## D43 — Lossy compression labelling and Deflated decision (2026-12-24)
+
+- **Lossy labels:** transfer syntaxes JPEG Baseline (`.50`), JPEG Extended
+  Sequential (`.51`), and JPEG-LS Near-Lossless (`.81`) are classified as
+  lossy. Volume assembly adds one warning for any series containing them:
+  `image data was lossy compressed (<syntax name> transfer syntax <uid>, ...);
+  reconstructed pixel values are approximate`. Because warnings live on the
+  assembled `Volume`, the label automatically appears in `voxel series` JSON
+  `warnings`, CLI `slice`/`mip` stderr `warning:` lines, and MCP render
+  metadata `warnings`; no existing lossless output bytes changed.
+- **LossyImageCompression:** parser reads `(0028,2110)` CS (`00`/`01`, with
+  `1` tolerated). `01` adds the same lossy-compressed warning even under a
+  lossless syntax (e.g. Explicit VR/Implicit VR/JPEG Lossless/JPEG-LS
+  lossless); `00` adds no lossy warning; other non-empty values are parse
+  errors; empty/duplicate handling follows other metadata tags. When both a
+  lossy transfer syntax and tag 01 are present, one warning names both.
+  JPEG-LS `.80` is lossless and only warns if tagged `01`.
+- **Deflated Explicit VR Little Endian (`1.2.840.10008.1.2.1.99`):** left
+  unsupported. The only permitted crates are `png`, `serde`, and `serde_json`;
+  no zlib/DEFLATE crate is available to depend on and adding a crate is
+  forbidden, so a hand-written inflater was not added. It continues to fail
+  with a clear unsupported transfer-syntax error and is not UID-scanned.
+- **Tests written first:** `tests/lossy.rs`, the DCT/JPEG-LS warning cases, and
+  MCP metadata/list-series lossy warning test cover lossy syntax warnings,
+  tag `01`/`00`, CLI `series`/slice stderr, and MCP metadata warnings;
+  `tests/dicom_jpeg_dct.rs` / `tests/dicom_jpeg_ls.rs` cover colour/multi-
+  component rejections (skipped with reason in directory scans).
+
+## D44 — Verification record after JPEG DCT/JPEG-LS and lossy labels (2026-12-24)
+
+- `cargo test --offline` passed: 157 integration tests across CLI (19), JPEG
+  Lossless (11), JPEG DCT (7), JPEG-LS (8), parser (18), RLE (6), sequences
+  (7), enhanced (17), lossy labels (2), MCP (13), rendering (24), render
+  pinning (2), and volume assembly (23); 0 failed, 2 ignored (opt-in release
+  performance/profile tests in `tests/perf.rs`). Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used. Existing render/CLI byte
+  pins remained green, so previously supported output is byte-identical.
+- External oracle validation during development (not a repository dependency
+  and not part of the test suite): Pillow/libjpeg 8-bit baseline streams
+  matched within 0 levels; ffmpeg JPEG-LS 8/16-bit lossless and near-lossless
+  (NEAR=1,2) streams matched pixel-for-pixel.
+- **Honest coverage limits:** JPEG DCT 12-bit accuracy is tested against a
+  direct floating-point IDCT (<=1 level) and follows libjpeg ISLOW, but no
+  12-bit libjpeg reference was available for a direct oracle comparison.
+  JPEG-LS nonzero restart intervals, interleaving, LSE palette/mapping tables,
+  point transform, and DNL frames are explicitly unsupported/rejected;
+  Deflated Explicit VR is also left unsupported. Lossy syntaxes warn but do
+  not expose compression ratio/method metadata. All tests use synthetic data;
+  no fuzzing campaign or clinical validation was performed.

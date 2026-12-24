@@ -4,6 +4,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
+use common::jpeg::jpeg_dicom_file;
+use common::jpeg_dct::*;
 use common::*;
 use serde_json::{Value, json};
 
@@ -1985,5 +1987,83 @@ fn mcp_tilted_series_warns_and_reports_true_mapping_and_probe_positions() {
         coronal_meta["image_mapping"]["shear_corrected"],
         json!(true)
     );
+    session.finish();
+}
+
+#[test]
+fn mcp_render_metadata_and_list_series_warn_for_lossy_compression() {
+    let root = TempDir::new("mcp_lossy");
+    let uid = "1.2.3.981.1";
+    for (k, z) in (0..2).map(|k| (k, k as f64)) {
+        let mut spec = ImageSpec::new(uid, 8, 8, Vec::new());
+        spec.modality = "CT".to_string();
+        spec.bits_allocated = 8;
+        spec.bits_stored = Some(8);
+        spec.high_bit = Some(7);
+        spec.ipp = [0.0, 0.0, z];
+        let samples = vec![100 + k as u16 * 10; 64];
+        let encoded = encode_dct_jpeg(&DctJpegSpec {
+            width: 8,
+            height: 8,
+            precision: 8,
+            restart_interval: 0,
+            samples: &samples,
+            quant: &flat_quant_table(),
+        });
+        root.write(
+            &format!("lossy/{k}.dcm"),
+            &jpeg_dicom_file(&spec, TS_JPEG_BASELINE, &[], &[encoded.stream]),
+        );
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+    let listed = session.call_tool("list_series", json!({"directory": "lossy"}));
+    assert!(listed.get("isError").is_none(), "list error: {listed:?}");
+    let list_json = content_json(&listed);
+    let warnings = list_json["series"][0]["warnings"]
+        .as_array()
+        .expect("list warnings");
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("lossy compressed")),
+        "list warnings: {warnings:?}"
+    );
+    for (tool, arguments) in [
+        (
+            "render_slice",
+            json!({
+                "directory": "lossy",
+                "series_uid": uid,
+                "plane": "axial",
+                "index": 0,
+                "window": "127.5,255"
+            }),
+        ),
+        (
+            "render_mip",
+            json!({
+                "directory": "lossy",
+                "series_uid": uid,
+                "plane": "axial",
+                "window": "127.5,255"
+            }),
+        ),
+    ] {
+        let result = session.call_tool(tool, arguments);
+        assert!(result.get("isError").is_none(), "{tool}: {result:?}");
+        let (meta, _) = content_png(&result);
+        let warnings = meta["warnings"].as_array().expect("warnings array");
+        assert!(
+            warnings.iter().any(|warning| warning
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("lossy compressed")),
+            "{tool} metadata warnings: {warnings:?}"
+        );
+    }
     session.finish();
 }

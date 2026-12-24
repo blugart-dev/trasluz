@@ -10,10 +10,16 @@ pub const TS_IMPLICIT_LE: &str = "1.2.840.10008.1.2";
 pub const TS_EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
 pub const TS_RLE_LOSSLESS: &str = "1.2.840.10008.1.2.5";
 pub const TS_JPEG_BASELINE: &str = "1.2.840.10008.1.2.4.50";
+pub const TS_JPEG_EXTENDED: &str = "1.2.840.10008.1.2.4.51";
 pub const TS_JPEG_LOSSLESS_P14: &str = "1.2.840.10008.1.2.4.57";
 pub const TS_JPEG_LOSSLESS_SV1: &str = "1.2.840.10008.1.2.4.70";
+pub const TS_JPEG_LS_LOSSLESS: &str = "1.2.840.10008.1.2.4.80";
+pub const TS_JPEG_LS_NEAR: &str = "1.2.840.10008.1.2.4.81";
+pub const TS_JPEG2000_LOSSLESS: &str = "1.2.840.10008.1.2.4.90";
 
 pub mod jpeg;
+pub mod jpeg_dct;
+pub mod jpeg_ls;
 
 pub const TAG_SERIES_UID: Tag = (0x0020, 0x000E);
 pub const TAG_MODALITY: Tag = (0x0008, 0x0060);

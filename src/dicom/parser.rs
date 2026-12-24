@@ -1,9 +1,15 @@
 use std::fs;
 use std::path::Path;
 
+use crate::dicom::jpeg_dct::{
+    JpegDctInfo, decode_jpeg_dct_frames, decode_jpeg_dct_frames_selected, validate_jpeg_dct_frames,
+};
 use crate::dicom::jpeg_lossless::{
     JpegLosslessInfo, decode_jpeg_lossless_frames, decode_jpeg_lossless_frames_selected,
     validate_jpeg_lossless_frames,
+};
+use crate::dicom::jpeg_ls::{
+    JpegLsInfo, decode_jpeg_ls_frames, decode_jpeg_ls_frames_selected, validate_jpeg_ls_frames,
 };
 use crate::dicom::rle::{
     EncapsulatedFragment, decode_rle_frames, decode_rle_frames_selected, decode_sample,
@@ -16,6 +22,10 @@ pub enum TransferSyntax {
     ExplicitVrLittleEndian,
     ImplicitVrLittleEndian,
     RleLossless,
+    JpegBaseline,
+    JpegExtended,
+    JpegLsLossless,
+    JpegLsNearLossless,
     JpegLosslessProcess14,
     JpegLosslessSv1,
 }
@@ -26,9 +36,22 @@ impl TransferSyntax {
             TransferSyntax::ExplicitVrLittleEndian => "1.2.840.10008.1.2.1",
             TransferSyntax::ImplicitVrLittleEndian => "1.2.840.10008.1.2",
             TransferSyntax::RleLossless => "1.2.840.10008.1.2.5",
+            TransferSyntax::JpegBaseline => "1.2.840.10008.1.2.4.50",
+            TransferSyntax::JpegExtended => "1.2.840.10008.1.2.4.51",
+            TransferSyntax::JpegLsLossless => "1.2.840.10008.1.2.4.80",
+            TransferSyntax::JpegLsNearLossless => "1.2.840.10008.1.2.4.81",
             TransferSyntax::JpegLosslessProcess14 => "1.2.840.10008.1.2.4.57",
             TransferSyntax::JpegLosslessSv1 => "1.2.840.10008.1.2.4.70",
         }
+    }
+
+    pub const fn is_lossy(self) -> bool {
+        matches!(
+            self,
+            TransferSyntax::JpegBaseline
+                | TransferSyntax::JpegExtended
+                | TransferSyntax::JpegLsNearLossless
+        )
     }
 
     pub fn from_uid(uid: &str) -> Result<Self, Error> {
@@ -36,14 +59,20 @@ impl TransferSyntax {
             "1.2.840.10008.1.2.1" => Ok(TransferSyntax::ExplicitVrLittleEndian),
             "1.2.840.10008.1.2" => Ok(TransferSyntax::ImplicitVrLittleEndian),
             "1.2.840.10008.1.2.5" => Ok(TransferSyntax::RleLossless),
+            "1.2.840.10008.1.2.4.50" => Ok(TransferSyntax::JpegBaseline),
+            "1.2.840.10008.1.2.4.51" => Ok(TransferSyntax::JpegExtended),
+            "1.2.840.10008.1.2.4.80" => Ok(TransferSyntax::JpegLsLossless),
+            "1.2.840.10008.1.2.4.81" => Ok(TransferSyntax::JpegLsNearLossless),
             "1.2.840.10008.1.2.4.57" => Ok(TransferSyntax::JpegLosslessProcess14),
             "1.2.840.10008.1.2.4.70" => Ok(TransferSyntax::JpegLosslessSv1),
             other => Err(Error::Unsupported(format!(
                 "unsupported transfer syntax UID {other}; supported transfer syntaxes are \
                  Explicit VR Little Endian (1.2.840.10008.1.2.1), Implicit VR Little Endian \
-                 (1.2.840.10008.1.2), RLE Lossless (1.2.840.10008.1.2.5), JPEG Lossless \
-                 Process 14 (1.2.840.10008.1.2.4.57), and JPEG Lossless SV1 \
-                 (1.2.840.10008.1.2.4.70)"
+                 (1.2.840.10008.1.2), RLE Lossless (1.2.840.10008.1.2.5), JPEG Baseline \
+                 (1.2.840.10008.1.2.4.50), JPEG Extended Sequential \
+                 (1.2.840.10008.1.2.4.51), JPEG-LS Lossless (1.2.840.10008.1.2.4.80), \
+                 JPEG-LS Near-Lossless (1.2.840.10008.1.2.4.81), JPEG Lossless Process 14 \
+                 (1.2.840.10008.1.2.4.57), and JPEG Lossless SV1 (1.2.840.10008.1.2.4.70)"
             ))),
         }
     }
@@ -118,6 +147,7 @@ pub struct DicomImage {
     pub slice_thickness_mm: Option<f64>,
     pub instance_number: Option<i32>,
     pub monochrome1: bool,
+    pub lossy_image_compression: bool,
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
     pub frame_metadata: Vec<FrameMetadata>,
@@ -145,6 +175,7 @@ const TAG_BITS_ALLOCATED: Tag = (0x0028, 0x0100);
 const TAG_BITS_STORED: Tag = (0x0028, 0x0101);
 const TAG_HIGH_BIT: Tag = (0x0028, 0x0102);
 const TAG_PIXEL_REPRESENTATION: Tag = (0x0028, 0x0103);
+const TAG_LOSSY_IMAGE_COMPRESSION: Tag = (0x0028, 0x2110);
 const TAG_RESCALE_INTERCEPT: Tag = (0x0028, 0x1052);
 const TAG_RESCALE_SLOPE: Tag = (0x0028, 0x1053);
 const TAG_WINDOW_CENTER: Tag = (0x0028, 0x1050);
@@ -640,6 +671,7 @@ struct RawFields {
     slice_thickness: Option<f64>,
     instance_number: Option<i32>,
     photometric_interpretation: Option<String>,
+    lossy_image_compression: Option<bool>,
     series_description: Option<String>,
     shared_functional_groups: Option<FunctionalGroup>,
     per_frame_functional_groups: Vec<FunctionalGroup>,
@@ -769,6 +801,7 @@ impl RawFields {
             slice_thickness: None,
             instance_number: None,
             photometric_interpretation: None,
+            lossy_image_compression: None,
             series_description: None,
             shared_functional_groups: None,
             per_frame_functional_groups: Vec::new(),
@@ -870,6 +903,30 @@ fn parse_defined_element(
                 header.tag,
                 "PixelRepresentation",
             )?;
+        }
+        TAG_LOSSY_IMAGE_COMPRESSION => {
+            expect_vr(header, &[*b"CS"])?;
+            let text = decode_text(value)?;
+            if !text.is_empty() {
+                let mut lossy = false;
+                for part in text.split('\\') {
+                    match part.trim() {
+                        "00" => {}
+                        "01" | "1" => lossy = true,
+                        other => {
+                            return Err(parse_error(format!(
+                                "invalid LossyImageCompression value '{other}'; expected 00 or 01"
+                            )));
+                        }
+                    }
+                }
+                RawFields::set(
+                    &mut fields.lossy_image_compression,
+                    lossy,
+                    header.tag,
+                    "LossyImageCompression",
+                )?;
+            }
         }
         TAG_NUMBER_OF_FRAMES => {
             expect_vr(header, &[*b"IS"])?;
@@ -2032,6 +2089,7 @@ struct ValidatedImage {
     series_description: Option<String>,
     instance_number: Option<i32>,
     monochrome1: bool,
+    lossy_image_compression: bool,
     pixel_data: PixelDataRaw,
     samples_per_frame: usize,
 }
@@ -2059,6 +2117,7 @@ impl ValidatedImage {
             slice_thickness_mm: self.slice_thickness_mm,
             instance_number: self.instance_number,
             monochrome1: self.monochrome1,
+            lossy_image_compression: self.lossy_image_compression,
             window_center: self.window_center,
             window_width: self.window_width,
             frame_metadata: self.frame_metadata.clone(),
@@ -2343,6 +2402,7 @@ fn validate_image_fields(
         )));
     }
     let signed = pixel_representation == 1;
+    let lossy_image_compression = fields.lossy_image_compression.unwrap_or(false);
     let pixel_data_ref = fields
         .pixel_data
         .as_ref()
@@ -2362,11 +2422,27 @@ fn validate_image_fields(
             ));
         }
         (
+            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
+            PixelDataRaw::Defined { .. },
+        ) => {
+            return Err(parse_error(
+                "JPEG Baseline/Extended requires encapsulated Pixel Data with undefined length",
+            ));
+        }
+        (
+            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
+            PixelDataRaw::Defined { .. },
+        ) => {
+            return Err(parse_error(
+                "JPEG-LS requires encapsulated Pixel Data with undefined length",
+            ));
+        }
+        (
             TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
             PixelDataRaw::Encapsulated { .. },
         ) => {
             return Err(Error::Unsupported(
-                "encapsulated Pixel Data requires RLE Lossless or JPEG Lossless transfer syntax"
+                "encapsulated Pixel Data requires a compressed transfer syntax (RLE Lossless or JPEG)"
                     .to_string(),
             ));
         }
@@ -2405,6 +2481,40 @@ fn validate_image_fields(
                     signed,
                 };
                 validate_jpeg_lossless_frames(&info, bot, fragments)?;
+            }
+        }
+        (
+            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            if validate_payload_structure {
+                let info = JpegDctInfo {
+                    frames: number_of_frames,
+                    rows,
+                    cols,
+                    bits_allocated,
+                    bits_stored,
+                    signed,
+                    extended: transfer_syntax == TransferSyntax::JpegExtended,
+                };
+                validate_jpeg_dct_frames(&info, bot, fragments)?;
+            }
+        }
+        (
+            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            if validate_payload_structure {
+                let info = JpegLsInfo {
+                    frames: number_of_frames,
+                    rows,
+                    cols,
+                    bits_allocated,
+                    bits_stored,
+                    signed,
+                    near_allowed: transfer_syntax == TransferSyntax::JpegLsNearLossless,
+                };
+                validate_jpeg_ls_frames(&info, bot, fragments)?;
             }
         }
     }
@@ -2465,6 +2575,7 @@ fn validate_image_fields(
         series_description,
         instance_number: fields.instance_number,
         monochrome1,
+        lossy_image_compression,
         pixel_data,
         samples_per_frame,
     })
@@ -2483,6 +2594,44 @@ fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<Vec<Frame>, 
                 bot,
                 fragments,
             )?;
+            decoded
+                .into_iter()
+                .map(|samples| Frame { samples })
+                .collect()
+        }
+        (
+            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = JpegDctInfo {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                bits_allocated: validated.bits_allocated,
+                bits_stored: validated.bits_stored,
+                signed,
+                extended: validated.transfer_syntax == TransferSyntax::JpegExtended,
+            };
+            let decoded = decode_jpeg_dct_frames(&info, bot, fragments)?;
+            decoded
+                .into_iter()
+                .map(|samples| Frame { samples })
+                .collect()
+        }
+        (
+            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = JpegLsInfo {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                bits_allocated: validated.bits_allocated,
+                bits_stored: validated.bits_stored,
+                signed,
+                near_allowed: validated.transfer_syntax == TransferSyntax::JpegLsNearLossless,
+            };
+            let decoded = decode_jpeg_ls_frames(&info, bot, fragments)?;
             decoded
                 .into_iter()
                 .map(|samples| Frame { samples })
@@ -2606,6 +2755,70 @@ fn decode_selected_compact_frames(
                 |frame_index, samples| {
                     let position = requested.binary_search(&frame_index).map_err(|_| {
                         parse_error("internal error: decoded RLE frame was not requested")
+                    })?;
+                    results[position] = Some(
+                        samples
+                            .into_iter()
+                            .map(|value| pack_raw_sample(value, signed))
+                            .collect(),
+                    );
+                    Ok(())
+                },
+            )?;
+        }
+        (
+            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = JpegDctInfo {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                bits_allocated: validated.bits_allocated,
+                bits_stored: validated.bits_stored,
+                signed,
+                extended: validated.transfer_syntax == TransferSyntax::JpegExtended,
+            };
+            decode_jpeg_dct_frames_selected(
+                &info,
+                bot,
+                fragments,
+                requested,
+                |frame_index, samples| {
+                    let position = requested.binary_search(&frame_index).map_err(|_| {
+                        parse_error("internal error: decoded JPEG DCT frame was not requested")
+                    })?;
+                    results[position] = Some(
+                        samples
+                            .into_iter()
+                            .map(|value| pack_raw_sample(value, signed))
+                            .collect(),
+                    );
+                    Ok(())
+                },
+            )?;
+        }
+        (
+            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = JpegLsInfo {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                bits_allocated: validated.bits_allocated,
+                bits_stored: validated.bits_stored,
+                signed,
+                near_allowed: validated.transfer_syntax == TransferSyntax::JpegLsNearLossless,
+            };
+            decode_jpeg_ls_frames_selected(
+                &info,
+                bot,
+                fragments,
+                requested,
+                |frame_index, samples| {
+                    let position = requested.binary_search(&frame_index).map_err(|_| {
+                        parse_error("internal error: decoded JPEG-LS frame was not requested")
                     })?;
                     results[position] = Some(
                         samples

@@ -534,6 +534,31 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
 
     let mut warnings = Vec::new();
     let monochrome1 = first.monochrome1;
+    let lossy_uids: BTreeSet<&'static str> = images
+        .iter()
+        .filter(|image| image.transfer_syntax.is_lossy())
+        .map(|image| image.transfer_syntax.uid())
+        .collect();
+    let lossy_tagged = images.iter().any(|image| image.lossy_image_compression);
+    if !lossy_uids.is_empty() || lossy_tagged {
+        let mut reasons = Vec::new();
+        for uid in &lossy_uids {
+            let description = match *uid {
+                "1.2.840.10008.1.2.4.50" => "JPEG Baseline",
+                "1.2.840.10008.1.2.4.51" => "JPEG Extended Sequential",
+                "1.2.840.10008.1.2.4.81" => "JPEG-LS Near-Lossless",
+                _ => "lossy transfer syntax",
+            };
+            reasons.push(format!("{description} transfer syntax {uid}"));
+        }
+        if lossy_tagged {
+            reasons.push("LossyImageCompression (0028,2110)=01".to_string());
+        }
+        warnings.push(format!(
+            "image data was lossy compressed ({}); reconstructed pixel values are approximate",
+            reasons.join(", ")
+        ));
+    }
 
     for image in images {
         if image.series_uid != series_uid {
@@ -971,6 +996,7 @@ fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -> DicomImag
         slice_thickness_mm: candidate.metadata.slice_thickness_mm,
         instance_number: source.instance_number,
         monochrome1: candidate.monochrome1,
+        lossy_image_compression: source.lossy_image_compression,
         window_center: candidate.metadata.window_center,
         window_width: candidate.metadata.window_width,
         frame_metadata: Vec::new(),

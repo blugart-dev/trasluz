@@ -1,6 +1,8 @@
 //! DICOM Part 10 parsing.
 
+mod jpeg_dct;
 mod jpeg_lossless;
+mod jpeg_ls;
 mod parser;
 mod rle;
 

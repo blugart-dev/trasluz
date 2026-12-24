@@ -7,7 +7,8 @@
 > misleading, especially for data outside the supported scope below.
 
 `voxel` is a small Rust medical-volume engine built from scratch: a DICOM
-Part 10 parser (Explicit/Implicit VR Little Endian, RLE Lossless, and JPEG
+Part 10 parser (Explicit/Implicit VR Little Endian, RLE Lossless, JPEG
+Baseline / Extended Sequential DCT, JPEG-LS lossless / near-lossless, and JPEG
 Lossless Process 14 / Selection Value 1), geometry-aware series assembly
 including enhanced multi-frame CT/MR/PET functional groups and multi-volume
 splitting, CPU axial/coronal/sagittal reslicing and MIP, window/level display,
@@ -76,9 +77,9 @@ Writes compact JSON to stdout:
     non-DICOM files (including PNG outputs written beside the DICOM files),
     unreadable files, malformed/truncated DICOM files, non-image DICOM objects
     such as structured reports or `DICOMDIR`, colour/multi-sample secondary
-    captures, unsupported transfer syntaxes, and JPEG Lossless files whose
-    frame header, Huffman tables, dimensions, colour components, or EOI
-    structure are invalid. Photometric values other than MONOCHROME1/
+    captures, unsupported transfer syntaxes, and JPEG/JPEG-LS files whose
+    headers, tables, dimensions, colour components, or EOI structure are
+    invalid. Photometric values other than MONOCHROME1/
     MONOCHROME2 (e.g. `PALETTE COLOR`) and images with a Modality LUT Sequence
     are skipped with clear unsupported reasons.
    - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
@@ -112,9 +113,14 @@ Writes compact JSON to stdout:
   Lossless this checks frame headers, dimensions, precision, predictors,
   Huffman tables, point transform, restart interval alignment, fragment/BOT
   mapping, colour/multi-component constraints, and the presence of a
-  well-formed EOI-terminated scan. Full Huffman entropy decoding (and any
-  sample-level error it reveals) happens lazily when `slice`/`mip`/`probe`
-  actually decodes the selected slice(s).
+  well-formed EOI-terminated scan. For JPEG Baseline/Extended it checks the
+  SOF0/SOF1 header, precision/process match, dimensions, quantization and
+  Huffman tables, restart markers, colour/sampling constraints, fragment/BOT
+  mapping, and EOI-terminated scans. For JPEG-LS it checks SOF55, precision,
+  dimensions, LSE type-1 parameters, SOS NEAR/interleaving constraints, and
+  EOI-terminated scans. Full entropy decoding (and any sample-level error it
+  reveals) happens lazily when `slice`/`mip`/`probe` actually decodes the
+  selected slice(s).
 - A nonexistent or non-directory `<dir>` is an error. An empty directory prints
   `{"series":[],"skipped":[]}`. A readable directory containing only unusable
   files still succeeds and reports `"series":[]` plus the skipped entries.
@@ -360,7 +366,8 @@ clients; there is no authentication, TLS, or write tool.
 
 - Enhanced CT, MR, and PET multi-frame objects are parsed for every supported
   transfer syntax (Explicit/Implicit VR Little Endian, RLE Lossless, JPEG
-  Lossless Process 14 / SV1). `SharedFunctionalGroupsSequence` `(5200,9229)`
+  Baseline/Extended, JPEG-LS, and JPEG Lossless Process 14 / SV1).
+  `SharedFunctionalGroupsSequence` `(5200,9229)`
   is parsed once and `PerFrameFunctionalGroupsSequence` `(5200,9230)` per
   frame, merging shared values first and letting per-frame values override
   them field by field. `DimensionIndexSequence` `(0020,9222)` and
@@ -431,8 +438,8 @@ clients; there is no authentication, TLS, or write tool.
   values compactly in 16 bits per sample (2 bytes, with a signed flag) instead
   of 32-bit integers. Metadata-only directory scans and `series` never decode
   pixel samples. Selected-series `slice`/`probe`/region work decodes only the
-  requested frame(s): uncompressed frames are extracted directly, RLE/JPEG
-  decoders support selected-frame decoding without reconstructing unrequested
+  requested frame(s): uncompressed frames are extracted directly, RLE/JPEG/
+  JPEG-LS decoders support selected-frame decoding without reconstructing unrequested
   frames (for JPEG without a BOT, unrequested streams are only structurally
   scanned), and MIP decodes only the frames belonging to the selected volume.
   Corrupt/unneeded frames in an enhanced file therefore do not block another
@@ -444,11 +451,15 @@ clients; there is no authentication, TLS, or write tool.
 
 - **Part 10 formats:** Explicit VR Little Endian
   (`1.2.840.10008.1.2.1`), Implicit VR Little Endian (`1.2.840.10008.1.2`),
-  RLE Lossless (`1.2.840.10008.1.2.5`), JPEG Lossless Non-Hierarchical
-  Process 14 (`1.2.840.10008.1.2.4.57`), and JPEG Lossless Non-Hierarchical,
-  First-Order Prediction / Selection Value 1 (`1.2.840.10008.1.2.4.70`). Any
-  other transfer syntax is rejected with an error naming the UID (and reported
-  in `skipped` when scanning a directory).
+  RLE Lossless (`1.2.840.10008.1.2.5`), JPEG Baseline
+  (`1.2.840.10008.1.2.4.50`), JPEG Extended Sequential
+  (`1.2.840.10008.1.2.4.51`), JPEG-LS Lossless
+  (`1.2.840.10008.1.2.4.80`), JPEG-LS Near-Lossless
+  (`1.2.840.10008.1.2.4.81`), JPEG Lossless Non-Hierarchical Process 14
+  (`1.2.840.10008.1.2.4.57`), and JPEG Lossless Non-Hierarchical, First-Order
+  Prediction / Selection Value 1 (`1.2.840.10008.1.2.4.70`). Any other
+  transfer syntax is rejected with an error naming the UID (and reported in
+  `skipped` when scanning a directory).
 - **VR validation:** Explicit VR expectations are audited against DICOM
   PS3.6 (for example `SeriesInstanceUID` is `UI`, not `LO`; see
   `docs/decisions.md` D17 for the full tag/VR table). Synthetic test fixtures
@@ -481,7 +492,44 @@ clients; there is no authentication, TLS, or write tool.
   according to DICOM `BitsStored`/`HighBit`/`PixelRepresentation` (including
   real-world P=16 codestreams carrying 12-bit stored samples). Colour or
   multi-component frames are rejected/skipped with a clear reason; baseline
-  DCT, arithmetic, hierarchical, and other JPEG processes are rejected.
+  DCT, arithmetic, hierarchical, and other JPEG processes are rejected by the
+  lossless syntax decoder.
+- **JPEG Baseline and Extended Sequential DCT:** `.50` baseline (SOF0, 8-bit)
+  and `.51` extended sequential (SOF1, 8- or 12-bit), Huffman-coded sequential
+  DCT, written in-house with no libjpeg dependency. Supported: single
+  component with 1x1 sampling, DQT (8- or 16-bit values) and DC/AC DHT tables,
+  restart intervals (DRI) with DC predictor reset and RST0..RST7 cycling,
+  non-multiple-of-8 dimensions cropped from 8x8 MCUs, multi-frame bitstreams,
+  frames split across arbitrary fragments, and encapsulated Pixel Data with or
+  without a Basic Offset Table. The IDCT uses the same fixed-point constants
+  and descaling as libjpeg's accurate ISLOW implementation; synthetic tests
+  compare it with a direct floating-point IDCT within ±1, and development
+  cross-checks against Pillow/libjpeg 8-bit streams matched pixel-for-pixel.
+  Decoded samples are masked/sign-extended per DICOM
+  `BitsStored`/`HighBit`/`PixelRepresentation`. Colour/multi-component,
+  subsampled, progressive, arithmetic, hierarchical/differential, and other
+  non-sequential Huffman processes are rejected with clear reasons.
+- **JPEG-LS:** ITU-T T.87 LOCO-I lossless (`.80`) and near-lossless (`.81`),
+  written in-house. Supported: single-component grayscale, precision 2-16
+  bits, MED prediction / regular mode, run mode with `RUNindex` and run
+  interruption coding, adaptive Golomb-Rice coding with the T.87 `limit`/`qbpp`
+  parameters, `0xFF` 7-bit bitstream escaping, SOS NEAR parameter (`.80`
+  requires NEAR=0; `.81` reconstructs near-lossless values), LSE type-1 coding
+  parameter overrides (zero fields use T.87 defaults), multi-frame bitstreams,
+  frames split across fragments, and encapsulated Pixel Data with or without a
+  Basic Offset Table. Development cross-checks against ffmpeg's JPEG-LS
+  encoder/decoder for 8-bit and 16-bit, lossless and near-lossless (NEAR=1,2)
+  streams matched exactly. Colour/multi-component, subsampling, interleaving,
+  mapping/palette LSE types, point transform, DNL zero-height frames, and
+  nonzero DRI restart intervals are rejected with clear reasons.
+- **Lossy compression labelling:** images using JPEG Baseline (`.50`), JPEG
+  Extended Sequential (`.51`), or JPEG-LS Near-Lossless (`.81`) add a volume
+  warning such as
+  `image data was lossy compressed (JPEG Baseline transfer syntax 1.2.840.10008.1.2.4.50); reconstructed pixel values are approximate`.
+  The same warning is emitted when `(0028,2110) LossyImageCompression` is `01`
+  even under a lossless syntax; `00` adds no lossy warning and other values
+  are parse errors. Volume warnings flow into `voxel series` JSON, CLI
+  `slice`/`mip` stderr, and MCP render metadata `warnings`.
 - **Ordering:** slices are sorted by their projection onto the slice normal
   (`cross(row_dir, col_dir)`), never by filename or `InstanceNumber`. The
   ordering normal is oriented toward the positive direction of the patient
@@ -608,24 +656,32 @@ the CLI PNG pin test.
   medical device. No real clinical DICOM files, scanners, or patient data were
   included or tested here; all repository tests use generated synthetic files
   written with standard DICOM VRs.
-- **Other transfer syntaxes:** baseline JPEG, JPEG-LS, JPEG 2000, Deflated
-  Explicit VR, Big Endian, or other compressed syntaxes. JPEG Lossless
-  Process 14 / SV1 and RLE Lossless are the supported
-  encapsulations; baseline JPEG, JPEG arithmetic coding, hierarchical/
-  progressive/differential lossless processes, and multi-scan/multi-component
-  JPEG are not supported. In directory scans unsupported files are reported
-  as skipped file entries with a reason naming the transfer syntax; a skipped
-  file's `SeriesInstanceUID` is recovered for selection-error reporting when
-  its dataset uses Explicit VR Little Endian (the norm for compressed
-  syntaxes), but Big Endian and Deflated datasets are not UID-scanned.
+- **Other transfer syntaxes:** JPEG 2000, Deflated Explicit VR Little Endian
+  (`1.2.840.10008.1.2.1.99`), Big Endian, and other compressed syntaxes remain
+  unsupported. Deflated Explicit VR was left out because no DEFLATE/zlib crate
+  is among the permitted dependencies and no new crates may be added; a
+  hand-written inflater was out of scope, so it is rejected with the usual
+  unsupported-transfer-syntax reason. JPEG DCT arithmetic/progressive/
+  hierarchical/differential modes, multi-scan/multi-component streams, and
+  DNL-defined zero-height frames are not supported; JPEG-LS restart intervals
+  (nonzero DRI), mapping/palette LSE tables, line/sample interleaving, point
+  transform, and DNL zero-height frames are not supported. In directory scans
+  unsupported files are reported as skipped file entries with a reason naming
+  the transfer syntax; a skipped file's `SeriesInstanceUID` is recovered for
+  selection-error reporting when its dataset uses Explicit VR Little Endian
+  (the norm for compressed syntaxes), but Big Endian and Deflated datasets are
+  not UID-scanned.
 - **Pixel formats:** no color/multi-sample data, no ultrasound, no 1-bit or
   32-bit pixels, no 32-bit float pixels. `MONOCHROME1` and `MONOCHROME2` are
   supported; `PALETTE COLOR`, RGB/YBR and other photometric values are refused
   with a clear reason. Modality LUT Sequence is refused (not silently ignored);
   pixel padding values, VOI LUT data (the FrameVOILUT window center/width is
-  read as metadata only), and presentation LUTs are not implemented. JPEG
-  Lossless supports only single-component SOF3 streams; colour or
-  multi-component streams are skipped with a clear reason.
+  read as metadata only), and presentation LUTs are not implemented. All JPEG
+  decoders support only single-component grayscale streams; colour or
+  multi-component streams are skipped with a clear reason. Lossy JPEG/
+  JPEG-LS decoded values are approximations and must not be treated as
+  quantitative measurements; no lossy-compression method/ratio metadata is
+  surfaced beyond the warning.
 - **Multi-frame:** enhanced multi-frame CT/MR/PET objects with shared and
   per-frame functional groups are assembled frame-by-frame and split into
   separate selectable volumes when their dimensions/geometry differ; legacy
@@ -676,9 +732,12 @@ the CLI PNG pin test.
   data. Native axial slices are never shear-resampled.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
-  malformed RLE/JPEG, bad JPEG Huffman tables, truncated JPEG scans, JPEG/DICOM
-  dimension mismatches, extreme dimensions, hostile/mismatched functional-group
-  sequences, and enhanced-file prefix truncation. There has been no exhaustive
+  malformed RLE/JPEG/JPEG-LS, bad JPEG Huffman tables and DQT/DHT/LSE/SOS
+  segments, truncated JPEG/JPEG-LS scans, JPEG/JPEG-LS vs DICOM dimension
+  mismatches, extreme dimensions, hostile/mismatched functional-group
+  sequences, and enhanced-file prefix truncation. The existing per-frame,
+  fragment-count, and configured decode-memory limits apply to the new
+  compressed syntaxes too. There has been no exhaustive
   fuzzing campaign, formal verification, sanitizer run, 32-bit-platform test,
   or benchmark across many machines. Memory limits are fixed caps, not
   streaming; the release timings above are from one synthetic series and a
