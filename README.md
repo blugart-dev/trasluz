@@ -39,7 +39,7 @@ voxel series <dir>
 voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 voxel mip <dir> --series UID --plane P --window C,W --out f.png
 voxel probe <dir> --series UID --voxel x,y,z
-voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]
+voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
 ```
 
 ### `voxel series <dir>`
@@ -228,7 +228,7 @@ same directory from being selected or rendered.
 
 ## MCP server (AI agents)
 
-`voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]`
+`voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]`
 runs a headless, read-only Model Context Protocol server over stdio. Messages
 are newline-delimited JSON-RPC 2.0 (one compact JSON object per line on
 stdin/stdout; diagnostics only on startup go to stderr). It is written with
@@ -274,30 +274,39 @@ the volume.
 > studies or studies that have been properly de-identified for the provider's
 > policies (including burned-in pixel text), unless the model runs locally on
 > a trusted machine. The server omits PatientName/PatientID/PatientBirthDate
-> DICOM attributes from its own responses, but it does **not** redact
-> burned-in text inside pixels or sanitize filenames.
+> DICOM attributes from its own responses. Study/series descriptions and other
+> untrusted free-text fields are omitted by default; start the server with
+> `--show-free-text` to include them after removing occurrences of the file's
+> patient-name parts, patient ID, accession number, and birth date. Returned
+> filenames/paths are sanitized the same way, and file names containing those
+> identifiers are replaced with `[redacted]`. The server still does **not**
+> redact burned-in text inside returned pixels.
 
 ### Tools
 
 All tools accept an optional `directory` path relative to `<root-dir>`
 (default `"."`). Directory paths must stay under `<root-dir>`: absolute paths,
 `..`, and symbolic links/reparse points anywhere in the path are rejected.
-Scanning is flat by default (subdirectories are reported skipped, not
-traversed). `list_series` accepts `recursive=true`, and `list_studies`
-traverses recursively by default; recursive traversal does not follow symbolic
-links or reparse points. Selected-series tools (`slice`/`mip`/`probe`/render/
-probe/region) load the directory they are given.
+Scanning checks the 132-byte Part 10 preamble first and bounds files at 512 MiB
+before reading the rest, so oversized or non-DICOM stray files are skipped
+without loading them into memory. Scanning is flat by default (subdirectories
+are reported skipped, not traversed). `list_series` accepts `recursive=true`,
+and `list_studies` traverses recursively by default; recursive traversal does
+not follow symbolic links or reparse points. Each series entry reports the
+server-root-relative `directory` containing its files so it can be passed
+directly to render/probe/region tools. Selected-series tools
+(`slice`/`mip`/`probe`/render/probe/region) load the directory they are given.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON text `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`; series entries include `uid,modality,rows,cols,slices,spacing_mm,warnings` plus available `description` (split), `series_description`, `study_uid`, `study_description`, `body_part`, `b_value`, `diffusion_gradient_orientation`. `detail=true` adds the full `skipped` array and verbose metadata. Metadata only; never decodes pixels |
-| `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated compact JSON text grouped by `study_uid` with `description`/`study_description`, `body_part`, and `series` entries carrying `uid`, `modality`, `description`/`series_description`, `body_part`, dimensions/spacing, split description, and diffusion b-values/directions. No dates or patient identifiers are returned; `detail=true` adds warnings and skipped entries |
+| `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON text `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`; series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings` plus available `description` (split/sequence attributes), `study_uid`, `body_part`, `b_value`, `diffusion_gradient_orientation`. `series_description`/`study_description` free text is omitted unless the server was started with `--show-free-text`, and then identifiers are redacted. `detail=true` adds the `skipped` array (filenames sanitized/redacted) and verbose metadata. Metadata only; never decodes pixels |
+| `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated compact JSON text grouped by `study_uid` with `body_part`, and `series` entries carrying `uid`, `directory`, `modality`, `body_part`, dimensions/spacing, split/sequence descriptions, and diffusion b-values/directions. Study/series free-text descriptions are omitted unless started with `--show-free-text`, then identifiers are redacted. No dates or patient identifiers are returned; `detail=true` adds warnings and sanitized skipped entries |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (use `detail=true` for verbose mapping arrays/formulas) |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (`index` is `null`) |
 | `probe_voxel` | `directory?`, `series_uid`, native `x`, `y`, `z` **or** rendered-image `x`/`y` (or `column`/`row`) with the render's `plane`, `index`, `size` (`{width,height}`, `[width,height]`, or `"WxH"`), optionally `max_size`/`crop`/`zoom`, `detail?` | JSON text `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units / LPS mm; image coordinates are mapped through the render geometry to the nearest native voxel |
 | `region_statistics` | `directory?`, `series_uid`, native `slice` **or** rendered-image `plane`, `index`, `size`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` and `radius` (pixels) or `radius_mm`, `detail?` | JSON text with `min`, `max`, `mean`, population `standard_deviation` (also `std_dev`), `count`, `area_mm2`, `pixel_spacing_mm`, and `voxel` (the mapped native voxel region). Image coordinates map to the native slice for renders whose normal is the native slice axis (for example axial renders of axial stacks). Circles extending outside the slice or image are rejected, never silently clipped |
 | `volume_extrema` | `directory?`, `series_uid`, optional `box` (`{x0,y0,z0,x1,y1,z1}` with `x1/y1/z1` exclusive, `{x,y,z,width,height,depth}`, `[x0,y0,z0,x1,y1,z1]`, or comma string), `detail?` | JSON text `{min:{value,voxel:{x,y,z},patient_mm}, max:{...}, count, box}` for the whole volume or box |
-| `line_profile` | `directory?`, `series_uid`, `start`/`end` (`{x,y,z}` voxel indices, `[x,y,z]`, `{patient_mm:[x,y,z]}`, or strings), or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON text with `start`, `end`, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel:{x,y,z}, value}]` sampled along the straight line in patient millimetres |
+| `line_profile` | `directory?`, `series_uid`, `start`/`end` (`{x,y,z}` voxel indices, `[x,y,z]`, `{patient_mm:[x,y,z]}`, or strings), or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON text with `start`, `end`, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel:{x,y,z}, value}]` sampled along the straight line in patient millimetres. Points outside the volume on any axis, including the slice axis, are rejected rather than clamped |
 
 Render JSON text is compact by default and includes:
 
@@ -481,9 +490,13 @@ clients; there is no authentication, TLS, or write tool.
   different orientations in one series split into one volume per orientation
   (with `orientation` in the description). True duplicate slices within
   0.01 mm with no distinguishing attribute are still refused, except that an
-  exact duplicate (same position, geometry, identity descriptors, and identical
-  pixel content) is dropped with a warning before splitting/assembly; differing
-  pixels at the same position are never merged.
+  exact duplicate (identical pixels, full 3-D ImagePositionPatient within
+  0.01 mm, orientation, geometry, and acquisition/temporal identifiers such as
+  InstanceNumber, AcquisitionNumber/AcquisitionTime, temporal position, trigger
+  or frame-reference time) is dropped with a warning before splitting/assembly;
+  differing pixels at the same position are never merged. Slices at the same
+  normal projection but a different in-plane position are never treated as
+  duplicates.
 - Legacy multi-frame files without per-frame positions (for example
   multi-frame ultrasound or XA) are rejected/skipped with a clear
   multi-frame-without-positions unsupported reason instead of being guessed
@@ -569,6 +582,12 @@ clients; there is no authentication, TLS, or write tool.
   example missing `NumberOfImagesInMosaic`, a non-divisible tile grid, missing
   slice spacing, or an unsupported multi-frame stored mosaic); it is never
   silently presented as a tiled 2D image.
+- When slice spacing must be assumed from `SliceThickness` because
+  `SpacingBetweenSlices` and CSA slice spacing are missing, or when slice order
+  must be assumed along the `ImageOrientationPatient` normal because CSA
+  `SliceNormalVector` is missing, unpacking still proceeds only with an
+  explicit volume warning saying which value was assumed from which fallback;
+  if no spacing source exists at all the mosaic is refused.
 - Limitation: the CSA `ASCCONV` / `MrPhoenixProtocol` text block is not
   interpreted, so geometry must be available from the top-level DICOM tags or
   the parsed CSA tags above; non-standard rectangular/overlapping mosaic tile
@@ -692,9 +711,9 @@ clients; there is no authentication, TLS, or write tool.
   refused as a mixed-orientation series). Slice positions within 0.01 mm are
   treated as the same position for duplicate detection and splitting; true
   duplicates with no distinguishing attribute are refused, except exact
-  duplicates (identical pixels and position/geometry/identity) which are
-  dropped with a warning. Differing pixels at one position are never merged.
-  Enhanced
+  duplicates (identical pixels, full 3-D position, orientation, geometry, and
+  acquisition/temporal identifiers) which are dropped with a warning. Differing
+  pixels at one position are never merged. Enhanced
   multi-frame objects with per-frame/shared
   functional groups are rejected with an explicit multi-frame-not-supported
   reason rather than “missing PixelSpacing”.
@@ -868,7 +887,11 @@ the CLI PNG pin test.
   dictionary-based interpretation (they are skipped opaquely, which is
   sufficient for the tags needed here). Structured reports, colour secondary
   captures, and other non-grayscale-image objects are skipped and reported,
-  not converted.
+  not converted. Files larger than 512 MiB are skipped before reading their
+  payload; the preamble is always checked first so non-DICOM stray files are
+  rejected after only the first 132 bytes. Free-text study/series descriptions
+  are not exposed by MCP callers unless the server is started with
+  `--show-free-text` (and are still identifier-redacted).
 - **Geometry:** any orthonormal orientation is supported for `slice`/`mip`,
   including small tilts, fully oblique volumes, and sagittal/coronal
   acquisitions. Reslicing stays along the volume's own axes; it does not

@@ -104,6 +104,8 @@ pub struct FrameMetadata {
     pub temporal_position_index: Option<u32>,
     pub temporal_position_identifier: Option<Arc<str>>,
     pub acquisition_number: Option<Arc<str>>,
+    pub acquisition_time: Option<Arc<str>>,
+    pub content_time: Option<Arc<str>>,
     pub effective_echo_time: Option<f64>,
     pub echo_time: Option<f64>,
     pub echo_numbers: Option<Arc<str>>,
@@ -160,6 +162,7 @@ pub struct DicomImage {
     pub study_uid: Option<String>,
     pub study_description: Option<String>,
     pub body_part: Option<String>,
+    pub(crate) patient_identifiers: PatientIdentifiers,
     /// Non-fatal warnings collected while parsing optional/display metadata.
     pub warnings: Vec<String>,
     pub(crate) pixel_digests: Vec<Option<u128>>,
@@ -168,9 +171,24 @@ pub struct DicomImage {
 
 type Tag = (u16, u16);
 
+/// Patient-identifying values read only for redaction of untrusted free text.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PatientIdentifiers {
+    pub patient_name: Option<String>,
+    pub patient_id: Option<String>,
+    pub accession_number: Option<String>,
+    pub patient_birth_date: Option<String>,
+}
+
 const TAG_META_TS_UID: Tag = (0x0002, 0x0010);
 const TAG_SOP_CLASS_UID: Tag = (0x0008, 0x0016);
 const TAG_MODALITY: Tag = (0x0008, 0x0060);
+const TAG_PATIENT_NAME: Tag = (0x0010, 0x0010);
+const TAG_PATIENT_ID: Tag = (0x0010, 0x0020);
+const TAG_PATIENT_BIRTH_DATE: Tag = (0x0010, 0x0030);
+const TAG_ACCESSION_NUMBER: Tag = (0x0008, 0x0050);
+const TAG_ACQUISITION_TIME: Tag = (0x0008, 0x0032);
+const TAG_CONTENT_TIME: Tag = (0x0008, 0x0033);
 const TAG_INSTANCE_NUMBER: Tag = (0x0020, 0x0013);
 const TAG_IPP: Tag = (0x0020, 0x0032);
 const TAG_IOP: Tag = (0x0020, 0x0037);
@@ -781,6 +799,7 @@ struct RawFields {
     study_uid: Option<String>,
     study_description: Option<String>,
     body_part: Option<String>,
+    patient_identifiers: PatientIdentifiers,
     shared_functional_groups: Option<FunctionalGroup>,
     per_frame_functional_groups: Vec<FunctionalGroup>,
     dimension_indices: Vec<DimensionIndexDefinition>,
@@ -813,6 +832,8 @@ struct FunctionalGroup {
     temporal_position_index: Option<u32>,
     temporal_position_identifier: Option<Arc<str>>,
     acquisition_number: Option<Arc<str>>,
+    acquisition_time: Option<Arc<str>>,
+    content_time: Option<Arc<str>>,
     effective_echo_time: Option<f64>,
     echo_time: Option<f64>,
     echo_numbers: Option<Arc<str>>,
@@ -850,6 +871,8 @@ impl FunctionalGroup {
             temporal_position_index,
             temporal_position_identifier,
             acquisition_number,
+            acquisition_time,
+            content_time,
             effective_echo_time,
             echo_time,
             echo_numbers,
@@ -920,6 +943,7 @@ impl RawFields {
             study_uid: None,
             study_description: None,
             body_part: None,
+            patient_identifiers: PatientIdentifiers::default(),
             shared_functional_groups: None,
             per_frame_functional_groups: Vec::new(),
             dimension_indices: Vec::new(),
@@ -1215,6 +1239,56 @@ fn parse_defined_element(
                 Err(err) => fields
                     .warnings
                     .push(optional_warning("SeriesDescription", &err)),
+            }
+        }
+        TAG_PATIENT_NAME => match expect_vr(header, &[*b"PN"]).and_then(|()| decode_text(value)) {
+            Ok(text) if !text.is_empty() => fields.patient_identifiers.patient_name = Some(text),
+            Ok(_) => {}
+            Err(err) => fields.warnings.push(optional_warning("PatientName", &err)),
+        },
+        TAG_PATIENT_ID => match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+            Ok(text) if !text.is_empty() => fields.patient_identifiers.patient_id = Some(text),
+            Ok(_) => {}
+            Err(err) => fields.warnings.push(optional_warning("PatientID", &err)),
+        },
+        TAG_PATIENT_BIRTH_DATE => {
+            match expect_vr(header, &[*b"DA"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => {
+                    fields.patient_identifiers.patient_birth_date = Some(text)
+                }
+                Ok(_) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("PatientBirthDate", &err)),
+            }
+        }
+        TAG_ACCESSION_NUMBER => {
+            match expect_vr(header, &[*b"SH"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => {
+                    fields.patient_identifiers.accession_number = Some(text)
+                }
+                Ok(_) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("AccessionNumber", &err)),
+            }
+        }
+        TAG_ACQUISITION_TIME => {
+            match expect_vr(header, &[*b"TM"])
+                .and_then(|()| decode_optional_text(value, "AcquisitionTime"))
+            {
+                Ok(value) => fields.top_descriptors.acquisition_time = value.map(Arc::from),
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("AcquisitionTime", &err)),
+            }
+        }
+        TAG_CONTENT_TIME => {
+            match expect_vr(header, &[*b"TM"])
+                .and_then(|()| decode_optional_text(value, "ContentTime"))
+            {
+                Ok(value) => fields.top_descriptors.content_time = value.map(Arc::from),
+                Err(err) => fields.warnings.push(optional_warning("ContentTime", &err)),
             }
         }
         TAG_STUDY_UID => match expect_vr(header, &[*b"UI"]).and_then(|()| decode_text(value)) {
@@ -2021,6 +2095,26 @@ fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> 
                     .push(optional_warning("Frame AcquisitionNumber", &err)),
             }
         }
+        TAG_ACQUISITION_TIME => {
+            match expect_vr(header, &[*b"TM"])
+                .and_then(|()| decode_optional_text(value, "AcquisitionTime"))
+            {
+                Ok(value) => fg.acquisition_time = value.map(Arc::from),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame AcquisitionTime", &err)),
+            }
+        }
+        TAG_CONTENT_TIME => {
+            match expect_vr(header, &[*b"TM"])
+                .and_then(|()| decode_optional_text(value, "ContentTime"))
+            {
+                Ok(value) => fg.content_time = value.map(Arc::from),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame ContentTime", &err)),
+            }
+        }
         TAG_EFFECTIVE_ECHO_TIME => {
             match expect_vr(header, &[*b"FD"])
                 .and_then(|()| decode_optional_fd(value, "EffectiveEchoTime"))
@@ -2488,6 +2582,7 @@ struct MosaicSpec {
     spacing_mm: f64,
     slice_step: [f64; 3],
     first_tile_origin: [f64; 3],
+    assumption_warnings: Vec<String>,
 }
 
 fn ceil_sqrt(value: usize) -> usize {
@@ -2644,21 +2739,33 @@ fn detect_mosaic(
                 .as_ref()
                 .and_then(|info| info.slice_thickness_mm)
         });
-    let spacing_mm = [
-        fields.spacing_between_slices,
-        csa_spacing,
-        fields.slice_thickness,
-        csa_thickness,
-    ]
-    .into_iter()
-    .flatten()
-    .find(|value| value.is_finite() && *value > 0.0)
-    .ok_or_else(|| {
-        Error::Unsupported(
-            "Siemens mosaic image detected but slice spacing is unavailable from DICOM/CSA geometry; refusing to guess slice positions"
-                .to_string(),
-        )
-    })?;
+    let explicit_spacing = [fields.spacing_between_slices, csa_spacing]
+        .into_iter()
+        .flatten()
+        .find(|value| value.is_finite() && *value > 0.0);
+    let thickness_spacing = [fields.slice_thickness, csa_thickness]
+        .into_iter()
+        .flatten()
+        .find(|value| value.is_finite() && *value > 0.0);
+    let mut assumption_warnings = Vec::new();
+    let spacing_mm = match explicit_spacing {
+        Some(value) => value,
+        None => match thickness_spacing {
+            Some(value) => {
+                assumption_warnings.push(
+                    "Siemens mosaic slice spacing was assumed from SliceThickness because SpacingBetweenSlices and CSA slice spacing are missing"
+                        .to_string(),
+                );
+                value
+            }
+            None => {
+                return Err(Error::Unsupported(
+                    "Siemens mosaic image detected but slice spacing is unavailable from DICOM/CSA geometry; refusing to guess slice positions"
+                        .to_string(),
+                ));
+            }
+        },
+    };
     let row = [
         template.image_orientation[0],
         template.image_orientation[1],
@@ -2700,7 +2807,13 @@ fn detect_mosaic(
                 dicom_normal
             }
         }
-        None => dicom_normal,
+        None => {
+            assumption_warnings.push(
+                "Siemens mosaic slice order was assumed along the ImageOrientationPatient slice normal because CSA SliceNormalVector is missing"
+                    .to_string(),
+            );
+            dicom_normal
+        }
     };
     let row_shift_px = (stored_cols - tile_cols) as f64 / 2.0;
     let col_shift_px = (stored_rows - tile_rows) as f64 / 2.0;
@@ -2722,6 +2835,7 @@ fn detect_mosaic(
         spacing_mm,
         slice_step,
         first_tile_origin,
+        assumption_warnings,
     }))
 }
 
@@ -2756,6 +2870,7 @@ struct ValidatedImage {
     study_uid: Option<String>,
     study_description: Option<String>,
     body_part: Option<String>,
+    patient_identifiers: PatientIdentifiers,
     instance_number: Option<i32>,
     monochrome1: bool,
     lossy_image_compression: bool,
@@ -2799,6 +2914,7 @@ impl ValidatedImage {
             study_uid: self.study_uid.clone(),
             study_description: self.study_description.clone(),
             body_part: self.body_part.clone(),
+            patient_identifiers: self.patient_identifiers.clone(),
             warnings: self.warnings.clone(),
             pixel_digests: self.pixel_digests.clone(),
             frames: Vec::new(),
@@ -3001,6 +3117,8 @@ fn frame_metadata_from_group(
         temporal_position_index: fg.temporal_position_index,
         temporal_position_identifier: fg.temporal_position_identifier.clone(),
         acquisition_number: fg.acquisition_number.clone(),
+        acquisition_time: fg.acquisition_time.clone(),
+        content_time: fg.content_time.clone(),
         effective_echo_time: fg.effective_echo_time,
         echo_time: fg.echo_time,
         echo_numbers: fg.echo_numbers.clone(),
@@ -3035,6 +3153,8 @@ fn functional_group_heap_bytes(fg: &FunctionalGroup) -> usize {
     shared_text_bytes(&fg.stack_id)
         + shared_text_bytes(&fg.temporal_position_identifier)
         + shared_text_bytes(&fg.acquisition_number)
+        + shared_text_bytes(&fg.acquisition_time)
+        + shared_text_bytes(&fg.content_time)
         + shared_text_bytes(&fg.echo_numbers)
         + shared_text_bytes(&fg.cardiac_cycle_position)
         + multi_text_bytes(&fg.frame_type)
@@ -3559,6 +3679,7 @@ fn validate_image_fields(
     let study_uid = fields.study_uid.clone();
     let study_description = fields.study_description.clone();
     let body_part = fields.body_part.clone();
+    let patient_identifiers = fields.patient_identifiers.clone();
     let mut warnings = fields.warnings.clone();
     push_unique_warnings(&mut warnings, fields.top_descriptors.warnings.clone());
     if let Some(shared) = &fields.shared_functional_groups {
@@ -3578,6 +3699,7 @@ fn validate_image_fields(
                 spec.slices, spec.tile_rows, spec.tile_cols, rows, cols
             )],
         );
+        push_unique_warnings(&mut warnings, spec.assumption_warnings.clone());
     }
     let pixel_data = fields
         .pixel_data
@@ -3614,6 +3736,7 @@ fn validate_image_fields(
         study_uid,
         study_description,
         body_part,
+        patient_identifiers,
         instance_number: fields.instance_number,
         monochrome1,
         lossy_image_compression,
@@ -4178,6 +4301,84 @@ pub(crate) fn extract_series_uid(data: &[u8]) -> Option<String> {
         let _ = read_bytes(data, &mut pos, len, data.len()).ok()?;
     }
     None
+}
+
+/// Best-effort extraction of patient identifiers for redacting untrusted
+/// free text from skipped or malformed files. Bounds-checked and never panics.
+pub(crate) fn extract_patient_identifiers(data: &[u8]) -> PatientIdentifiers {
+    let mut ids = PatientIdentifiers::default();
+    if data.len() < 132 || data.get(128..132) != Some(b"DICM") {
+        return ids;
+    }
+    let mut pos = 132usize;
+    let Ok(transfer_syntax_uid) = parse_transfer_syntax_uid(data, &mut pos) else {
+        return ids;
+    };
+    let implicit = match TransferSyntax::from_uid(&transfer_syntax_uid) {
+        Ok(TransferSyntax::ImplicitVrLittleEndian) => true,
+        Ok(_) => false,
+        Err(_) => {
+            if transfer_syntax_uid == "1.2.840.10008.1.2.2"
+                || transfer_syntax_uid == "1.2.840.10008.1.2.1.99"
+            {
+                return ids;
+            }
+            false
+        }
+    };
+    while pos < data.len() {
+        let Ok(header) = read_header(data, &mut pos, data.len(), !implicit) else {
+            break;
+        };
+        if header.tag.0 == 0xFFFE || header.tag == TAG_PIXEL_DATA {
+            break;
+        }
+        if header.length == UNDEFINED_LENGTH {
+            let explicit_sq = !implicit && header.vr == Some(*b"SQ");
+            let legal_sequence =
+                explicit_sq || implicit || (!implicit && header.vr == Some(*b"UN"));
+            if !legal_sequence {
+                break;
+            }
+            if skip_sequence(data, &mut pos, data.len(), implicit, 1, true).is_err() {
+                break;
+            }
+            continue;
+        }
+        if !implicit && header.vr == Some(*b"SQ") {
+            let Ok(len) = checked_item_len(header.length, "sequence value") else {
+                break;
+            };
+            let Some(end) = pos.checked_add(len) else {
+                break;
+            };
+            if end > data.len() {
+                break;
+            }
+            pos = end;
+            continue;
+        }
+        let Ok(len) = checked_item_len(header.length, "element") else {
+            break;
+        };
+        let Ok(value) = read_bytes(data, &mut pos, len, data.len()) else {
+            break;
+        };
+        let Ok(text) = decode_text(value) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
+        match header.tag {
+            TAG_PATIENT_NAME => ids.patient_name = Some(text),
+            TAG_PATIENT_ID => ids.patient_id = Some(text),
+            TAG_ACCESSION_NUMBER => ids.accession_number = Some(text),
+            TAG_PATIENT_BIRTH_DATE => ids.patient_birth_date = Some(text),
+            _ => {}
+        }
+    }
+    ids
 }
 
 /// Read and parse a DICOM Part 10 file from disk.

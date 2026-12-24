@@ -18,10 +18,15 @@ struct Session {
 
 impl Session {
     fn start(root: &Path) -> Self {
+        Self::start_with_args(root, &[])
+    }
+
+    fn start_with_args(root: &Path, extra_args: &[&str]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_voxel"));
         command
             .arg("mcp")
             .arg(root)
+            .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -556,7 +561,7 @@ fn mcp_list_studies_is_recursive_paginated_compact_and_date_free() {
         "CHEST",
         1,
     );
-    let mut session = Session::start(root.path());
+    let mut session = Session::start_with_args(root.path(), &["--show-free-text"]);
     session.initialize();
     let page1 = session.call_tool("list_studies", json!({"limit": 1}));
     assert!(page1.get("isError").is_none(), "{page1:?}");

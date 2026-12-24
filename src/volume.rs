@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -10,9 +11,9 @@ use std::thread;
 use serde::Serialize;
 
 use crate::dicom::{
-    DicomImage, DimensionIndexDefinition, FrameMetadata, configured_decode_memory_budget,
-    extract_series_uid, pack_raw_sample, parse_dicom, parse_dicom_metadata,
-    parse_dicom_selected_frames,
+    DicomImage, DimensionIndexDefinition, FrameMetadata, PatientIdentifiers,
+    configured_decode_memory_budget, extract_patient_identifiers, extract_series_uid,
+    pack_raw_sample, parse_dicom, parse_dicom_metadata, parse_dicom_selected_frames,
 };
 use crate::error::Error;
 
@@ -24,6 +25,7 @@ const SPACING_ABS_TOL: f64 = 1e-4;
 const TILT_WARNING_DEGREES: f64 = 0.5;
 const TILT_WARNING_EPS: f64 = 1e-6;
 const TILT_ROUNDING_EPS: f64 = 0.01;
+const MAX_DICOM_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// One-to-one assignment of native volume axes (I=columns, J=rows,
 /// K=slices) to patient axes (X, Y, Z), plus the maximum axis misalignment.
@@ -142,6 +144,7 @@ pub struct DirectoryScan {
     pub volumes: Vec<Volume>,
     pub skipped: Vec<SkippedEntry>,
     skipped_reasons: BTreeMap<String, Vec<String>>,
+    pub(crate) redaction_tokens: Vec<String>,
 }
 
 impl DirectoryScan {
@@ -228,6 +231,8 @@ pub struct Volume {
     pub body_part: Option<String>,
     pub diffusion_b_value: Option<f64>,
     pub diffusion_gradient_orientation: Option<[f64; 3]>,
+    pub(crate) patient_identifiers: PatientIdentifiers,
+    pub source_directory: Option<PathBuf>,
     /// ImagePositionPatient of the first sorted slice.
     pub image_position: [f64; 3],
     pub row_dir: [f64; 3],
@@ -405,7 +410,50 @@ fn typical_gap(gaps: &[f64]) -> f64 {
     }
 }
 
+pub(crate) fn redaction_tokens_from_identifiers(identifiers: &PatientIdentifiers) -> Vec<String> {
+    let mut tokens = BTreeSet::new();
+    let mut add = |text: &str| {
+        let trimmed = text.trim();
+        if trimmed.chars().count() >= 2 {
+            tokens.insert(trimmed.to_string());
+        }
+    };
+    if let Some(name) = identifiers.patient_name.as_deref() {
+        add(name);
+        for part in name.split(|ch: char| {
+            matches!(ch, '^' | '=' | '/' | '\\' | ',' | ';') || ch.is_ascii_whitespace()
+        }) {
+            add(part);
+        }
+    }
+    if let Some(patient_id) = identifiers.patient_id.as_deref() {
+        add(patient_id);
+    }
+    if let Some(accession) = identifiers.accession_number.as_deref() {
+        add(accession);
+    }
+    if let Some(birth_date) = identifiers.patient_birth_date.as_deref() {
+        add(birth_date);
+        let trimmed = birth_date.trim();
+        if trimmed.len() == 8 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+            add(&format!(
+                "{}-{}-{}",
+                &trimmed[0..4],
+                &trimmed[4..6],
+                &trimmed[6..8]
+            ));
+        }
+    }
+    let mut sorted: Vec<String> = tokens.into_iter().collect();
+    sorted.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    sorted
+}
+
 impl Volume {
+    pub(crate) fn redaction_tokens(&self) -> Vec<String> {
+        redaction_tokens_from_identifiers(&self.patient_identifiers)
+    }
+
     pub fn summary(&self) -> SeriesSummary {
         SeriesSummary {
             uid: self.series_uid.clone(),
@@ -897,6 +945,8 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
             .frame_metadata
             .first()
             .and_then(|metadata| metadata.diffusion_gradient_orientation),
+        patient_identifiers: first.patient_identifiers.clone(),
+        source_directory: None,
         image_position: origin,
         row_dir: row0,
         col_dir: col0,
@@ -943,6 +993,8 @@ fn fallback_metadata(image: &DicomImage) -> FrameMetadata {
         temporal_position_index: None,
         temporal_position_identifier: None,
         acquisition_number: None,
+        acquisition_time: None,
+        content_time: None,
         effective_echo_time: None,
         echo_time: None,
         echo_numbers: None,
@@ -1056,6 +1108,7 @@ fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -> DicomImag
         study_uid: source.study_uid.clone(),
         study_description: source.study_description.clone(),
         body_part: source.body_part.clone(),
+        patient_identifiers: source.patient_identifiers.clone(),
         warnings: source.warnings.clone(),
         pixel_digests: vec![
             source
@@ -1146,6 +1199,12 @@ fn candidate_features(candidate: &SliceCandidate, images: &[DicomImage]) -> Feat
     if let Some(value) = &metadata.acquisition_number {
         features.insert("acquisition_number".to_string(), value.clone());
     }
+    if let Some(value) = &metadata.acquisition_time {
+        features.insert("acquisition_time".to_string(), value.clone());
+    }
+    if let Some(value) = &metadata.content_time {
+        features.insert("content_time".to_string(), value.clone());
+    }
     if let Some(value) = &metadata.temporal_position_identifier {
         features.insert("temporal_position_identifier".to_string(), value.clone());
     }
@@ -1211,6 +1270,8 @@ fn attribute_priority(label: &str) -> u32 {
         "diffusion_gradient_orientation",
         "inversion_time",
         "acquisition_number",
+        "acquisition_time",
+        "content_time",
         "temporal_position_identifier",
         "temporal_position_index",
         "trigger_time",
@@ -1285,6 +1346,9 @@ fn exact_duplicate_equal(
     if left.rows != right.rows || left.cols != right.cols || left.monochrome1 != right.monochrome1 {
         return false;
     }
+    if left.instance_number != right.instance_number {
+        return false;
+    }
     if images[left.image_index].modality != images[right.image_index].modality {
         return false;
     }
@@ -1306,6 +1370,13 @@ fn exact_duplicate_equal(
     if (0..3).any(|axis| {
         (lo.row[axis] - ro.row[axis]).abs() > ORIENTATION_EPS
             || (lo.col[axis] - ro.col[axis]).abs() > ORIENTATION_EPS
+    }) {
+        return false;
+    }
+    if (0..3).any(|axis| {
+        !lm.image_position[axis].is_finite()
+            || !rm.image_position[axis].is_finite()
+            || (lm.image_position[axis] - rm.image_position[axis]).abs() > DUPLICATE_EPS
     }) {
         return false;
     }
@@ -1700,6 +1771,65 @@ fn parse_temporal_number(value: &str) -> Option<f64> {
         .filter(|number| number.is_finite())
 }
 
+fn parse_tm_number(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(':') {
+        let parts: Vec<&str> = trimmed.split(':').collect();
+        if parts.len() < 2 || parts.len() > 3 {
+            return None;
+        }
+        let hours = parts[0].parse::<f64>().ok()?;
+        let minutes = parts[1].parse::<f64>().ok()?;
+        let seconds = if parts.len() == 3 {
+            parts[2].parse::<f64>().ok()?
+        } else {
+            0.0
+        };
+        let total = hours * 3600.0 + minutes * 60.0 + seconds;
+        return total.is_finite().then_some(total);
+    }
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (trimmed, None),
+    };
+    if !whole.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let (hours, minutes, seconds) = match whole.len() {
+        6 => (
+            whole[0..2].parse::<f64>().ok()?,
+            whole[2..4].parse::<f64>().ok()?,
+            whole[4..6].parse::<f64>().ok()?,
+        ),
+        4 => (
+            whole[0..2].parse::<f64>().ok()?,
+            whole[2..4].parse::<f64>().ok()?,
+            0.0,
+        ),
+        2 => (whole[0..2].parse::<f64>().ok()?, 0.0, 0.0),
+        _ => return parse_temporal_number(trimmed),
+    };
+    let fractional = match fraction {
+        Some(fraction) if !fraction.is_empty() => {
+            let digits: String = fraction
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect();
+            if digits.is_empty() {
+                0.0
+            } else {
+                format!("0.{digits}").parse::<f64>().ok()?
+            }
+        }
+        _ => 0.0,
+    };
+    let total = hours * 3600.0 + minutes * 60.0 + seconds + fractional;
+    total.is_finite().then_some(total)
+}
+
 fn temporal_key(candidate: &SliceCandidate) -> Vec<f64> {
     let metadata = &candidate.metadata;
     let mut key = Vec::new();
@@ -1714,6 +1844,16 @@ fn temporal_key(candidate: &SliceCandidate) -> Vec<f64> {
         .as_deref()
         .and_then(parse_temporal_number)
     {
+        key.push(value);
+    }
+    if let Some(value) = metadata
+        .acquisition_time
+        .as_deref()
+        .and_then(parse_tm_number)
+    {
+        key.push(value);
+    }
+    if let Some(value) = metadata.content_time.as_deref().and_then(parse_tm_number) {
         key.push(value);
     }
     if let Some(value) = metadata
@@ -1842,6 +1982,20 @@ fn split_order_key(
                 .acquisition_number
                 .as_deref()
                 .and_then(parse_temporal_number)
+                .unwrap_or(f64::INFINITY),
+        );
+        numbers.push(
+            metadata
+                .acquisition_time
+                .as_deref()
+                .and_then(parse_tm_number)
+                .unwrap_or(f64::INFINITY),
+        );
+        numbers.push(
+            metadata
+                .content_time
+                .as_deref()
+                .and_then(parse_tm_number)
                 .unwrap_or(f64::INFINITY),
         );
         numbers.push(
@@ -2219,6 +2373,7 @@ struct ParsedDirectoryFiles {
     skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
     non_image_reasons_by_uid: BTreeMap<String, Vec<String>>,
     unreadable_files: Vec<String>,
+    redaction_tokens: Vec<String>,
 }
 
 struct FileOutcome {
@@ -2227,6 +2382,54 @@ struct FileOutcome {
     uid_problem: Option<(String, String)>,
     non_image_problem: Option<(String, String)>,
     unreadable: Option<String>,
+    redaction_tokens: Vec<String>,
+}
+
+enum BoundedFileRead {
+    Bytes(Vec<u8>),
+    NotDicom,
+    TooLarge(u64),
+    Io(String),
+}
+
+fn read_dicom_file_bounded(path: &Path) -> BoundedFileRead {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) => return BoundedFileRead::Io(err.to_string()),
+    };
+    let mut prefix = [0u8; 132];
+    let mut read = 0usize;
+    while read < prefix.len() {
+        match file.read(&mut prefix[read..]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return BoundedFileRead::Io(err.to_string()),
+        }
+    }
+    if read < 132 || prefix.get(128..132) != Some(b"DICM") {
+        return BoundedFileRead::NotDicom;
+    }
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(err) => return BoundedFileRead::Io(err.to_string()),
+    };
+    if metadata.len() > MAX_DICOM_FILE_BYTES {
+        return BoundedFileRead::TooLarge(metadata.len());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    bytes.extend_from_slice(&prefix[..read]);
+    let remaining_limit = MAX_DICOM_FILE_BYTES.saturating_sub(read as u64);
+    let mut extra = Vec::new();
+    let mut handle = (&mut file).take(remaining_limit.saturating_add(1));
+    if let Err(err) = handle.read_to_end(&mut extra) {
+        return BoundedFileRead::Io(err.to_string());
+    }
+    if extra.len() as u64 > remaining_limit {
+        return BoundedFileRead::TooLarge(read as u64 + extra.len() as u64);
+    }
+    bytes.extend_from_slice(&extra);
+    BoundedFileRead::Bytes(bytes)
 }
 
 fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
@@ -2238,54 +2441,75 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
 }
 
 fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool) -> FileOutcome {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            let reason = format!("I/O error reading file: {err}");
+    let bytes = match read_dicom_file_bounded(path) {
+        BoundedFileRead::Bytes(bytes) => bytes,
+        BoundedFileRead::NotDicom => {
+            return FileOutcome {
+                scanned: None,
+                skip: Some((
+                    file_name,
+                    "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
+                )),
+                uid_problem: None,
+                non_image_problem: None,
+                unreadable: None,
+                redaction_tokens: Vec::new(),
+            };
+        }
+        BoundedFileRead::TooLarge(size) => {
+            return FileOutcome {
+                scanned: None,
+                skip: Some((
+                    file_name,
+                    format!(
+                        "file is too large ({size} bytes; maximum supported file size is {MAX_DICOM_FILE_BYTES} bytes)"
+                    ),
+                )),
+                uid_problem: None,
+                non_image_problem: None,
+                unreadable: None,
+                redaction_tokens: Vec::new(),
+            };
+        }
+        BoundedFileRead::Io(reason) => {
+            let reason = format!("I/O error reading file: {reason}");
             return FileOutcome {
                 scanned: None,
                 skip: Some((file_name.clone(), reason)),
                 uid_problem: None,
                 non_image_problem: None,
                 unreadable: Some(file_name),
+                redaction_tokens: Vec::new(),
             };
         }
     };
-    let looks_like_part10 =
-        bytes.len() >= 132 && bytes.get(128..132).is_some_and(|magic| magic == b"DICM");
-    if !looks_like_part10 {
-        return FileOutcome {
-            scanned: None,
-            skip: Some((
-                file_name,
-                "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
-            )),
-            uid_problem: None,
-            non_image_problem: None,
-            unreadable: None,
-        };
-    }
     let parsed = if metadata_only {
         parse_dicom_metadata(&bytes)
     } else {
         parse_dicom(&bytes)
     };
     match parsed {
-        Ok(image) => FileOutcome {
-            scanned: Some(ScannedFile {
-                path: path.to_path_buf(),
-                image,
-            }),
-            skip: None,
-            uid_problem: None,
-            non_image_problem: None,
-            unreadable: None,
-        },
+        Ok(image) => {
+            let redaction_tokens = redaction_tokens_from_identifiers(&image.patient_identifiers);
+            FileOutcome {
+                scanned: Some(ScannedFile {
+                    path: path.to_path_buf(),
+                    image,
+                }),
+                skip: None,
+                uid_problem: None,
+                non_image_problem: None,
+                unreadable: None,
+                redaction_tokens,
+            }
+        }
         Err(err) => {
             let non_image = matches!(&err, Error::NotImage(_));
             let reason = err.to_string();
             let uid_reason = extract_series_uid(&bytes)
                 .map(|uid| (uid, format!("file '{file_name}': {reason}")));
+            let redaction_tokens =
+                redaction_tokens_from_identifiers(&extract_patient_identifiers(&bytes));
             let (uid_problem, non_image_problem) = if non_image {
                 (None, uid_reason)
             } else {
@@ -2297,6 +2521,7 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
                 uid_problem,
                 non_image_problem,
                 unreadable: None,
+                redaction_tokens,
             }
         }
     }
@@ -2425,7 +2650,9 @@ fn finish_directory_files(
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut non_image_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut unreadable_files = Vec::new();
+    let mut redaction_tokens = BTreeSet::new();
     for outcome in outcomes {
+        redaction_tokens.extend(outcome.redaction_tokens);
         if let Some(scanned) = outcome.scanned {
             files.push(scanned);
         }
@@ -2456,6 +2683,7 @@ fn finish_directory_files(
         skip_reasons_by_uid,
         non_image_reasons_by_uid,
         unreadable_files,
+        redaction_tokens: redaction_tokens.into_iter().collect(),
     })
 }
 
@@ -2485,6 +2713,17 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<Directory
     scan_directory_with_mode_options(dir, metadata_only, false)
 }
 
+fn series_source_directory(paths: &[PathBuf], slice_sources: &[(usize, usize)]) -> Option<PathBuf> {
+    let mut directories = slice_sources.iter().filter_map(|(image_index, _)| {
+        paths
+            .get(*image_index)
+            .and_then(|path| path.parent())
+            .map(Path::to_path_buf)
+    });
+    let first = directories.next()?;
+    Some(first)
+}
+
 fn scan_directory_with_mode_options(
     dir: &Path,
     metadata_only: bool,
@@ -2500,6 +2739,7 @@ fn scan_directory_with_mode_options(
     }
     let image_uids: BTreeSet<String> = grouped.keys().cloned().collect();
     let non_image_reasons = parsed.non_image_reasons_by_uid;
+    let redaction_tokens = parsed.redaction_tokens;
     let mut volumes = Vec::new();
     let mut series_skips = Vec::new();
     let mut skipped_reasons = parsed.skip_reasons_by_uid;
@@ -2531,12 +2771,18 @@ fn scan_directory_with_mode_options(
             Ok(assembled) => {
                 if metadata_only {
                     for group in assembled {
-                        volumes.push(group.volume);
+                        let source_directory =
+                            series_source_directory(&paths, &group.slice_sources);
+                        let mut volume = group.volume;
+                        volume.source_directory = source_directory;
+                        volumes.push(volume);
                     }
                 } else {
                     let mut loaded_volumes = Vec::with_capacity(assembled.len());
                     let mut load_error = None;
                     for group in assembled {
+                        let source_directory =
+                            series_source_directory(&paths, &group.slice_sources);
                         let slice_sources = group
                             .slice_sources
                             .into_iter()
@@ -2554,6 +2800,7 @@ fn scan_directory_with_mode_options(
                             load_error = Some(err.to_string());
                             break;
                         }
+                        selected.volume.source_directory = source_directory;
                         loaded_volumes.push(selected.volume);
                     }
                     if let Some(reason) = load_error {
@@ -2582,6 +2829,7 @@ fn scan_directory_with_mode_options(
         volumes,
         skipped,
         skipped_reasons,
+        redaction_tokens,
     })
 }
 
@@ -2700,7 +2948,24 @@ fn load_slices_from_file(
     path: &Path,
     requests: &[(usize, usize)],
 ) -> Result<Vec<(usize, LoadedSlice)>, Error> {
-    let bytes = fs::read(path).map_err(|err| Error::Io(err).with_path(path))?;
+    let bytes = match read_dicom_file_bounded(path) {
+        BoundedFileRead::Bytes(bytes) => bytes,
+        BoundedFileRead::Io(err) => {
+            return Err(Error::Io(std::io::Error::other(err)).with_path(path));
+        }
+        BoundedFileRead::NotDicom => {
+            return Err(Error::Parse(format!(
+                "{}: not a DICOM Part 10 file",
+                path.display()
+            )));
+        }
+        BoundedFileRead::TooLarge(size) => {
+            return Err(Error::Parse(format!(
+                "{}: file is too large ({size} bytes; maximum supported file size is {MAX_DICOM_FILE_BYTES} bytes)",
+                path.display()
+            )));
+        }
+    };
     let frame_indices: Vec<usize> = requests
         .iter()
         .map(|&(_, frame_index)| frame_index)
@@ -2763,18 +3028,15 @@ fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOut
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            return SelectedFileOutcome::Unreadable {
-                file_name,
-                reason: err.to_string(),
-            };
+    let bytes = match read_dicom_file_bounded(path) {
+        BoundedFileRead::Bytes(bytes) => bytes,
+        BoundedFileRead::NotDicom | BoundedFileRead::TooLarge(_) => {
+            return SelectedFileOutcome::Other;
+        }
+        BoundedFileRead::Io(reason) => {
+            return SelectedFileOutcome::Unreadable { file_name, reason };
         }
     };
-    if bytes.len() < 132 || bytes.get(128..132) != Some(b"DICM") {
-        return SelectedFileOutcome::Other;
-    }
     if extract_series_uid(&bytes).as_deref() != Some(original_series_uid) {
         return SelectedFileOutcome::Other;
     }
@@ -2885,6 +3147,7 @@ pub(crate) fn load_selected_series_metadata(
         .position(|group| group.volume.series_uid == series_uid)
     {
         let group = groups.remove(position);
+        let source_directory = series_source_directory(&paths, &group.slice_sources);
         let slice_sources = group
             .slice_sources
             .into_iter()
@@ -2893,8 +3156,10 @@ pub(crate) fn load_selected_series_metadata(
                 frame_index,
             })
             .collect();
+        let mut volume = group.volume;
+        volume.source_directory = source_directory;
         Ok(SelectedSeries {
-            volume: group.volume,
+            volume,
             slice_sources,
         })
     } else if groups.len() > 1 && series_uid == original_series_uid {

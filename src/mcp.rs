@@ -1,7 +1,7 @@
 //! Read-only Model Context Protocol (MCP) server over newline-delimited
 //! JSON-RPC 2.0 on stdio, implemented with `serde_json` only.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -900,6 +900,8 @@ fn directory_fingerprint(dir: &Path) -> Result<u64, String> {
 struct McpServer {
     root: PathBuf,
     default_max_size: usize,
+    show_free_text: bool,
+    redaction_tokens: Vec<String>,
     cache: HashMap<(PathBuf, String), CachedVolume>,
     max_volume_bytes: usize,
     max_cache_bytes: usize,
@@ -1060,9 +1062,41 @@ fn insert_diffusion_json(map: &mut Map<String, Value>, volume: &Volume) {
     }
 }
 
-fn volume_series_json(volume: &Volume, _detail: bool) -> Value {
+fn redact_identifiers(text: &str, tokens: &[String]) -> String {
+    let mut current = text.to_string();
+    for token in tokens {
+        if token.is_empty() {
+            continue;
+        }
+        let needle = token.to_ascii_lowercase();
+        let mut result = String::with_capacity(current.len());
+        let mut rest = current.as_str();
+        loop {
+            let lower = rest.to_ascii_lowercase();
+            let Some(position) = lower.find(&needle) else {
+                break;
+            };
+            result.push_str(&rest[..position]);
+            result.push_str("[redacted]");
+            rest = &rest[position + needle.len()..];
+        }
+        result.push_str(rest);
+        current = result;
+    }
+    current
+}
+
+fn volume_series_json(
+    volume: &Volume,
+    _detail: bool,
+    show_free_text: bool,
+    directory: Option<&str>,
+) -> Value {
     let mut map = Map::new();
     map.insert("uid".to_string(), json!(volume.series_uid));
+    if let Some(directory) = directory {
+        map.insert("directory".to_string(), json!(directory));
+    }
     map.insert("modality".to_string(), json!(volume.modality));
     map.insert("rows".to_string(), json!(volume.rows));
     map.insert("cols".to_string(), json!(volume.cols));
@@ -1072,7 +1106,7 @@ fn volume_series_json(volume: &Volume, _detail: bool) -> Value {
     if let Some(description) = &volume.description {
         map.insert("description".to_string(), json!(description));
     }
-    if let Some(description) = &volume.series_description {
+    if show_free_text && let Some(description) = &volume.series_description {
         map.insert("series_description".to_string(), json!(description));
     }
     if let Some(body_part) = &volume.body_part {
@@ -1081,26 +1115,30 @@ fn volume_series_json(volume: &Volume, _detail: bool) -> Value {
     if let Some(study_uid) = &volume.study_uid {
         map.insert("study_uid".to_string(), json!(study_uid));
     }
-    if let Some(study_description) = &volume.study_description {
+    if show_free_text && let Some(study_description) = &volume.study_description {
         map.insert("study_description".to_string(), json!(study_description));
     }
     insert_diffusion_json(&mut map, volume);
     Value::Object(map)
 }
 
-fn study_series_json(volume: &Volume, detail: bool) -> Value {
+fn study_series_json(
+    volume: &Volume,
+    detail: bool,
+    show_free_text: bool,
+    directory: Option<&str>,
+) -> Value {
     let mut map = Map::new();
     map.insert("uid".to_string(), json!(volume.series_uid));
-    map.insert("modality".to_string(), json!(volume.modality));
-    if let Some(description) = volume
-        .series_description
-        .clone()
-        .or_else(|| volume.description.clone())
-    {
-        map.insert("description".to_string(), json!(description));
+    if let Some(directory) = directory {
+        map.insert("directory".to_string(), json!(directory));
     }
-    if let Some(description) = &volume.series_description {
+    map.insert("modality".to_string(), json!(volume.modality));
+    if show_free_text && let Some(description) = &volume.series_description {
+        map.insert("description".to_string(), json!(description));
         map.insert("series_description".to_string(), json!(description));
+    } else if let Some(description) = &volume.description {
+        map.insert("description".to_string(), json!(description));
     }
     if let Some(split_description) = &volume.description {
         map.insert("split_description".to_string(), json!(split_description));
@@ -1212,6 +1250,44 @@ fn voxel_continuous_to_patient_mm(volume: &Volume, voxel: [f64; 3]) -> [f64; 3] 
         ];
     }
     point
+}
+
+fn validate_voxel_continuous_point(
+    volume: &Volume,
+    voxel: [f64; 3],
+    label: &str,
+) -> Result<(), String> {
+    let bounds = [
+        (voxel[0], volume.cols, "x"),
+        (voxel[1], volume.rows, "y"),
+        (voxel[2], volume.slices, "z"),
+    ];
+    for (value, count, name) in bounds {
+        if !value.is_finite() || value < -1e-6 || value > count.saturating_sub(1) as f64 + 1e-6 {
+            return Err(format!(
+                "line profile {label} {name}={value:.3} is outside the volume range 0..{}",
+                count.saturating_sub(1)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_patient_slice_extent(volume: &Volume, patient: [f64; 3]) -> Result<(), String> {
+    let delta = [
+        patient[0] - volume.image_position[0],
+        patient[1] - volume.image_position[1],
+        patient[2] - volume.image_position[2],
+    ];
+    let z_mm = dot3(delta, volume.normal);
+    let first = volume.z_positions_mm[0];
+    let last = volume.z_positions_mm[volume.slices - 1];
+    if !z_mm.is_finite() || z_mm < first - 1e-6 || z_mm > last + 1e-6 {
+        return Err(format!(
+            "line profile point patient_mm {patient:?} is outside the volume along the slice axis (slice centers span {first:.3}..{last:.3} mm)"
+        ));
+    }
+    Ok(())
 }
 
 fn sample_rescaled_continuous(volume: &Volume, voxel: [f64; 3]) -> Result<f64, String> {
@@ -1605,7 +1681,50 @@ impl McpServer {
                 sanitized = sanitized.replace(plain, ".");
             }
         }
+        if !self.redaction_tokens.is_empty() {
+            sanitized = redact_identifiers(&sanitized, &self.redaction_tokens);
+        }
         sanitized
+    }
+
+    fn add_redaction_tokens(&mut self, tokens: impl IntoIterator<Item = String>) {
+        let mut set: BTreeSet<String> = self.redaction_tokens.drain(..).collect();
+        set.extend(tokens);
+        let mut tokens: Vec<String> = set.into_iter().collect();
+        tokens.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+        self.redaction_tokens = tokens;
+    }
+
+    fn volume_relative_directory(&self, volume: &Volume) -> Option<String> {
+        let directory = volume.source_directory.as_ref()?;
+        let relative = directory.strip_prefix(&self.root).ok()?;
+        let text = relative.to_string_lossy().replace('\\', "/");
+        let text = if text.is_empty() {
+            ".".to_string()
+        } else {
+            text
+        };
+        Some(redact_identifiers(&text, &self.redaction_tokens))
+    }
+
+    fn skipped_entry_json(&self, entry: &crate::volume::SkippedEntry) -> Value {
+        let mut map = Map::new();
+        if let Some(file) = &entry.file {
+            let redacted = redact_identifiers(file, &self.redaction_tokens);
+            if redacted != *file {
+                map.insert("file".to_string(), json!("[redacted]"));
+            } else {
+                map.insert("file".to_string(), json!(file));
+            }
+        }
+        if let Some(uid) = &entry.uid {
+            map.insert("uid".to_string(), json!(uid));
+        }
+        map.insert(
+            "reason".to_string(),
+            json!(redact_identifiers(&entry.reason, &self.redaction_tokens)),
+        );
+        Value::Object(map)
     }
 
     fn sanitize_value(&self, value: &mut Value) {
@@ -1706,6 +1825,8 @@ impl McpServer {
             selected
                 .load_native_slices(&all_slices)
                 .map_err(|err| err.to_string())?;
+            let tokens = selected.volume.redaction_tokens();
+            self.add_redaction_tokens(tokens);
             self.use_counter = self.use_counter.wrapping_add(1);
             let last_used = self.use_counter;
             self.cache.insert(
@@ -1732,14 +1853,30 @@ impl McpServer {
         } else {
             scan_series_metadata(&dir).map_err(|err| err.to_string())?
         };
+        self.add_redaction_tokens(scan.redaction_tokens.clone());
+        for volume in &scan.volumes {
+            self.add_redaction_tokens(volume.redaction_tokens());
+        }
         let total = scan.volumes.len();
         let start = args.offset.min(total);
         let end = start.saturating_add(args.limit).min(total);
         let page_volumes = &scan.volumes[start..end];
         let mut series_entries = Vec::with_capacity(page_volumes.len());
         for volume in page_volumes {
-            series_entries.push(volume_series_json(volume, args.detail));
+            let directory = self.volume_relative_directory(volume);
+            series_entries.push(volume_series_json(
+                volume,
+                args.detail,
+                self.show_free_text,
+                directory.as_deref(),
+            ));
         }
+        let skipped_values: Option<Vec<Value>> = args.detail.then(|| {
+            scan.skipped
+                .iter()
+                .map(|entry| self.skipped_entry_json(entry))
+                .collect()
+        });
         let has_more = end < total;
         let display_directory = if args.directory.is_empty() {
             "."
@@ -1760,8 +1897,7 @@ impl McpServer {
             payload["recursive"] = json!(true);
         }
         if args.detail {
-            payload["skipped"] = serde_json::to_value(&scan.skipped)
-                .map_err(|err| format!("serialization failed: {err}"))?;
+            payload["skipped"] = Value::Array(skipped_values.unwrap_or_default());
         }
         self.sanitize_value(&mut payload);
         serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
@@ -1774,6 +1910,10 @@ impl McpServer {
         } else {
             scan_series_metadata(&dir).map_err(|err| err.to_string())?
         };
+        self.add_redaction_tokens(scan.redaction_tokens.clone());
+        for volume in &scan.volumes {
+            self.add_redaction_tokens(volume.redaction_tokens());
+        }
         struct StudyBucket {
             description: Option<String>,
             body_part: Option<String>,
@@ -1796,7 +1936,13 @@ impl McpServer {
             if bucket.body_part.is_none() {
                 bucket.body_part = volume.body_part.clone();
             }
-            bucket.series.push(study_series_json(volume, args.detail));
+            let directory = self.volume_relative_directory(volume);
+            bucket.series.push(study_series_json(
+                volume,
+                args.detail,
+                self.show_free_text,
+                directory.as_deref(),
+            ));
         }
         let total = studies.len();
         let start = args.offset.min(total);
@@ -1805,7 +1951,9 @@ impl McpServer {
         for (study_uid, bucket) in studies.into_iter().skip(start).take(end - start) {
             let mut entry = Map::new();
             entry.insert("study_uid".to_string(), json!(study_uid));
-            if let Some(description) = &bucket.description {
+            if self.show_free_text
+                && let Some(description) = &bucket.description
+            {
                 entry.insert("description".to_string(), json!(description));
                 entry.insert("study_description".to_string(), json!(description));
             }
@@ -1833,8 +1981,12 @@ impl McpServer {
             "skipped_count": scan.skipped.len()
         });
         if args.detail {
-            payload["skipped"] = serde_json::to_value(&scan.skipped)
-                .map_err(|err| format!("serialization failed: {err}"))?;
+            payload["skipped"] = Value::Array(
+                scan.skipped
+                    .iter()
+                    .map(|entry| self.skipped_entry_json(entry))
+                    .collect(),
+            );
         }
         self.sanitize_value(&mut payload);
         serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
@@ -2055,16 +2207,24 @@ impl McpServer {
     fn tool_line_profile(&mut self, args: LineProfileArgs) -> Result<String, String> {
         let cached = self.cached_volume(&args.directory, &args.series_uid)?;
         let volume = &cached.volume;
-        let resolve_point = |spec: PointSpec| -> ([f64; 3], [f64; 3]) {
+        let resolve_point = |spec: PointSpec| -> Result<([f64; 3], [f64; 3]), String> {
             match spec {
-                PointSpec::Voxel(voxel) => (voxel, voxel_continuous_to_patient_mm(volume, voxel)),
+                PointSpec::Voxel(voxel) => {
+                    validate_voxel_continuous_point(volume, voxel, "point")?;
+                    let patient = voxel_continuous_to_patient_mm(volume, voxel);
+                    validate_patient_slice_extent(volume, patient)?;
+                    Ok((voxel, patient))
+                }
                 PointSpec::PatientMm(patient) => {
-                    (patient_to_voxel_continuous(volume, patient), patient)
+                    validate_patient_slice_extent(volume, patient)?;
+                    let voxel = patient_to_voxel_continuous(volume, patient);
+                    validate_voxel_continuous_point(volume, voxel, "point")?;
+                    Ok((voxel, patient))
                 }
             }
         };
-        let (start_voxel, start_patient) = resolve_point(args.start);
-        let (end_voxel, end_patient) = resolve_point(args.end);
+        let (start_voxel, start_patient) = resolve_point(args.start)?;
+        let (end_voxel, end_patient) = resolve_point(args.end)?;
         let delta = [
             end_patient[0] - start_patient[0],
             end_patient[1] - start_patient[1],
@@ -2107,7 +2267,9 @@ impl McpServer {
                 start_patient[1] + delta[1] * t,
                 start_patient[2] + delta[2] * t,
             ];
+            validate_patient_slice_extent(volume, patient)?;
             let voxel_continuous = patient_to_voxel_continuous(volume, patient);
+            validate_voxel_continuous_point(volume, voxel_continuous, "sample")?;
             let value = sample_rescaled_continuous(volume, voxel_continuous)?;
             samples.push(json!({
                 "distance_mm": length_mm * t,
@@ -2349,6 +2511,17 @@ pub fn serve_stdio_with_limits(
     max_volume_mb: usize,
     max_cache_mb: usize,
 ) -> Result<(), Error> {
+    serve_stdio_with_limits_and_privacy(root, default_max_size, max_volume_mb, max_cache_mb, false)
+}
+
+/// Run the MCP stdio server with explicit memory budgets and free-text policy.
+pub fn serve_stdio_with_limits_and_privacy(
+    root: &Path,
+    default_max_size: usize,
+    max_volume_mb: usize,
+    max_cache_mb: usize,
+    show_free_text: bool,
+) -> Result<(), Error> {
     if default_max_size == 0 || default_max_size > MAX_IMAGE_SIZE {
         return Err(Error::Usage(format!(
             "maximum MCP image size must be in 1..={MAX_IMAGE_SIZE}, found {default_max_size}"
@@ -2376,6 +2549,8 @@ pub fn serve_stdio_with_limits(
     let mut server = McpServer {
         root: canonical_root,
         default_max_size,
+        show_free_text,
+        redaction_tokens: Vec::new(),
         cache: HashMap::new(),
         max_volume_bytes,
         max_cache_bytes,

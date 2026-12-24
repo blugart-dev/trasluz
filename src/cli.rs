@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
   voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
   voxel mip <dir> --series UID --plane P --window C,W --out f.png
   voxel probe <dir> --series UID --voxel x,y,z
-  voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]";
+  voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]";
 
 type Options = BTreeMap<String, OsString>;
 
@@ -235,6 +235,7 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
         env_positive("VOXEL_MCP_MAX_VOLUME_MB", crate::mcp::DEFAULT_MAX_VOLUME_MB)?;
     let mut max_cache_mb =
         env_positive("VOXEL_MCP_MAX_CACHE_MB", crate::mcp::DEFAULT_MAX_CACHE_MB)?;
+    let mut show_free_text = false;
     let mut index = 2usize;
     while index < args.len() {
         let argument = args[index]
@@ -244,6 +245,27 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
             Some((name, value)) => (name.to_string(), Some(value.to_string())),
             None => (argument.to_string(), None),
         };
+        if matches!(
+            name.as_str(),
+            "--show-free-text"
+                | "--expose-free-text"
+                | "--allow-free-text"
+                | "--include-free-text"
+                | "--free-text"
+        ) {
+            show_free_text = match inline_value {
+                Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" | "on" => true,
+                    "false" | "0" | "no" | "off" => false,
+                    _ => {
+                        return Err(usage(format!("invalid boolean value '{value}' for {name}")));
+                    }
+                },
+                None => true,
+            };
+            index += 1;
+            continue;
+        }
         if !matches!(
             name.as_str(),
             "--max-size" | "--max-image-size" | "--max-volume-mb" | "--max-cache-mb"
@@ -286,7 +308,13 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
         }
         index += 1;
     }
-    crate::mcp::serve_stdio_with_limits(&root, max_size, max_volume_mb, max_cache_mb)
+    crate::mcp::serve_stdio_with_limits_and_privacy(
+        &root,
+        max_size,
+        max_volume_mb,
+        max_cache_mb,
+        show_free_text,
+    )
 }
 
 /// Run the `voxel` CLI with arguments excluding the program name.

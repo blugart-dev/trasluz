@@ -233,8 +233,7 @@ fn exact_duplicate_slice_is_dropped_with_warning_but_differing_pixels_refused() 
         slice_spec(UID, 1, 1, vec![22], [0.0, 0.0, 2.0]),
         slice_spec(UID, 1, 1, vec![33], [0.0, 0.0, 4.0]),
     ];
-    let mut duplicate = slice_spec(UID, 1, 1, vec![22], [0.0, 0.0, 2.0]);
-    duplicate.instance_number = 99;
+    let duplicate = slice_spec(UID, 1, 1, vec![22], [0.0, 0.0, 2.0]);
     specs.push(duplicate);
     for (index, spec) in specs.iter().enumerate() {
         dir.write(&format!("slice_{index}.dcm"), &image_bytes(spec));

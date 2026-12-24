@@ -1955,3 +1955,77 @@ does not follow links.
   warnings.
 - No new dependencies, no network, and no git commands were used. All tests
   generate synthetic DICOM bytes; no patient data or clinical files were added.
+
+## D53 — Third review: privacy, duplicate identity, scanning bounds, and MCP
+## correctness (2026-12-25)
+
+Tests were added first in `tests/review3.rs` and observed failing (`0 passed;
+7 failed`) before implementation. No crates were added, all work stayed
+offline, and no git commands were run. The existing `tests/fix12.rs` duplicate
+fixture was updated to keep the same InstanceNumber when testing a true exact
+duplicate, because InstanceNumber is now part of temporal identity.
+
+1. **`line_profile` slice-axis bounds:** the endpoint and every interpolated
+   sample are now checked against the full volume bounds on x, y, and z,
+   including the patient-space projection along the slice normal; points
+   outside the slice range are rejected instead of being clamped to the first
+   or last slice.
+2. **Listings privacy:** the parser records PatientName (split into name
+   parts), PatientID, AccessionNumber, and PatientBirthDate solely for
+   redaction (never emitting the raw attributes); skipped/malformed files use a
+   bounds-checked best-effort extractor for the same fields. MCP responses
+   accumulate these identifiers as redaction tokens and remove them
+   case-insensitively from all untrusted text. Study/series free-text
+   descriptions are omitted by default and shown only when the server is
+   started with an explicit flag (`--show-free-text`, with aliases); even then
+   identifiers are redacted. Useful safe descriptors (modality, split/sequence
+   attributes, b-value, dimensions, body part) remain. Skipped file paths are
+   sanitized, and any file path containing a redaction token is replaced with
+   `[redacted]` so filenames containing identifiers are never exposed.
+3. **Recursive series directory:** volumes now carry their source directory,
+   and `list_series`/`list_studies` report each series' server-root-relative
+   `directory` so a recursive listing result can be passed directly to
+   render/probe/region tools.
+4. **Duplicate criteria:** exact-duplicate pruning now requires identical
+   full 3-D ImagePositionPatient (within 0.01 mm), identical pixels, same
+   orientation/geometry/rescale/spacing, and identical acquisition/temporal
+   identifiers (including InstanceNumber, AcquisitionNumber, AcquisitionTime,
+   ContentTime, TemporalPositionIdentifier/Index, TriggerTime,
+   FrameReferenceTime, CardiacCyclePosition, echo/diffusion/inversion attrs).
+   Blank slices at different time points are no longer collapsed into 4/3/3
+   volumes, and slices 200 mm apart in-plane are not treated as the same
+   position. Parser support for AcquisitionTime/ContentTime was added and those
+   strings participate in temporal splitting/ordering.
+5. **Siemens mosaic assumptions:** when spacing comes from SliceThickness
+   because SpacingBetweenSlices/CSA spacing are absent, or when slice order
+   comes from the ImageOrientationPatient normal because CSA
+   SliceNormalVector is absent, explicit `assumed` warnings are added to the
+   volume warnings. Missing spacing still refuses unpacking.
+6. **Preamble-first bounded scanning:** directory/selected-series scanning now
+   opens each file, reads at most the first 132 bytes to verify the DICM magic,
+   rejects non-DICOM files immediately without reading the rest, and enforces a
+   512 MiB maximum DICOM file size (checked via metadata and a bounded read)
+   before allocating/reading the payload. Oversized files are reported as
+   skipped with a clear size-limit reason while other good series still load.
+
+Limitations: redaction is token-based (identifier strings and PN name parts)
+and does not attempt DICOM PS3.15 profile conformance beyond these fields;
+burned-in pixel text remains the caller's responsibility. The 512 MiB file
+size bound is fixed for now (synthetic and typical compressed/uncompressed
+series are far below it). Directory reporting uses the first source file's
+parent if a split series somehow spans multiple directories; normal series all
+live in one directory so the reported path can be opened directly.
+
+## D54 — Verification record after third review fixes (2026-12-25)
+
+- `cargo test --offline` passed: 198 integration tests across CLI (19), JPEG
+  Lossless (12), JPEG DCT (7), JPEG-LS (10), parser (18), RLE (6), sequences
+  (7), enhanced (21), fix12 (11), lossy labels (2), MCP (15), MCP fixes (7),
+  rendering (25), render pinning (2), review2 (6), third-review fixes (7), and
+  volume assembly (23); 0 failed, 2 ignored (opt-in release performance tests).
+  Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies, no network, and no git commands were used. All tests
+  generate synthetic DICOM bytes; no patient data or clinical files were added.
