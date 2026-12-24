@@ -222,6 +222,12 @@ pub struct Volume {
     /// Description of what distinguishes this volume when a source series was
     /// split into several selectable volumes.
     pub description: Option<String>,
+    pub study_uid: Option<String>,
+    pub study_description: Option<String>,
+    pub series_description: Option<String>,
+    pub body_part: Option<String>,
+    pub diffusion_b_value: Option<f64>,
+    pub diffusion_gradient_orientation: Option<[f64; 3]>,
     /// ImagePositionPatient of the first sorted slice.
     pub image_position: [f64; 3],
     pub row_dir: [f64; 3],
@@ -879,6 +885,18 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
         spacing_mm: [nominal_z, dy, dx],
         warnings,
         description: None,
+        study_uid: first.study_uid.clone(),
+        study_description: first.study_description.clone(),
+        series_description: first.series_description.clone(),
+        body_part: first.body_part.clone(),
+        diffusion_b_value: first
+            .frame_metadata
+            .first()
+            .and_then(|metadata| metadata.diffusion_b_value),
+        diffusion_gradient_orientation: first
+            .frame_metadata
+            .first()
+            .and_then(|metadata| metadata.diffusion_gradient_orientation),
         image_position: origin,
         row_dir: row0,
         col_dir: col0,
@@ -1034,7 +1052,10 @@ fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -> DicomImag
         frame_metadata: Vec::new(),
         dimension_indices: Vec::new(),
         enhanced_multiframe: false,
-        series_description: None,
+        series_description: source.series_description.clone(),
+        study_uid: source.study_uid.clone(),
+        study_description: source.study_description.clone(),
+        body_part: source.body_part.clone(),
         warnings: source.warnings.clone(),
         pixel_digests: vec![
             source
@@ -1805,6 +1826,65 @@ fn temporal_split_plan(candidates: &[SliceCandidate]) -> Option<SplitPlan> {
     })
 }
 
+fn split_order_key(
+    candidates: &[SliceCandidate],
+    labels: &BTreeSet<String>,
+    feature: &FeatureMap,
+) -> (Vec<f64>, String) {
+    let mut numbers = Vec::with_capacity(14);
+    if let Some(first) = candidates.first() {
+        let metadata = &first.metadata;
+        numbers.push(metadata.diffusion_b_value.unwrap_or(f64::INFINITY));
+        numbers.push(metadata.trigger_time.unwrap_or(f64::INFINITY));
+        numbers.push(metadata.frame_reference_time.unwrap_or(f64::INFINITY));
+        numbers.push(
+            metadata
+                .acquisition_number
+                .as_deref()
+                .and_then(parse_temporal_number)
+                .unwrap_or(f64::INFINITY),
+        );
+        numbers.push(
+            metadata
+                .temporal_position_identifier
+                .as_deref()
+                .and_then(parse_temporal_number)
+                .unwrap_or(f64::INFINITY),
+        );
+        numbers.push(
+            metadata
+                .temporal_position_index
+                .map(f64::from)
+                .unwrap_or(f64::INFINITY),
+        );
+        numbers.push(metadata.effective_echo_time.unwrap_or(f64::INFINITY));
+        numbers.push(metadata.echo_time.unwrap_or(f64::INFINITY));
+        numbers.push(metadata.inversion_time.unwrap_or(f64::INFINITY));
+        if let Some(gradient) = metadata.diffusion_gradient_orientation {
+            numbers.extend(gradient);
+        } else {
+            numbers.extend([f64::INFINITY; 3]);
+        }
+    }
+    (numbers, group_canonical_key(labels, feature))
+}
+
+fn compare_split_order(
+    left: &(Vec<f64>, String),
+    right: &(Vec<f64>, String),
+) -> std::cmp::Ordering {
+    for (a, b) in left.0.iter().zip(&right.0) {
+        let ordering = a.total_cmp(b);
+        if ordering.is_ne() {
+            return ordering;
+        }
+    }
+    left.0
+        .len()
+        .cmp(&right.0.len())
+        .then_with(|| left.1.cmp(&right.1))
+}
+
 fn group_description(labels: &BTreeSet<String>, feature: &FeatureMap) -> String {
     labels
         .iter()
@@ -1943,7 +2023,7 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
             (None, temporal) => temporal,
         }
     };
-    let (partitions, split_labels, group_features) = match plan {
+    let (partitions, split_labels, mut group_features) = match plan {
         Some(plan) if plan.partitions.len() > 1 => {
             (plan.partitions, Some(plan.labels), plan.group_features)
         }
@@ -1965,6 +2045,38 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
             group.push(candidate);
         }
         groups.push(group);
+    }
+    if split && groups.len() > 1 {
+        let labels = split_labels
+            .as_ref()
+            .ok_or_else(|| geometry_error("internal error: split labels are missing"))?;
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by(|&a, &b| {
+            compare_split_order(
+                &split_order_key(&groups[a], labels, &group_features[a]),
+                &split_order_key(&groups[b], labels, &group_features[b]),
+            )
+        });
+        let mut old_groups: Vec<Option<Vec<SliceCandidate>>> =
+            groups.into_iter().map(Some).collect();
+        groups = order
+            .iter()
+            .map(|&index| {
+                old_groups[index]
+                    .take()
+                    .expect("split group permutation is a bijection")
+            })
+            .collect();
+        let mut old_features: Vec<Option<FeatureMap>> =
+            group_features.into_iter().map(Some).collect();
+        group_features = order
+            .iter()
+            .map(|&index| {
+                old_features[index]
+                    .take()
+                    .expect("split feature permutation is a bijection")
+            })
+            .collect();
     }
     let descriptions: Vec<String> = if split {
         let Some(labels) = &split_labels else {
@@ -2002,6 +2114,11 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
                 .collect();
             assemble_series_single(&synthetic)?
         };
+        if let Some(first_candidate) = group_candidates.first() {
+            volume.diffusion_b_value = first_candidate.metadata.diffusion_b_value;
+            volume.diffusion_gradient_orientation =
+                first_candidate.metadata.diffusion_gradient_orientation;
+        }
         ensure_volume_memory_budget(&volume)?;
         for warning in &duplicate_warnings {
             push_warning_unique(&mut volume.warnings, warning.clone());
@@ -2117,6 +2234,10 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
+    process_directory_file_as(path, file_name, metadata_only)
+}
+
+fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool) -> FileOutcome {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -2181,7 +2302,91 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
     }
 }
 
+fn is_link_like_metadata(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_recursive_entries(
+    root: &Path,
+    current: &Path,
+    paths: &mut Vec<(PathBuf, String)>,
+    non_file_skips: &mut Vec<(String, String)>,
+) -> Result<(), Error> {
+    let entries = fs::read_dir(current).map_err(|err| Error::Io(err).with_path(current))?;
+    let mut items: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| Error::Io(err).with_path(current))?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        items.push((name, path));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, path) in items {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                non_file_skips.push((
+                    relative,
+                    format!("could not inspect directory entry: {err}"),
+                ));
+                continue;
+            }
+        };
+        if is_link_like_metadata(&metadata) {
+            non_file_skips.push((
+                relative,
+                "symbolic link or reparse point was not traversed".to_string(),
+            ));
+            continue;
+        }
+        if metadata.is_dir() {
+            collect_recursive_entries(root, &path, paths, non_file_skips)?;
+        } else if metadata.is_file() {
+            paths.push((path, relative));
+        } else {
+            non_file_skips.push((relative, "not a regular file; skipped".to_string()));
+        }
+    }
+    Ok(())
+}
+
 fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDirectoryFiles, Error> {
+    collect_directory_files_mode(dir, metadata_only, false)
+}
+
+fn collect_directory_files_mode(
+    dir: &Path,
+    metadata_only: bool,
+    recursive: bool,
+) -> Result<ParsedDirectoryFiles, Error> {
+    if recursive {
+        let mut paths: Vec<(PathBuf, String)> = Vec::new();
+        let mut non_file_skips: Vec<(String, String)> = Vec::new();
+        collect_recursive_entries(dir, dir, &mut paths, &mut non_file_skips)?;
+        paths.sort_by(|a, b| a.1.cmp(&b.1));
+        let outcomes = parallel_map(&paths, |(path, name)| {
+            process_directory_file_as(path, name.clone(), metadata_only)
+        });
+        return finish_directory_files(outcomes, non_file_skips);
+    }
     let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
     let mut paths = Vec::new();
     let mut non_file_skips: Vec<(String, String)> = Vec::new();
@@ -2207,7 +2412,15 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
     }
     paths.sort();
     let outcomes = parallel_map(&paths, |path| process_directory_file(path, metadata_only));
-    let mut files = Vec::with_capacity(paths.len());
+    finish_directory_files(outcomes, non_file_skips)
+}
+
+fn finish_directory_files(
+    outcomes: Vec<FileOutcome>,
+    non_file_skips: Vec<(String, String)>,
+) -> Result<ParsedDirectoryFiles, Error> {
+    let capacity = outcomes.len();
+    let mut files = Vec::with_capacity(capacity);
     let mut file_skips = non_file_skips;
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut non_image_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2269,7 +2482,15 @@ pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomIma
 }
 
 fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<DirectoryScan, Error> {
-    let parsed = collect_directory_files(dir, true)?;
+    scan_directory_with_mode_options(dir, metadata_only, false)
+}
+
+fn scan_directory_with_mode_options(
+    dir: &Path,
+    metadata_only: bool,
+    recursive: bool,
+) -> Result<DirectoryScan, Error> {
+    let parsed = collect_directory_files_mode(dir, true, recursive)?;
     let mut grouped: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
     for file in parsed.files {
         grouped
@@ -2377,6 +2598,11 @@ pub(crate) fn scan_series_metadata(dir: &Path) -> Result<DirectoryScan, Error> {
     scan_directory_with_mode(dir, true)
 }
 
+/// Recursive metadata-only scan for MCP study/series discovery.
+pub(crate) fn scan_series_metadata_recursive(dir: &Path) -> Result<DirectoryScan, Error> {
+    scan_directory_with_mode_options(dir, true, true)
+}
+
 /// Load and assemble every usable series in `dir`, sorted by UID, ignoring
 /// skipped entries. Use [`scan_directory`] to retrieve the skipped list.
 pub fn load_volumes(dir: &Path) -> Result<Vec<Volume>, Error> {
@@ -2431,7 +2657,7 @@ impl SelectedSeries {
             if self.slice_sources.get(index).is_none() {
                 return Err(geometry_error(format!(
                     "native slice index {index} is out of range 0..{}",
-                    self.volume.slices
+                    self.volume.slices.saturating_sub(1)
                 )));
             }
         }

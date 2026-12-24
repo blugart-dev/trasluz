@@ -175,6 +175,8 @@ pub(crate) struct ScreenEdges {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ImageMapping {
+    pub width: usize,
+    pub height: usize,
     pub column_axis: usize,
     pub row_axis: usize,
     pub normal_axis: usize,
@@ -642,6 +644,8 @@ fn image_mapping(
     }
 
     ImageMapping {
+        width: config.width,
+        height: config.height,
         column_axis: config.h_axis,
         row_axis: config.v_axis,
         normal_axis: config.normal_axis,
@@ -814,6 +818,164 @@ fn capped_geometry(
     ))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CropRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn crop_axis_bounds(
+    geometry: &mut Geometry,
+    axis: usize,
+    sign: f64,
+    start: f64,
+    length: f64,
+    pixel_size: f64,
+) {
+    let old_lower = geometry.lower[axis];
+    let old_upper = geometry.upper[axis];
+    let start_mm = start * pixel_size;
+    let end_mm = (start + length) * pixel_size;
+    if sign >= 0.0 {
+        geometry.lower[axis] = old_lower + start_mm;
+        geometry.upper[axis] = old_lower + end_mm;
+    } else {
+        geometry.upper[axis] = old_upper - start_mm;
+        geometry.lower[axis] = old_upper - end_mm;
+    }
+}
+
+fn prepare_view_geometry(
+    volume: &Volume,
+    plane: Plane,
+    is_mip: bool,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> Result<(Geometry, PlaneConfig), Error> {
+    if max_size == 0 {
+        return Err(render_error("image max_size must be at least 1 pixel"));
+    }
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return Err(render_error("zoom must be a positive finite number"));
+    }
+    let (mut geometry, reference_config) = capped_geometry(volume, plane, is_mip, max_size)?;
+    let reference_s = geometry.s;
+    let rect = match crop {
+        Some(rect) => {
+            if !rect.x.is_finite()
+                || !rect.y.is_finite()
+                || !rect.width.is_finite()
+                || !rect.height.is_finite()
+                || rect.x < 0.0
+                || rect.y < 0.0
+                || rect.width <= 0.0
+                || rect.height <= 0.0
+            {
+                return Err(render_error(
+                    "crop requires finite x >= 0, y >= 0, width > 0, and height > 0",
+                ));
+            }
+            let ref_width = reference_config.width as f64;
+            let ref_height = reference_config.height as f64;
+            if rect.x + rect.width > ref_width + 1e-9 || rect.y + rect.height > ref_height + 1e-9 {
+                return Err(render_error(format!(
+                    "crop ({}, {}) {}x{} exceeds the rendered image bounds {}x{}",
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    reference_config.width,
+                    reference_config.height
+                )));
+            }
+            crop_axis_bounds(
+                &mut geometry,
+                reference_config.h_axis,
+                reference_config.h_sign,
+                rect.x,
+                rect.width,
+                reference_s,
+            );
+            crop_axis_bounds(
+                &mut geometry,
+                reference_config.v_axis,
+                reference_config.v_sign,
+                rect.y,
+                rect.height,
+                reference_s,
+            );
+            rect
+        }
+        None => CropRect {
+            x: 0.0,
+            y: 0.0,
+            width: reference_config.width as f64,
+            height: reference_config.height as f64,
+        },
+    };
+    let span_h = geometry.upper[reference_config.h_axis] - geometry.lower[reference_config.h_axis];
+    let span_v = geometry.upper[reference_config.v_axis] - geometry.lower[reference_config.v_axis];
+    let mut target_s = reference_s / zoom;
+    let max_span = span_h.max(span_v);
+    if max_span > 0.0 && max_span / max_size as f64 > target_s {
+        target_s = max_span / max_size as f64;
+    }
+    for _ in 0..32 {
+        geometry.s = target_s;
+        let config = plane_config(&geometry, plane)?;
+        if config.width <= max_size && config.height <= max_size {
+            let _ = rect;
+            return Ok((geometry, config));
+        }
+        let largest = config.width.max(config.height);
+        target_s *= (largest as f64 / max_size as f64).max(1.0) * (1.0 + 1e-12);
+        if !target_s.is_finite() {
+            return Err(render_error(
+                "could not compute a valid pixel size for the requested crop/zoom",
+            ));
+        }
+    }
+    Err(render_error(
+        "could not cap cropped/zoomed image dimensions to max_size after repeated attempts",
+    ))
+}
+
+pub(crate) fn view_metadata(
+    volume: &Volume,
+    plane: Plane,
+    index: Option<usize>,
+    is_mip: bool,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> Result<RenderMetadata, Error> {
+    if is_mip && index.is_some() {
+        return Err(render_error("MIP metadata cannot have a slice index"));
+    }
+    let (geometry, config) = prepare_view_geometry(volume, plane, is_mip, max_size, crop, zoom)?;
+    match index {
+        Some(index) => {
+            let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
+            let fixed = if geometry.shear_corrected {
+                virtual_normal_coordinate(&geometry, &config, plane, index)
+            } else {
+                axis_center_coordinate(volume, &geometry, config.normal_axis, native_index)
+            };
+            Ok(render_metadata(
+                volume,
+                &geometry,
+                &config,
+                Some(native_index),
+                Some(fixed),
+            ))
+        }
+        None => Ok(render_metadata(volume, &geometry, &config, None, None)),
+    }
+}
+
 /// Returns (patient normal axis, patient horizontal axis and desired screen
 /// direction sign, patient vertical axis and desired screen-down sign).
 fn plane_definition(plane: Plane) -> (usize, usize, f64, usize, f64) {
@@ -873,8 +1035,9 @@ fn canonical_plane_native_index(
         geometry.counts[config.normal_axis]
     };
     if index >= count {
+        let max = count.saturating_sub(1);
         return Err(render_error(format!(
-            "{} index {index} is out of range 0..{count}",
+            "{} index {index} is out of range 0..{max}",
             plane.as_str()
         )));
     }
@@ -1639,6 +1802,235 @@ pub(crate) fn render_mip_capped(
         image,
         render_metadata(volume, &target_geometry, &target_config, None, None),
     ))
+}
+
+pub(crate) fn render_slice_capped_view(
+    volume: &Volume,
+    plane: Plane,
+    index: usize,
+    window: Window,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> Result<(RenderedImage, RenderMetadata), Error> {
+    if crop.is_none() && zoom == 1.0 {
+        return render_slice_capped(volume, plane, index, window, max_size);
+    }
+    validate_window(window)?;
+    let (geometry, config) = prepare_view_geometry(volume, plane, false, max_size, crop, zoom)?;
+    let (image, native_index, fixed_normal) =
+        render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
+    let metadata = render_metadata(
+        volume,
+        &geometry,
+        &config,
+        Some(native_index),
+        Some(fixed_normal),
+    );
+    Ok((image, metadata))
+}
+
+pub(crate) fn render_mip_capped_view(
+    volume: &Volume,
+    plane: Plane,
+    window: Window,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> Result<(RenderedImage, RenderMetadata), Error> {
+    if crop.is_none() && zoom == 1.0 {
+        return render_mip_capped(volume, plane, window, max_size);
+    }
+    validate_window(window)?;
+    let (geometry, config) = prepare_view_geometry(volume, plane, true, max_size, crop, zoom)?;
+    let image = render_mip_with_geometry(volume, window, &geometry, &config)?;
+    let metadata = render_metadata(volume, &geometry, &config, None, None);
+    Ok((image, metadata))
+}
+
+const MAX_AUTO_VIEW_SAMPLES: usize = 1_000_000;
+
+/// Rescaled values of the actual pixels displayed by the requested view
+/// (a slice plane or MIP projection), sampled deterministically at up to
+/// `MAX_AUTO_VIEW_SAMPLES` output pixels.
+pub(crate) fn view_display_values(
+    volume: &Volume,
+    plane: Plane,
+    index: Option<usize>,
+    is_mip: bool,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> Result<Vec<f64>, Error> {
+    let (geometry, config) = prepare_view_geometry(volume, plane, is_mip, max_size, crop, zoom)?;
+    let total_pixels = config
+        .width
+        .checked_mul(config.height)
+        .ok_or_else(|| render_error("view pixel count overflow"))?;
+    let stride = total_pixels.div_ceil(MAX_AUTO_VIEW_SAMPLES).max(1);
+    let mut values = Vec::with_capacity(total_pixels.div_ceil(stride));
+    let expected_samples = volume
+        .rows
+        .checked_mul(volume.cols)
+        .ok_or_else(|| render_error("volume row*column count overflow"))?;
+    let all_loaded = volume
+        .data
+        .iter()
+        .all(|slice| slice.raw.len() == expected_samples);
+    if is_mip {
+        if geometry.shear_corrected {
+            let depth = sheared_depth_coordinates(volume, &geometry, config.normal_axis)?;
+            if depth.is_empty() {
+                return Err(render_error("MIP has no depth samples"));
+            }
+            let h_coordinates: Vec<f64> = (0..config.width)
+                .map(|col| screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign))
+                .collect();
+            let v_coordinates: Vec<f64> = (0..config.height)
+                .map(|row| screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign))
+                .collect();
+            let mut pixel_index = 0usize;
+            for &v_coordinate in &v_coordinates {
+                for &h_coordinate in &h_coordinates {
+                    if pixel_index.is_multiple_of(stride) {
+                        let mut coords = [0.0; 3];
+                        coords[config.h_axis] = h_coordinate;
+                        coords[config.v_axis] = v_coordinate;
+                        let mut maximum: Option<f64> = None;
+                        for &depth_coordinate in &depth {
+                            coords[config.normal_axis] = depth_coordinate;
+                            if let Some(value) =
+                                sample_virtual(volume, &geometry, coords, all_loaded)
+                                && value.is_finite()
+                            {
+                                maximum = Some(match maximum {
+                                    Some(current) => current.max(value),
+                                    None => value,
+                                });
+                            }
+                        }
+                        if let Some(value) = maximum {
+                            values.push(value);
+                        }
+                    }
+                    pixel_index += 1;
+                }
+            }
+        } else {
+            let depth = depth_coordinates(volume, &geometry, config.normal_axis);
+            if depth.is_empty() {
+                return Err(render_error("MIP has no depth samples"));
+            }
+            let h_positions: Vec<AxisSample> = (0..config.width)
+                .map(|col| {
+                    let coordinate =
+                        screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
+                    axis_sample(volume, &geometry, config.h_axis, coordinate)
+                })
+                .collect();
+            let v_positions: Vec<AxisSample> = (0..config.height)
+                .map(|row| {
+                    let coordinate =
+                        screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
+                    axis_sample(volume, &geometry, config.v_axis, coordinate)
+                })
+                .collect();
+            let depth_positions: Vec<AxisSample> = depth
+                .iter()
+                .map(|&coordinate| axis_sample(volume, &geometry, config.normal_axis, coordinate))
+                .collect();
+            let empty = AxisSample {
+                index0: 0,
+                index1: 0,
+                fraction: 0.0,
+            };
+            let mut pixel_index = 0usize;
+            for &v_pos in &v_positions {
+                for &h_pos in &h_positions {
+                    if pixel_index.is_multiple_of(stride) {
+                        let mut maximum = f64::NEG_INFINITY;
+                        for &d_pos in &depth_positions {
+                            let mut axes = [empty; 3];
+                            axes[config.h_axis] = h_pos;
+                            axes[config.v_axis] = v_pos;
+                            axes[config.normal_axis] = d_pos;
+                            let value = sample_axes(volume, axes[0], axes[1], axes[2], all_loaded);
+                            if value > maximum {
+                                maximum = value;
+                            }
+                        }
+                        if maximum.is_finite() {
+                            values.push(maximum);
+                        }
+                    }
+                    pixel_index += 1;
+                }
+            }
+        }
+    } else {
+        let index = index.ok_or_else(|| render_error("slice view requires an index"))?;
+        let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
+        if geometry.shear_corrected {
+            let fixed = virtual_normal_coordinate(&geometry, &config, plane, index);
+            let h_coordinates: Vec<f64> = (0..config.width)
+                .map(|col| screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign))
+                .collect();
+            let v_coordinates: Vec<f64> = (0..config.height)
+                .map(|row| screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign))
+                .collect();
+            let mut pixel_index = 0usize;
+            for &v_coordinate in &v_coordinates {
+                for &h_coordinate in &h_coordinates {
+                    if pixel_index.is_multiple_of(stride) {
+                        let mut coords = [0.0; 3];
+                        coords[config.h_axis] = h_coordinate;
+                        coords[config.v_axis] = v_coordinate;
+                        coords[config.normal_axis] = fixed;
+                        if let Some(value) = sample_virtual(volume, &geometry, coords, all_loaded)
+                            && value.is_finite()
+                        {
+                            values.push(value);
+                        }
+                    }
+                    pixel_index += 1;
+                }
+            }
+        } else {
+            let fixed = axis_center_coordinate(volume, &geometry, config.normal_axis, native_index);
+            let normal_pos = axis_sample(volume, &geometry, config.normal_axis, fixed);
+            let h_positions: Vec<AxisSample> = (0..config.width)
+                .map(|col| {
+                    let coordinate =
+                        screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
+                    axis_sample(volume, &geometry, config.h_axis, coordinate)
+                })
+                .collect();
+            let v_positions: Vec<AxisSample> = (0..config.height)
+                .map(|row| {
+                    let coordinate =
+                        screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
+                    axis_sample(volume, &geometry, config.v_axis, coordinate)
+                })
+                .collect();
+            let mut pixel_index = 0usize;
+            for &v_pos in &v_positions {
+                for &h_pos in &h_positions {
+                    if pixel_index.is_multiple_of(stride) {
+                        let mut axes = [normal_pos; 3];
+                        axes[config.h_axis] = h_pos;
+                        axes[config.v_axis] = v_pos;
+                        axes[config.normal_axis] = normal_pos;
+                        let value = sample_axes(volume, axes[0], axes[1], axes[2], all_loaded);
+                        if value.is_finite() {
+                            values.push(value);
+                        }
+                    }
+                    pixel_index += 1;
+                }
+            }
+        }
+    }
+    Ok(values)
 }
 
 /// Encode an image as an 8-bit grayscale PNG without ancillary metadata.

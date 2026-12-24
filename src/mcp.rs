@@ -1,7 +1,7 @@
 //! Read-only Model Context Protocol (MCP) server over newline-delimited
 //! JSON-RPC 2.0 on stdio, implemented with `serde_json` only.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -10,10 +10,12 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::render::{
-    Plane, RenderMetadata, RenderedImage, Window, encode_png, render_mip_capped,
-    render_slice_capped,
+    CropRect, Plane, RenderMetadata, RenderedImage, Window, encode_png, render_mip_capped_view,
+    render_slice_capped_view, view_display_values, view_metadata,
 };
-use crate::volume::{Volume, load_selected_series_metadata, scan_series_metadata};
+use crate::volume::{
+    Volume, load_selected_series_metadata, scan_series_metadata, scan_series_metadata_recursive,
+};
 
 const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
@@ -25,10 +27,13 @@ pub(crate) const DEFAULT_MAX_CACHE_MB: usize = 1024;
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
 const LIST_SERIES_TOOL: &str = "list_series";
+const LIST_STUDIES_TOOL: &str = "list_studies";
 const RENDER_SLICE_TOOL: &str = "render_slice";
 const RENDER_MIP_TOOL: &str = "render_mip";
 const PROBE_VOXEL_TOOL: &str = "probe_voxel";
 const REGION_STATISTICS_TOOL: &str = "region_statistics";
+const VOLUME_EXTREMA_TOOL: &str = "volume_extrema";
+const LINE_PROFILE_TOOL: &str = "line_profile";
 
 #[derive(Debug)]
 struct McpError {
@@ -109,6 +114,8 @@ struct WindowInfo {
     source: &'static str,
     name: Option<&'static str>,
     modality: Option<String>,
+    background_ignored: Option<usize>,
+    sample_count: Option<usize>,
 }
 
 fn window_json(info: &WindowInfo) -> Value {
@@ -122,6 +129,12 @@ fn window_json(info: &WindowInfo) -> Value {
     }
     if let Some(modality) = &info.modality {
         map.insert("modality".to_string(), json!(modality));
+    }
+    if let Some(count) = info.background_ignored {
+        map.insert("background_ignored".to_string(), json!(count));
+    }
+    if let Some(count) = info.sample_count {
+        map.insert("sample_count".to_string(), json!(count));
     }
     Value::Object(map)
 }
@@ -141,56 +154,63 @@ fn quantile(sorted: &[f64], fraction: f64) -> f64 {
     }
 }
 
-fn compute_auto_window(volume: &Volume) -> Result<(Window, WindowInfo), String> {
-    const MAX_AUTO_SAMPLES: usize = 1_000_000;
-    if volume.data.len() != volume.slices {
-        return Err(
-            "cannot compute automatic window: volume slice table is inconsistent".to_string(),
-        );
+fn compute_auto_window_from_values(
+    values: &[f64],
+    modality: &str,
+) -> Result<(Window, WindowInfo), String> {
+    let mut clean: Vec<f64> = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect();
+    if clean.is_empty() {
+        return Err("cannot compute automatic window: no finite displayed values".to_string());
     }
-    let slice_samples = volume
-        .rows
-        .checked_mul(volume.cols)
-        .ok_or_else(|| "cannot compute automatic window: dimensions overflow".to_string())?;
-    let total_samples = slice_samples
-        .checked_mul(volume.slices)
-        .ok_or_else(|| "cannot compute automatic window: sample count overflow".to_string())?;
-    if total_samples == 0 {
-        return Err("cannot compute automatic window: volume has no samples".to_string());
-    }
-    let stride = total_samples.div_ceil(MAX_AUTO_SAMPLES).max(1);
-    let capacity = total_samples.div_ceil(stride).max(1);
-    let mut values = Vec::with_capacity(capacity);
-    let mut global_index = 0usize;
-    let mut next_sample = 0usize;
-    for slice in &volume.data {
-        if slice.raw.len() != slice_samples {
-            return Err(
-                "cannot compute automatic window: slice pixel data is not loaded".to_string(),
-            );
+    clean.sort_by(f64::total_cmp);
+    let total = clean.len();
+    // Background in projected slices (zero-filled outside the body or a
+    // constant low-signal value) dominates the naive percentiles. Find the
+    // largest repeated value in the lowest quartile and ignore it when it is
+    // a clear background cluster (or an exact zero background).
+    let low_quartile = clean[total / 4];
+    let mut background: Option<(f64, usize)> = None;
+    let mut index = 0usize;
+    while index < total {
+        let value = clean[index];
+        let tolerance = 1e-12 * value.abs().max(1.0);
+        let mut end = index + 1;
+        while end < total && (clean[end] - value).abs() <= tolerance {
+            end += 1;
         }
-        for &bits in &slice.raw {
-            if global_index == next_sample {
-                let raw = if slice.signed {
-                    i32::from(bits as i16)
-                } else {
-                    i32::from(bits)
-                };
-                let value = f64::from(raw) * slice.slope + slice.intercept;
-                if value.is_finite() {
-                    values.push(value);
-                }
-                next_sample = next_sample.saturating_add(stride);
-            }
-            global_index += 1;
+        let count = end - index;
+        if value <= low_quartile
+            && (value == 0.0 || count >= 2)
+            && background.is_none_or(|(_, best)| count > best)
+        {
+            background = Some((value, count));
         }
+        index = end;
     }
-    if values.is_empty() {
-        return Err("cannot compute automatic window: no finite rescaled voxel values".to_string());
-    }
-    values.sort_by(f64::total_cmp);
-    let low = quantile(&values, 0.02);
-    let high = quantile(&values, 0.98);
+    let mut ignored = 0usize;
+    let filtered: Vec<f64> = match background {
+        Some((bg, count)) if bg == 0.0 || count >= 2 => {
+            ignored = count;
+            let tolerance = 1e-12 * bg.abs().max(1.0);
+            clean
+                .iter()
+                .copied()
+                .filter(|value| (*value - bg).abs() > tolerance)
+                .collect()
+        }
+        _ => clean.clone(),
+    };
+    let data = if filtered.is_empty() {
+        &clean
+    } else {
+        &filtered
+    };
+    let low = quantile(data, 0.02);
+    let high = quantile(data, 0.98);
     let center = (low + high) * 0.5;
     let mut width = high - low;
     if !center.is_finite() || !width.is_finite() || width < 0.0 {
@@ -206,7 +226,9 @@ fn compute_auto_window(volume: &Volume) -> Result<(Window, WindowInfo), String> 
             width,
             source: "auto",
             name: Some("auto"),
-            modality: Some(volume.modality.clone()),
+            modality: Some(modality.to_string()),
+            background_ignored: Some(ignored),
+            sample_count: Some(total),
         },
     ))
 }
@@ -296,6 +318,7 @@ fn voxel_axis_name(axis: usize) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_metadata_json(
     plane: Plane,
     index: Option<usize>,
@@ -303,54 +326,120 @@ fn render_metadata_json(
     metadata: &RenderMetadata,
     window_info: &WindowInfo,
     warnings: &[String],
+    detail: bool,
+    crop: Option<CropRect>,
+    zoom: Option<f64>,
 ) -> Value {
     let edge_json = |edge: crate::render::EdgeDirection| json!({"direction": edge.direction, "code": edge.code});
     let edges = metadata.screen_edges;
     let mapping = &metadata.image_mapping;
     let size = json!({"width": image.width, "height": image.height});
-    let mut mapping_json = json!({
-        "pixel_center_convention": "integer (col,row) coordinates are pixel centers; col increases left-to-right, row increases top-to-bottom",
-        "width": image.width,
-        "height": image.height,
-        "mm_per_pixel": metadata.mm_per_pixel,
-        "column_axis": voxel_axis_name(mapping.column_axis),
-        "row_axis": voxel_axis_name(mapping.row_axis),
-        "normal_axis": voxel_axis_name(mapping.normal_axis),
-        "column_direction": mapping.column_direction,
-        "row_direction": mapping.row_direction,
-        "normal_projection": mapping.normal_projection,
-        "fixed_normal_voxel_index": mapping.fixed_normal_voxel_index,
-        "voxel_affine_exact": mapping.voxel_affine_exact,
-        "origin_voxel": mapping.origin_voxel,
-        "column_step_voxel": mapping.column_step_voxel,
-        "row_step_voxel": mapping.row_step_voxel,
-        "origin_axis_mm": mapping.origin_axis_mm,
-        "column_step_mm": mapping.column_step_mm,
-        "row_step_mm": mapping.row_step_mm,
-        "origin_patient_mm": mapping.origin_patient_mm,
-        "column_step_patient_mm": mapping.column_step_patient_mm,
-        "row_step_patient_mm": mapping.row_step_patient_mm,
-        "pixel_axis_spacing_mm": {
+    let mut mapping_json = Map::new();
+    mapping_json.insert("width".to_string(), json!(image.width));
+    mapping_json.insert("height".to_string(), json!(image.height));
+    mapping_json.insert("mm_per_pixel".to_string(), json!(metadata.mm_per_pixel));
+    mapping_json.insert(
+        "column_axis".to_string(),
+        json!(voxel_axis_name(mapping.column_axis)),
+    );
+    mapping_json.insert(
+        "row_axis".to_string(),
+        json!(voxel_axis_name(mapping.row_axis)),
+    );
+    mapping_json.insert(
+        "normal_axis".to_string(),
+        json!(voxel_axis_name(mapping.normal_axis)),
+    );
+    mapping_json.insert(
+        "column_direction".to_string(),
+        json!(mapping.column_direction),
+    );
+    mapping_json.insert("row_direction".to_string(), json!(mapping.row_direction));
+    mapping_json.insert(
+        "normal_projection".to_string(),
+        json!(mapping.normal_projection),
+    );
+    mapping_json.insert(
+        "fixed_normal_voxel_index".to_string(),
+        json!(mapping.fixed_normal_voxel_index),
+    );
+    mapping_json.insert(
+        "voxel_affine_exact".to_string(),
+        json!(mapping.voxel_affine_exact),
+    );
+    mapping_json.insert("origin_voxel".to_string(), json!(mapping.origin_voxel));
+    mapping_json.insert(
+        "column_step_voxel".to_string(),
+        json!(mapping.column_step_voxel),
+    );
+    mapping_json.insert("row_step_voxel".to_string(), json!(mapping.row_step_voxel));
+    mapping_json.insert("origin_axis_mm".to_string(), json!(mapping.origin_axis_mm));
+    mapping_json.insert("column_step_mm".to_string(), json!(mapping.column_step_mm));
+    mapping_json.insert("row_step_mm".to_string(), json!(mapping.row_step_mm));
+    mapping_json.insert(
+        "origin_patient_mm".to_string(),
+        json!(mapping.origin_patient_mm),
+    );
+    mapping_json.insert(
+        "column_step_patient_mm".to_string(),
+        json!(mapping.column_step_patient_mm),
+    );
+    mapping_json.insert(
+        "row_step_patient_mm".to_string(),
+        json!(mapping.row_step_patient_mm),
+    );
+    mapping_json.insert(
+        "pixel_axis_spacing_mm".to_string(),
+        json!({
             "x": mapping.pixel_axis_spacing_mm[0],
             "y": mapping.pixel_axis_spacing_mm[1]
-        },
-        "slice_positions_mm": mapping.slice_positions_mm,
-        "voxel_formula": "voxel = origin_voxel + col * column_step_voxel + row * row_step_voxel (when voxel_affine_exact is true; for non-uniform slice positions use origin_axis_mm + col*column_step_mm + row*row_step_mm and slice_positions_mm)",
-        "patient_formula": "patient_mm = origin_patient_mm + col * column_step_patient_mm + row * row_step_patient_mm"
-    });
+        }),
+    );
+    if detail {
+        mapping_json.insert(
+            "pixel_center_convention".to_string(),
+            json!("integer (col,row) coordinates are pixel centers; col increases left-to-right, row increases top-to-bottom"),
+        );
+        mapping_json.insert(
+            "slice_positions_mm".to_string(),
+            json!(mapping.slice_positions_mm),
+        );
+        mapping_json.insert(
+            "voxel_formula".to_string(),
+            json!("voxel = origin_voxel + col * column_step_voxel + row * row_step_voxel (when voxel_affine_exact is true; for non-uniform slice positions use origin_axis_mm + col*column_step_mm + row*row_step_mm and slice_positions_mm)"),
+        );
+        mapping_json.insert(
+            "patient_formula".to_string(),
+            json!("patient_mm = origin_patient_mm + col * column_step_patient_mm + row * row_step_patient_mm"),
+        );
+    }
     if let Some(tilt) = mapping.gantry_tilt_deg {
-        mapping_json["gantry_tilt_deg"] = json!(tilt);
-        mapping_json["shear_slope_mm_per_mm"] =
-            json!(mapping.shear_slope_mm_per_mm.unwrap_or([0.0, 0.0]));
-        mapping_json["shear_corrected"] = json!(mapping.shear_corrected);
-        mapping_json["slice_drift_mm"] = json!(mapping.slice_drift_mm.as_deref().unwrap_or(&[]));
-        mapping_json["slice_origins_mm"] =
-            json!(mapping.slice_origins_mm.as_deref().unwrap_or(&[]));
-        mapping_json["background_outside_data"] = json!(true);
+        mapping_json.insert("gantry_tilt_deg".to_string(), json!(tilt));
+        mapping_json.insert(
+            "shear_slope_mm_per_mm".to_string(),
+            json!(mapping.shear_slope_mm_per_mm.unwrap_or([0.0, 0.0])),
+        );
+        mapping_json.insert(
+            "shear_corrected".to_string(),
+            json!(mapping.shear_corrected),
+        );
+        mapping_json.insert("background_outside_data".to_string(), json!(true));
+        if detail || mapping.shear_corrected {
+            mapping_json.insert(
+                "slice_drift_mm".to_string(),
+                json!(mapping.slice_drift_mm.as_deref().unwrap_or(&[])),
+            );
+        }
+        if detail {
+            mapping_json.insert(
+                "slice_origins_mm".to_string(),
+                json!(mapping.slice_origins_mm.as_deref().unwrap_or(&[])),
+            );
+        }
         if mapping.shear_corrected {
             let formula = "virtual_mm = origin_axis_mm + col * column_step_mm + row * row_step_mm; locate the native slice index k (and interpolation weight) from virtual_mm along the slice axis (volume K) using slice_positions_mm; for each bracketing slice k, acquired_i = (virtual_mm[I] - slice_drift_mm[k][0]) / pixel_axis_spacing_mm.x and acquired_j = (virtual_mm[J] - slice_drift_mm[k][1]) / pixel_axis_spacing_mm.y, then blend acquired samples by the slice weight";
-            mapping_json["voxel_formula"] = json!(formula);
-            mapping_json["shear_fallback_formula"] = json!(formula);
+            mapping_json.insert("voxel_formula".to_string(), json!(formula));
+            mapping_json.insert("shear_fallback_formula".to_string(), json!(formula));
         }
     }
     let mut metadata_json = json!({
@@ -367,24 +456,39 @@ fn render_metadata_json(
             "top": edge_json(edges.top),
             "bottom": edge_json(edges.bottom)
         },
-        "screen_edge_codes": {
+        "warnings": warnings,
+        "image_mapping": Value::Object(mapping_json)
+    });
+    if detail {
+        metadata_json["screen_edge_codes"] = json!({
             "left": edges.left.code,
             "right": edges.right.code,
             "top": edges.top.code,
             "bottom": edges.bottom.code
-        },
-        "patient_directions": {
+        });
+        metadata_json["patient_directions"] = json!({
             "left": edges.left.direction,
             "right": edges.right.direction,
             "top": edges.top.direction,
             "bottom": edges.bottom.direction
-        },
-        "warnings": warnings,
-        "image_mapping": mapping_json
-    });
+        });
+    }
     if let Some(tilt) = mapping.gantry_tilt_deg {
         metadata_json["gantry_tilt_deg"] = json!(tilt);
         metadata_json["shear_corrected"] = json!(mapping.shear_corrected);
+    }
+    if let Some(crop) = crop {
+        metadata_json["crop"] = json!({
+            "x": crop.x,
+            "y": crop.y,
+            "width": crop.width,
+            "height": crop.height
+        });
+    }
+    if let Some(zoom) = zoom
+        && (zoom - 1.0).abs() > 1e-12
+    {
+        metadata_json["zoom"] = json!(zoom);
     }
     metadata_json
 }
@@ -419,6 +523,18 @@ fn tools_list() -> Value {
         "maximum": MAX_IMAGE_SIZE,
         "description": "Maximum returned image side in pixels (default 768 or server --max-size)."
     });
+    let detail_schema = json!({
+        "type": ["boolean", "string"],
+        "description": "Compact by default; true/'full' includes verbose mapping arrays, slice positions, formulas, warnings and skipped entries."
+    });
+    let crop_schema = json!({
+        "description": "Optional crop rectangle in pixels of the uncropped rendered image: {x,y,width,height}, {x,y,x1,y1}, [x,y,width,height], or 'x,y,width,height'."
+    });
+    let zoom_schema = json!({
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "description": "Optional magnification factor applied to the cropped region (default 1)."
+    });
     let mut render_slice_props = Map::new();
     render_slice_props.insert("directory".to_string(), directory_schema.clone());
     render_slice_props.insert(
@@ -439,18 +555,49 @@ fn tools_list() -> Value {
         }
     }
     render_slice_props.insert("max_size".to_string(), max_size_schema.clone());
+    render_slice_props.insert("detail".to_string(), detail_schema.clone());
+    render_slice_props.insert("crop".to_string(), crop_schema.clone());
+    render_slice_props.insert("zoom".to_string(), zoom_schema.clone());
     let mut render_mip_props = render_slice_props.clone();
     render_mip_props.remove("index");
+    let pagination_props = json!({
+        "detail": detail_schema,
+        "recursive": {"type": "boolean", "description": "Traverse subdirectories recursively."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "offset": {"type": "integer", "minimum": 0},
+        "page": {"type": "integer", "minimum": 1},
+        "page_size": {"type": "integer", "minimum": 1, "maximum": 10000}
+    });
+    let mut list_props = Map::new();
+    list_props.insert("directory".to_string(), directory_schema.clone());
+    if let Value::Object(map) = pagination_props {
+        for (key, value) in map {
+            list_props.insert(key, value);
+        }
+    }
     json!([
         {
             "name": LIST_SERIES_TOOL,
             "title": "List DICOM series",
-            "description": "List usable series in a directory relative to the server root, including skipped files/series and why they were skipped. Metadata only; never decodes pixel data.",
+            "description": "List usable series in a directory relative to the server root (compact by default; pass detail=true for skipped entries and verbose fields). Supplying recursive=true traverses subdirectories. Metadata only; never decodes pixel data.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "directory": directory_schema
-                }
+                "properties": Value::Object(list_props.clone())
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": LIST_STUDIES_TOOL,
+            "title": "Discover studies and series recursively",
+            "description": "Recursively discover studies and series under a directory with study/series descriptions and body part, date-free and without patient identifiers. Paginated by study and compact by default (detail=true adds warnings/skipped entries).",
+            "inputSchema": {
+                "type": "object",
+                "properties": Value::Object(list_props.clone())
             },
             "annotations": {
                 "readOnlyHint": true,
@@ -494,7 +641,7 @@ fn tools_list() -> Value {
         {
             "name": PROBE_VOXEL_TOOL,
             "title": "Probe a voxel",
-            "description": "Return the rescaled value and patient-space millimetre position of a native voxel (x=column, y=row, z=sorted slice event).",
+            "description": "Return the rescaled value, patient-space millimetre position, and voxel used for native voxel coordinates (x=column, y=row, z=slice) or for image pixel coordinates supplied together with the render they refer to (plane, index, size; use x/y or column/row in that rendered image).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -502,9 +649,16 @@ fn tools_list() -> Value {
                     "series_uid": {"type": "string"},
                     "x": {"type": "integer", "minimum": 0},
                     "y": {"type": "integer", "minimum": 0},
-                    "z": {"type": "integer", "minimum": 0}
+                    "z": {"type": "integer", "minimum": 0},
+                    "column": {"type": "integer", "minimum": 0},
+                    "row": {"type": "integer", "minimum": 0},
+                    "plane": {"type": "string", "enum": ["axial", "coronal", "sagittal"]},
+                    "index": {"type": "integer", "minimum": 0},
+                    "size": {"description": "Size {width,height} of the render being referred to."},
+                    "max_size": max_size_schema.clone(),
+                    "detail": detail_schema.clone()
                 },
-                "required": ["series_uid", "x", "y", "z"]
+                "required": ["series_uid"]
             },
             "annotations": {
                 "readOnlyHint": true,
@@ -516,7 +670,7 @@ fn tools_list() -> Value {
         {
             "name": REGION_STATISTICS_TOOL,
             "title": "Native-slice region statistics",
-            "description": "Compute min, max, mean, population standard deviation, count and area in mm2 of a rectangle or circle on a native slice in rescaled units. Rectangle coordinates x,y,width,height are 0-based native pixel indices; circle center_x,center_y are pixel coordinates and radius is in pixels (or use radius_mm for a physical circle while center remains in pixel coordinates).",
+            "description": "Compute min, max, mean, population standard deviation, count and area in mm2 of a rectangle or circle in rescaled units. Coordinates are native slice pixels, or rendered-image pixels when plane, index, and size of the render are supplied (the mapped native voxel region is returned). Circles extending outside the slice/image are rejected rather than silently clipped.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -535,9 +689,67 @@ fn tools_list() -> Value {
                     "center_x": {"type": "number"},
                     "center_y": {"type": "number"},
                     "radius": {"type": "number", "exclusiveMinimum": 0},
-                    "radius_mm": {"type": "number", "exclusiveMinimum": 0}
+                    "radius_mm": {"type": "number", "exclusiveMinimum": 0},
+                    "plane": {"type": "string", "enum": ["axial", "coronal", "sagittal"]},
+                    "index": {"type": "integer", "minimum": 0},
+                    "size": {"description": "Size {width,height} of the render being referred to."},
+                    "max_size": max_size_schema.clone(),
+                    "detail": detail_schema.clone()
                 },
-                "required": ["series_uid", "slice", "shape"]
+                "required": ["series_uid", "shape"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": VOLUME_EXTREMA_TOOL,
+            "title": "Volume or box maximum and minimum",
+            "description": "Find the maximum and minimum rescaled values of a whole volume or an x0,y0,z0..x1,y1,z1 box (x1/y1/z1 exclusive), returning each value with its native voxel and patient-space millimetre position.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": directory_schema,
+                    "series_uid": {"type": "string"},
+                    "box": {"description": "{x0,y0,z0,x1,y1,z1}, {x,y,z,width,height,depth}, [x0,y0,z0,x1,y1,z1], or comma-separated string."},
+                    "x0": {"type": "integer", "minimum": 0},
+                    "y0": {"type": "integer", "minimum": 0},
+                    "z0": {"type": "integer", "minimum": 0},
+                    "x1": {"type": "integer", "minimum": 1},
+                    "y1": {"type": "integer", "minimum": 1},
+                    "z1": {"type": "integer", "minimum": 1},
+                    "detail": detail_schema.clone()
+                },
+                "required": ["series_uid"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": LINE_PROFILE_TOOL,
+            "title": "Line profile between two points",
+            "description": "Sample rescaled values along a straight line between two voxel or patient-space millimetre points, returning each sample's patient position, nearest voxel, value, and cumulative distance in millimetres plus the total length_mm.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": directory_schema,
+                    "series_uid": {"type": "string"},
+                    "start": {"description": "Start point {x,y,z} voxel indices or {patient_mm:[x,y,z]}."},
+                    "end": {"description": "End point {x,y,z} voxel indices or {patient_mm:[x,y,z]}."},
+                    "start_mm": {"description": "Start patient-space point [x,y,z] in mm."},
+                    "end_mm": {"description": "End patient-space point [x,y,z] in mm."},
+                    "step_mm": {"type": "number", "exclusiveMinimum": 0},
+                    "samples": {"type": "integer", "minimum": 2},
+                    "detail": detail_schema.clone()
+                },
+                "required": ["series_uid"]
             },
             "annotations": {
                 "readOnlyHint": true,
@@ -697,7 +909,7 @@ struct McpServer {
 
 struct CachedVolume {
     volume: Volume,
-    auto_window: Option<AutoWindow>,
+    auto_windows: HashMap<String, AutoWindow>,
     fingerprint: u64,
     bytes: usize,
     last_used: u64,
@@ -714,9 +926,12 @@ impl CachedVolume {
         self.volume.modality.trim().eq_ignore_ascii_case("CT")
     }
 
-    fn resolve_window(&mut self, choice: WindowChoice) -> Result<(Window, WindowInfo), String> {
+    fn resolve_fixed_window(
+        &self,
+        choice: WindowChoice,
+    ) -> Result<Option<(Window, WindowInfo)>, String> {
         match choice {
-            WindowChoice::Explicit(window) => Ok((
+            WindowChoice::Explicit(window) => Ok(Some((
                 window,
                 WindowInfo {
                     center: window.center,
@@ -724,8 +939,10 @@ impl CachedVolume {
                     source: "explicit",
                     name: None,
                     modality: None,
+                    background_ignored: None,
+                    sample_count: None,
                 },
-            )),
+            ))),
             WindowChoice::Preset(preset) => {
                 if !self.is_ct() {
                     return Err(format!(
@@ -733,7 +950,7 @@ impl CachedVolume {
                         preset.name, self.volume.modality
                     ));
                 }
-                Ok((
+                Ok(Some((
                     Window {
                         center: preset.center,
                         width: preset.width,
@@ -744,13 +961,15 @@ impl CachedVolume {
                         source: "preset",
                         name: Some(preset.name),
                         modality: None,
+                        background_ignored: None,
+                        sample_count: None,
                     },
-                ))
+                )))
             }
             WindowChoice::ModalityDefault => {
                 if self.is_ct() {
                     let preset = find_preset("soft-tissue").expect("soft-tissue preset exists");
-                    Ok((
+                    Ok(Some((
                         Window {
                             center: preset.center,
                             width: preset.width,
@@ -761,22 +980,555 @@ impl CachedVolume {
                             source: "modality_default",
                             name: Some(preset.name),
                             modality: Some(self.volume.modality.clone()),
+                            background_ignored: None,
+                            sample_count: None,
                         },
-                    ))
+                    )))
                 } else {
-                    if self.auto_window.is_none() {
-                        let (window, info) = compute_auto_window(&self.volume)?;
-                        self.auto_window = Some(AutoWindow { window, info });
-                    }
-                    let auto = self
-                        .auto_window
-                        .as_ref()
-                        .expect("auto window was just populated");
-                    Ok((auto.window, auto.info.clone()))
+                    Ok(None)
                 }
             }
         }
     }
+}
+
+fn auto_window_key(
+    plane: Plane,
+    index: Option<usize>,
+    is_mip: bool,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> String {
+    format!(
+        "{}:{:?}:{}:{}:{:?}:{:016x}",
+        plane.as_str(),
+        index,
+        is_mip,
+        max_size,
+        crop.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
+        zoom.to_bits()
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_view_window(
+    cached: &mut CachedVolume,
+    choice: WindowChoice,
+    plane: Plane,
+    index: Option<usize>,
+    is_mip: bool,
+    max_size: usize,
+    crop: Option<CropRect>,
+    zoom: f64,
+) -> Result<(Window, WindowInfo), ToolCallError> {
+    let fixed = cached
+        .resolve_fixed_window(choice)
+        .map_err(ToolCallError::InvalidParams)?;
+    if let Some(window) = fixed {
+        return Ok(window);
+    }
+    let key = auto_window_key(plane, index, is_mip, max_size, crop, zoom);
+    if let Some(auto) = cached.auto_windows.get(&key) {
+        return Ok((auto.window, auto.info.clone()));
+    }
+    let values = view_display_values(&cached.volume, plane, index, is_mip, max_size, crop, zoom)
+        .map_err(|err| ToolCallError::Operational(err.to_string()))?;
+    let (window, info) = compute_auto_window_from_values(&values, &cached.volume.modality)
+        .map_err(ToolCallError::Operational)?;
+    cached.auto_windows.insert(
+        key,
+        AutoWindow {
+            window,
+            info: info.clone(),
+        },
+    );
+    Ok((window, info))
+}
+
+fn insert_diffusion_json(map: &mut Map<String, Value>, volume: &Volume) {
+    if let Some(b_value) = volume.diffusion_b_value {
+        map.insert("b_value".to_string(), json!(b_value));
+        map.insert("diffusion_b_value".to_string(), json!(b_value));
+    }
+    if let Some(gradient) = volume.diffusion_gradient_orientation {
+        map.insert(
+            "diffusion_gradient_orientation".to_string(),
+            json!(gradient),
+        );
+        map.insert("diffusion_gradient".to_string(), json!(gradient));
+    }
+}
+
+fn volume_series_json(volume: &Volume, _detail: bool) -> Value {
+    let mut map = Map::new();
+    map.insert("uid".to_string(), json!(volume.series_uid));
+    map.insert("modality".to_string(), json!(volume.modality));
+    map.insert("rows".to_string(), json!(volume.rows));
+    map.insert("cols".to_string(), json!(volume.cols));
+    map.insert("slices".to_string(), json!(volume.slices));
+    map.insert("spacing_mm".to_string(), json!(volume.spacing_mm));
+    map.insert("warnings".to_string(), json!(volume.warnings));
+    if let Some(description) = &volume.description {
+        map.insert("description".to_string(), json!(description));
+    }
+    if let Some(description) = &volume.series_description {
+        map.insert("series_description".to_string(), json!(description));
+    }
+    if let Some(body_part) = &volume.body_part {
+        map.insert("body_part".to_string(), json!(body_part));
+    }
+    if let Some(study_uid) = &volume.study_uid {
+        map.insert("study_uid".to_string(), json!(study_uid));
+    }
+    if let Some(study_description) = &volume.study_description {
+        map.insert("study_description".to_string(), json!(study_description));
+    }
+    insert_diffusion_json(&mut map, volume);
+    Value::Object(map)
+}
+
+fn study_series_json(volume: &Volume, detail: bool) -> Value {
+    let mut map = Map::new();
+    map.insert("uid".to_string(), json!(volume.series_uid));
+    map.insert("modality".to_string(), json!(volume.modality));
+    if let Some(description) = volume
+        .series_description
+        .clone()
+        .or_else(|| volume.description.clone())
+    {
+        map.insert("description".to_string(), json!(description));
+    }
+    if let Some(description) = &volume.series_description {
+        map.insert("series_description".to_string(), json!(description));
+    }
+    if let Some(split_description) = &volume.description {
+        map.insert("split_description".to_string(), json!(split_description));
+    }
+    if let Some(body_part) = &volume.body_part {
+        map.insert("body_part".to_string(), json!(body_part));
+    }
+    map.insert("rows".to_string(), json!(volume.rows));
+    map.insert("cols".to_string(), json!(volume.cols));
+    map.insert("slices".to_string(), json!(volume.slices));
+    map.insert("spacing_mm".to_string(), json!(volume.spacing_mm));
+    if detail {
+        map.insert("warnings".to_string(), json!(volume.warnings));
+    }
+    insert_diffusion_json(&mut map, volume);
+    Value::Object(map)
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn patient_to_voxel_continuous(volume: &Volume, point: [f64; 3]) -> [f64; 3] {
+    let delta = [
+        point[0] - volume.image_position[0],
+        point[1] - volume.image_position[1],
+        point[2] - volume.image_position[2],
+    ];
+    let dx = volume.spacing_mm[2];
+    let dy = volume.spacing_mm[1];
+    let z_mm = dot3(delta, volume.normal);
+    let z_continuous = if volume.slices <= 1 || z_mm <= volume.z_positions_mm[0] {
+        0.0
+    } else if z_mm >= volume.z_positions_mm[volume.slices - 1] {
+        (volume.slices - 1) as f64
+    } else {
+        let upper = volume.z_positions_mm.partition_point(|&z| z <= z_mm);
+        let index0 = upper.saturating_sub(1).min(volume.slices - 1);
+        let index1 = upper.min(volume.slices - 1);
+        let span = volume.z_positions_mm[index1] - volume.z_positions_mm[index0];
+        if span > 0.0 {
+            index0 as f64 + ((z_mm - volume.z_positions_mm[index0]) / span).clamp(0.0, 1.0)
+        } else {
+            index0 as f64
+        }
+    };
+    if let Some(tilt) = &volume.gantry_tilt {
+        let nearest = z_continuous.round().clamp(0.0, (volume.slices - 1) as f64) as usize;
+        if let Some(origin) = tilt.slice_origins_mm.get(nearest) {
+            let delta_slice = [
+                point[0] - origin[0],
+                point[1] - origin[1],
+                point[2] - origin[2],
+            ];
+            return [
+                dot3(delta_slice, volume.row_dir) / dx,
+                dot3(delta_slice, volume.col_dir) / dy,
+                nearest as f64,
+            ];
+        }
+    }
+    [
+        dot3(delta, volume.row_dir) / dx,
+        dot3(delta, volume.col_dir) / dy,
+        z_continuous,
+    ]
+}
+
+fn voxel_continuous_to_patient_mm(volume: &Volume, voxel: [f64; 3]) -> [f64; 3] {
+    let z = voxel[2].clamp(0.0, volume.slices.saturating_sub(1) as f64);
+    let lower = z.floor() as usize;
+    let upper = (lower + 1).min(volume.slices.saturating_sub(1));
+    let fraction = if lower == upper {
+        0.0
+    } else {
+        z - lower as f64
+    };
+    let z0 = volume.z_positions_mm[lower];
+    let z1 = volume.z_positions_mm[upper];
+    let z_mm = z0 + (z1 - z0) * fraction;
+    let mut point = volume.image_position;
+    point = [
+        point[0]
+            + volume.row_dir[0] * voxel[0] * volume.spacing_mm[2]
+            + volume.col_dir[0] * voxel[1] * volume.spacing_mm[1]
+            + volume.normal[0] * z_mm,
+        point[1]
+            + volume.row_dir[1] * voxel[0] * volume.spacing_mm[2]
+            + volume.col_dir[1] * voxel[1] * volume.spacing_mm[1]
+            + volume.normal[1] * z_mm,
+        point[2]
+            + volume.row_dir[2] * voxel[0] * volume.spacing_mm[2]
+            + volume.col_dir[2] * voxel[1] * volume.spacing_mm[1]
+            + volume.normal[2] * z_mm,
+    ];
+    if let Some(tilt) = &volume.gantry_tilt {
+        let drift0 = tilt
+            .slice_drift_mm
+            .get(lower)
+            .copied()
+            .unwrap_or([0.0, 0.0]);
+        let drift1 = tilt.slice_drift_mm.get(upper).copied().unwrap_or(drift0);
+        let drift_x = drift0[0] + (drift1[0] - drift0[0]) * fraction;
+        let drift_y = drift0[1] + (drift1[1] - drift0[1]) * fraction;
+        point = [
+            point[0] + volume.row_dir[0] * drift_x + volume.col_dir[0] * drift_y,
+            point[1] + volume.row_dir[1] * drift_x + volume.col_dir[1] * drift_y,
+            point[2] + volume.row_dir[2] * drift_x + volume.col_dir[2] * drift_y,
+        ];
+    }
+    point
+}
+
+fn sample_rescaled_continuous(volume: &Volume, voxel: [f64; 3]) -> Result<f64, String> {
+    let x = voxel[0];
+    let y = voxel[1];
+    let z = voxel[2];
+    if !x.is_finite()
+        || !y.is_finite()
+        || !z.is_finite()
+        || x < -1e-6
+        || y < -1e-6
+        || z < -1e-6
+        || x > volume.cols.saturating_sub(1) as f64 + 1e-6
+        || y > volume.rows.saturating_sub(1) as f64 + 1e-6
+        || z > volume.slices.saturating_sub(1) as f64 + 1e-6
+    {
+        return Err(format!(
+            "line sample voxel ({x:.3},{y:.3},{z:.3}) is outside the volume"
+        ));
+    }
+    let x = x.clamp(0.0, volume.cols.saturating_sub(1) as f64);
+    let y = y.clamp(0.0, volume.rows.saturating_sub(1) as f64);
+    let z = z.clamp(0.0, volume.slices.saturating_sub(1) as f64);
+    let slice_value = |slice_index: usize| -> Result<f64, String> {
+        let slice = volume
+            .data
+            .get(slice_index)
+            .ok_or_else(|| "selected slice data is not loaded".to_string())?;
+        let sample_at = |xi: usize, yi: usize| -> Result<f64, String> {
+            let raw = slice.raw_value(yi * volume.cols + xi).ok_or_else(|| {
+                "slice pixel data is shorter than declared dimensions".to_string()
+            })?;
+            let value = f64::from(raw) * slice.slope + slice.intercept;
+            value
+                .is_finite()
+                .then_some(if value == 0.0 { 0.0 } else { value })
+                .ok_or_else(|| "rescaled voxel value is not finite".to_string())
+        };
+        let x0 = x.floor() as usize;
+        let x1 = (x0 + 1).min(volume.cols - 1);
+        let y0 = y.floor() as usize;
+        let y1 = (y0 + 1).min(volume.rows - 1);
+        let fx = x - x0 as f64;
+        let fy = y - y0 as f64;
+        let v00 = sample_at(x0, y0)?;
+        let v10 = sample_at(x1, y0)?;
+        let v01 = sample_at(x0, y1)?;
+        let v11 = sample_at(x1, y1)?;
+        let near = v00 + (v10 - v00) * fx;
+        let far = v01 + (v11 - v01) * fx;
+        let value = near + (far - near) * fy;
+        Ok(if value == 0.0 { 0.0 } else { value })
+    };
+    let z0 = z.floor() as usize;
+    let z1 = (z0 + 1).min(volume.slices - 1);
+    let fz = if z0 == z1 { 0.0 } else { z - z0 as f64 };
+    let a = slice_value(z0)?;
+    if z0 == z1 || fz == 0.0 {
+        return Ok(a);
+    }
+    let b = slice_value(z1)?;
+    let value = a + (b - a) * fz;
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+fn image_pixel_to_voxel_continuous(
+    volume: &Volume,
+    metadata: &RenderMetadata,
+    column: f64,
+    row: f64,
+) -> [f64; 3] {
+    let mapping = &metadata.image_mapping;
+    if mapping.voxel_affine_exact {
+        let mut voxel = [0.0; 3];
+        for (axis, coordinate) in voxel.iter_mut().enumerate() {
+            *coordinate = mapping.origin_voxel[axis]
+                + column * mapping.column_step_voxel[axis]
+                + row * mapping.row_step_voxel[axis];
+        }
+        return voxel;
+    }
+    let mut patient = [0.0; 3];
+    for (axis, coordinate) in patient.iter_mut().enumerate() {
+        *coordinate = mapping.origin_patient_mm[axis]
+            + column * mapping.column_step_patient_mm[axis]
+            + row * mapping.row_step_patient_mm[axis];
+    }
+    patient_to_voxel_continuous(volume, patient)
+}
+
+fn resolve_render_metadata(
+    volume: &Volume,
+    render: &RenderRefArgs,
+    default_max_size: usize,
+) -> Result<RenderMetadata, String> {
+    let mut candidates = Vec::new();
+    if let Some(max_size) = render.max_size {
+        candidates.push(max_size);
+    }
+    candidates.push(default_max_size);
+    candidates.push(render.width.max(render.height));
+    candidates.push(MAX_IMAGE_SIZE);
+    let mut last_error: Option<String> = None;
+    for max_size in candidates {
+        match view_metadata(
+            volume,
+            render.plane,
+            Some(render.index),
+            false,
+            max_size,
+            render.crop,
+            render.zoom,
+        ) {
+            Ok(metadata) => {
+                if metadata.image_mapping.width == render.width
+                    && metadata.image_mapping.height == render.height
+                {
+                    return Ok(metadata);
+                }
+            }
+            Err(err) => last_error = Some(err.to_string()),
+        }
+    }
+    if let Some(error) = last_error {
+        return Err(error);
+    }
+    Err(format!(
+        "render reference {}x{} for {} slice {} does not match any rendered view at the requested max_size",
+        render.width,
+        render.height,
+        render.plane.as_str(),
+        render.index
+    ))
+}
+
+fn nearest_voxel_index(value: f64, count: usize, name: &str) -> Result<usize, String> {
+    if !value.is_finite() {
+        return Err(format!("image coordinate maps to a non-finite {name}"));
+    }
+    let rounded = value.round();
+    if rounded < 0.0 || rounded >= count as f64 {
+        return Err(format!(
+            "image coordinate maps outside the volume on axis {name} ({value:.3} outside 0..{})",
+            count.saturating_sub(1)
+        ));
+    }
+    Ok(rounded as usize)
+}
+
+fn map_region_from_image(
+    volume: &Volume,
+    render: &RenderRefArgs,
+    metadata: &RenderMetadata,
+    shape: &RegionShape,
+) -> Result<(usize, RegionShape, Value), String> {
+    let mapping = &metadata.image_mapping;
+    let width = mapping.width;
+    let height = mapping.height;
+    if mapping.normal_axis != 2 || mapping.shear_corrected {
+        return Err(
+            "image-coordinate region_statistics requires a render whose plane normal is the native slice axis (for example an axial render of an axial stack)"
+                .to_string(),
+        );
+    }
+    let slice = mapping.fixed_normal_voxel_index.ok_or_else(|| {
+        "image-coordinate region_statistics requires a render slice (not a MIP)".to_string()
+    })?;
+    if slice >= volume.slices {
+        return Err(format!(
+            "render slice {slice} is outside the volume slice range 0..{}",
+            volume.slices.saturating_sub(1)
+        ));
+    }
+    match shape {
+        RegionShape::Rectangle {
+            x,
+            y,
+            width: rect_width,
+            height: rect_height,
+        } => {
+            let x_end = x
+                .checked_add(*rect_width)
+                .ok_or_else(|| "rectangle x extent overflow".to_string())?;
+            let y_end = y
+                .checked_add(*rect_height)
+                .ok_or_else(|| "rectangle y extent overflow".to_string())?;
+            if x_end > width || y_end > height {
+                return Err(format!(
+                    "region rectangle ({x},{y}) {rect_width}x{rect_height} exceeds rendered image bounds {width}x{height}"
+                ));
+            }
+            let image_x0 = *x as f64 - 0.5;
+            let image_x1 = x_end as f64 - 0.5;
+            let image_y0 = *y as f64 - 0.5;
+            let image_y1 = y_end as f64 - 0.5;
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for (column, row) in [
+                (image_x0, image_y0),
+                (image_x1, image_y0),
+                (image_x0, image_y1),
+                (image_x1, image_y1),
+            ] {
+                let voxel = image_pixel_to_voxel_continuous(volume, metadata, column, row);
+                min_x = min_x.min(voxel[0]);
+                max_x = max_x.max(voxel[0]);
+                min_y = min_y.min(voxel[1]);
+                max_y = max_y.max(voxel[1]);
+            }
+            let x0 = (min_x - 1e-9).ceil();
+            let x1 = (max_x + 1e-9).floor() + 1.0;
+            let y0 = (min_y - 1e-9).ceil();
+            let y1 = (max_y + 1e-9).floor() + 1.0;
+            if x1 <= 0.0 || y1 <= 0.0 || x0 >= volume.cols as f64 || y0 >= volume.rows as f64 {
+                return Err("region rectangle maps outside the native slice bounds".to_string());
+            }
+            let nx0 = x0.clamp(0.0, volume.cols as f64) as usize;
+            let nx1 = x1.clamp(0.0, volume.cols as f64) as usize;
+            let ny0 = y0.clamp(0.0, volume.rows as f64) as usize;
+            let ny1 = y1.clamp(0.0, volume.rows as f64) as usize;
+            if nx1 <= nx0 || ny1 <= ny0 {
+                return Err("region rectangle selects no native pixels".to_string());
+            }
+            let native = RegionShape::Rectangle {
+                x: nx0,
+                y: ny0,
+                width: nx1 - nx0,
+                height: ny1 - ny0,
+            };
+            let voxel = json!({
+                "shape": "rectangle",
+                "slice": slice,
+                "z": slice,
+                "x": nx0,
+                "y": ny0,
+                "width": nx1 - nx0,
+                "height": ny1 - ny0
+            });
+            Ok((slice, native, voxel))
+        }
+        RegionShape::CirclePixels {
+            center_x,
+            center_y,
+            radius,
+        } => {
+            let (native, voxel) = map_image_circle(
+                volume,
+                metadata,
+                render,
+                *center_x,
+                *center_y,
+                *radius * metadata.mm_per_pixel,
+                *radius,
+                width,
+                height,
+                slice,
+            )?;
+            Ok((slice, native, voxel))
+        }
+        RegionShape::CircleMm {
+            center_x,
+            center_y,
+            radius_mm,
+        } => {
+            let radius_px = radius_mm / metadata.mm_per_pixel;
+            let (native, voxel) = map_image_circle(
+                volume, metadata, render, *center_x, *center_y, *radius_mm, radius_px, width,
+                height, slice,
+            )?;
+            Ok((slice, native, voxel))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn map_image_circle(
+    volume: &Volume,
+    metadata: &RenderMetadata,
+    _render: &RenderRefArgs,
+    center_x: f64,
+    center_y: f64,
+    radius_mm: f64,
+    radius_px: f64,
+    width: usize,
+    height: usize,
+    slice: usize,
+) -> Result<(RegionShape, Value), String> {
+    let min_x = center_x - radius_px;
+    let max_x = center_x + radius_px;
+    let min_y = center_y - radius_px;
+    let max_y = center_y + radius_px;
+    if min_x < -0.5 - 1e-9
+        || max_x > width as f64 - 0.5 + 1e-9
+        || min_y < -0.5 - 1e-9
+        || max_y > height as f64 - 0.5 + 1e-9
+    {
+        return Err(format!(
+            "region circle on rendered image extends outside image bounds {width}x{height}; refusing to clip silently"
+        ));
+    }
+    let center = image_pixel_to_voxel_continuous(volume, metadata, center_x, center_y);
+    let native = RegionShape::CircleMm {
+        center_x: center[0],
+        center_y: center[1],
+        radius_mm,
+    };
+    let voxel = json!({
+        "shape": "circle",
+        "slice": slice,
+        "z": slice,
+        "center_x": center[0],
+        "center_y": center[1],
+        "radius_mm": radius_mm
+    });
+    Ok((native, voxel))
 }
 
 enum ToolCallError {
@@ -960,7 +1712,7 @@ impl McpServer {
                 key.clone(),
                 CachedVolume {
                     volume: selected.volume,
-                    auto_window: None,
+                    auto_windows: HashMap::new(),
                     fingerprint,
                     bytes: estimated_bytes,
                     last_used,
@@ -973,35 +1725,146 @@ impl McpServer {
             .ok_or_else(|| "internal cache error".to_string())
     }
 
-    fn tool_list_series(&mut self, directory: &str) -> Result<String, String> {
-        let dir = self.resolve_directory(directory)?;
-        let scan = scan_series_metadata(&dir).map_err(|err| err.to_string())?;
-        let series: Vec<_> = scan.volumes.iter().map(Volume::summary).collect();
-        let series_value =
-            serde_json::to_value(&series).map_err(|err| format!("serialization failed: {err}"))?;
-        let skipped_value = serde_json::to_value(&scan.skipped)
-            .map_err(|err| format!("serialization failed: {err}"))?;
-        let display_directory = if directory.is_empty() { "." } else { directory };
+    fn tool_list_series(&mut self, args: ListArgs) -> Result<String, String> {
+        let dir = self.resolve_directory(&args.directory)?;
+        let scan = if args.recursive {
+            scan_series_metadata_recursive(&dir).map_err(|err| err.to_string())?
+        } else {
+            scan_series_metadata(&dir).map_err(|err| err.to_string())?
+        };
+        let total = scan.volumes.len();
+        let start = args.offset.min(total);
+        let end = start.saturating_add(args.limit).min(total);
+        let page_volumes = &scan.volumes[start..end];
+        let mut series_entries = Vec::with_capacity(page_volumes.len());
+        for volume in page_volumes {
+            series_entries.push(volume_series_json(volume, args.detail));
+        }
+        let has_more = end < total;
+        let display_directory = if args.directory.is_empty() {
+            "."
+        } else {
+            &args.directory
+        };
         let mut payload = json!({
             "directory": display_directory,
-            "series": series_value,
-            "skipped": skipped_value
+            "series": series_entries,
+            "total": total,
+            "offset": start,
+            "limit": args.limit,
+            "has_more": has_more,
+            "next_offset": if has_more { Some(end) } else { None },
+            "skipped_count": scan.skipped.len()
         });
+        if args.recursive {
+            payload["recursive"] = json!(true);
+        }
+        if args.detail {
+            payload["skipped"] = serde_json::to_value(&scan.skipped)
+                .map_err(|err| format!("serialization failed: {err}"))?;
+        }
+        self.sanitize_value(&mut payload);
+        serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
+    }
+
+    fn tool_list_studies(&mut self, args: ListArgs) -> Result<String, String> {
+        let dir = self.resolve_directory(&args.directory)?;
+        let scan = if args.recursive {
+            scan_series_metadata_recursive(&dir).map_err(|err| err.to_string())?
+        } else {
+            scan_series_metadata(&dir).map_err(|err| err.to_string())?
+        };
+        struct StudyBucket {
+            description: Option<String>,
+            body_part: Option<String>,
+            series: Vec<Value>,
+        }
+        let mut studies: BTreeMap<String, StudyBucket> = BTreeMap::new();
+        for volume in &scan.volumes {
+            let study_uid = volume
+                .study_uid
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string());
+            let bucket = studies.entry(study_uid).or_insert_with(|| StudyBucket {
+                description: None,
+                body_part: None,
+                series: Vec::new(),
+            });
+            if bucket.description.is_none() {
+                bucket.description = volume.study_description.clone();
+            }
+            if bucket.body_part.is_none() {
+                bucket.body_part = volume.body_part.clone();
+            }
+            bucket.series.push(study_series_json(volume, args.detail));
+        }
+        let total = studies.len();
+        let start = args.offset.min(total);
+        let end = start.saturating_add(args.limit).min(total);
+        let mut study_entries = Vec::with_capacity(end.saturating_sub(start));
+        for (study_uid, bucket) in studies.into_iter().skip(start).take(end - start) {
+            let mut entry = Map::new();
+            entry.insert("study_uid".to_string(), json!(study_uid));
+            if let Some(description) = &bucket.description {
+                entry.insert("description".to_string(), json!(description));
+                entry.insert("study_description".to_string(), json!(description));
+            }
+            if let Some(body_part) = &bucket.body_part {
+                entry.insert("body_part".to_string(), json!(body_part));
+            }
+            entry.insert("series".to_string(), Value::Array(bucket.series));
+            study_entries.push(Value::Object(entry));
+        }
+        let has_more = end < total;
+        let display_directory = if args.directory.is_empty() {
+            "."
+        } else {
+            &args.directory
+        };
+        let mut payload = json!({
+            "directory": display_directory,
+            "recursive": args.recursive,
+            "studies": study_entries,
+            "total": total,
+            "offset": start,
+            "limit": args.limit,
+            "has_more": has_more,
+            "next_offset": if has_more { Some(end) } else { None },
+            "skipped_count": scan.skipped.len()
+        });
+        if args.detail {
+            payload["skipped"] = serde_json::to_value(&scan.skipped)
+                .map_err(|err| format!("serialization failed: {err}"))?;
+        }
         self.sanitize_value(&mut payload);
         serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
     }
 
     fn tool_render_slice(&mut self, args: RenderArgs) -> Result<Value, ToolCallError> {
+        let index = args.index.expect("slice parser requires index");
         let cached = self
             .cached_volume(&args.directory, &args.series_uid)
             .map_err(ToolCallError::Operational)?;
-        let (window, window_info) = cached
-            .resolve_window(args.window)
-            .map_err(ToolCallError::InvalidParams)?;
-        let index = args.index.expect("slice parser requires index");
-        let (image, metadata) =
-            render_slice_capped(&cached.volume, args.plane, index, window, args.max_size)
-                .map_err(|err| ToolCallError::Operational(err.to_string()))?;
+        let (window, window_info) = resolve_view_window(
+            cached,
+            args.window,
+            args.plane,
+            Some(index),
+            false,
+            args.max_size,
+            args.crop,
+            args.zoom,
+        )?;
+        let (image, metadata) = render_slice_capped_view(
+            &cached.volume,
+            args.plane,
+            index,
+            window,
+            args.max_size,
+            args.crop,
+            args.zoom,
+        )
+        .map_err(|err| ToolCallError::Operational(err.to_string()))?;
         let metadata = render_metadata_json(
             args.plane,
             Some(index),
@@ -1009,6 +1872,9 @@ impl McpServer {
             &metadata,
             &window_info,
             &cached.volume.warnings,
+            args.detail,
+            args.crop,
+            Some(args.zoom),
         );
         tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational)
     }
@@ -1017,12 +1883,25 @@ impl McpServer {
         let cached = self
             .cached_volume(&args.directory, &args.series_uid)
             .map_err(ToolCallError::Operational)?;
-        let (window, window_info) = cached
-            .resolve_window(args.window)
-            .map_err(ToolCallError::InvalidParams)?;
-        let (image, metadata) =
-            render_mip_capped(&cached.volume, args.plane, window, args.max_size)
-                .map_err(|err| ToolCallError::Operational(err.to_string()))?;
+        let (window, window_info) = resolve_view_window(
+            cached,
+            args.window,
+            args.plane,
+            None,
+            true,
+            args.max_size,
+            args.crop,
+            args.zoom,
+        )?;
+        let (image, metadata) = render_mip_capped_view(
+            &cached.volume,
+            args.plane,
+            window,
+            args.max_size,
+            args.crop,
+            args.zoom,
+        )
+        .map_err(|err| ToolCallError::Operational(err.to_string()))?;
         let metadata = render_metadata_json(
             args.plane,
             None,
@@ -1030,29 +1909,259 @@ impl McpServer {
             &metadata,
             &window_info,
             &cached.volume.warnings,
+            args.detail,
+            args.crop,
+            Some(args.zoom),
         );
         tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational)
     }
 
     fn tool_probe(&mut self, args: ProbeArgs) -> Result<String, String> {
+        let default_max_size = self.default_max_size;
+        let _ = args.detail;
         let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        let (x, y, z) = match args.target {
+            ProbeTarget::Voxel { x, y, z } => (x, y, z),
+            ProbeTarget::Image {
+                render,
+                column,
+                row,
+            } => {
+                let metadata = resolve_render_metadata(&cached.volume, &render, default_max_size)?;
+                if column >= render.width || row >= render.height {
+                    return Err(format!(
+                        "image coordinate ({column},{row}) is out of range for rendered image {}x{}",
+                        render.width, render.height
+                    ));
+                }
+                let voxel = image_pixel_to_voxel_continuous(
+                    &cached.volume,
+                    &metadata,
+                    column as f64,
+                    row as f64,
+                );
+                (
+                    nearest_voxel_index(voxel[0], cached.volume.cols, "x")?,
+                    nearest_voxel_index(voxel[1], cached.volume.rows, "y")?,
+                    nearest_voxel_index(voxel[2], cached.volume.slices, "z")?,
+                )
+            }
+        };
         let result = cached
             .volume
-            .probe(args.x, args.y, args.z)
+            .probe(x, y, z)
             .map_err(|err| err.to_string())?;
-        serde_json::to_string(&result).map_err(|err| format!("serialization failed: {err}"))
+        let mut payload =
+            serde_json::to_value(result).map_err(|err| format!("serialization failed: {err}"))?;
+        payload["voxel"] = json!({"x": x, "y": y, "z": z});
+        payload["voxel_xyz"] = json!([x, y, z]);
+        serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
     }
 
     fn tool_region_statistics(&mut self, args: RegionArgs) -> Result<String, String> {
+        let default_max_size = self.default_max_size;
         let cached = self.cached_volume(&args.directory, &args.series_uid)?;
-        region_statistics_json(&cached.volume, args.slice, &args.shape)
+        let (slice, shape, mapped_voxel) = if let Some(render) = &args.image {
+            let metadata = resolve_render_metadata(&cached.volume, render, default_max_size)?;
+            let (slice, shape, voxel) =
+                map_region_from_image(&cached.volume, render, &metadata, &args.shape)?;
+            (slice, shape, Some(voxel))
+        } else {
+            (
+                args.slice,
+                args.shape.clone(),
+                Some(region_shape_voxel_json(args.slice, &args.shape)),
+            )
+        };
+        let mut payload = region_statistics_value(&cached.volume, slice, &shape)?;
+        if let Some(voxel) = mapped_voxel {
+            payload["voxel"] = voxel;
+        }
+        let _ = args.detail;
+        serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
+    }
+
+    fn tool_volume_extrema(&mut self, args: ExtremaArgs) -> Result<String, String> {
+        let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        let volume = &cached.volume;
+        let (x0, y0, z0, x1, y1, z1) =
+            args.bounds
+                .unwrap_or((0, 0, 0, volume.cols, volume.rows, volume.slices));
+        if x0 >= x1
+            || y0 >= y1
+            || z0 >= z1
+            || x1 > volume.cols
+            || y1 > volume.rows
+            || z1 > volume.slices
+        {
+            return Err(format!(
+                "box ({x0},{y0},{z0})..({x1},{y1},{z1}) is outside the volume or empty for cols={}, rows={}, slices={}",
+                volume.cols, volume.rows, volume.slices
+            ));
+        }
+        let mut min: Option<(f64, usize, usize, usize)> = None;
+        let mut max: Option<(f64, usize, usize, usize)> = None;
+        let mut count = 0usize;
+        for z in z0..z1 {
+            let slice = volume
+                .data
+                .get(z)
+                .ok_or_else(|| "selected slice data is not loaded".to_string())?;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let raw = slice.raw_value(y * volume.cols + x).ok_or_else(|| {
+                        "slice pixel data is shorter than declared dimensions".to_string()
+                    })?;
+                    let value = f64::from(raw) * slice.slope + slice.intercept;
+                    if !value.is_finite() {
+                        return Err(
+                            "rescaled voxel value is not finite; check RescaleSlope/RescaleIntercept"
+                                .to_string(),
+                        );
+                    }
+                    let value = if value == 0.0 { 0.0 } else { value };
+                    count += 1;
+                    if min.is_none_or(|(current, _, _, _)| value < current) {
+                        min = Some((value, x, y, z));
+                    }
+                    if max.is_none_or(|(current, _, _, _)| value > current) {
+                        max = Some((value, x, y, z));
+                    }
+                }
+            }
+        }
+        let (min_value, min_x, min_y, min_z) =
+            min.ok_or_else(|| "box contains no voxels".to_string())?;
+        let (max_value, max_x, max_y, max_z) =
+            max.ok_or_else(|| "box contains no voxels".to_string())?;
+        let payload = json!({
+            "min": {
+                "value": min_value,
+                "voxel": {"x": min_x, "y": min_y, "z": min_z},
+                "patient_mm": volume.patient_mm(min_x, min_y, min_z).map_err(|err| err.to_string())?
+            },
+            "max": {
+                "value": max_value,
+                "voxel": {"x": max_x, "y": max_y, "z": max_z},
+                "patient_mm": volume.patient_mm(max_x, max_y, max_z).map_err(|err| err.to_string())?
+            },
+            "count": count,
+            "box": {"x0": x0, "y0": y0, "z0": z0, "x1": x1, "y1": y1, "z1": z1}
+        });
+        let _ = args.detail;
+        serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
+    }
+
+    fn tool_line_profile(&mut self, args: LineProfileArgs) -> Result<String, String> {
+        let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        let volume = &cached.volume;
+        let resolve_point = |spec: PointSpec| -> ([f64; 3], [f64; 3]) {
+            match spec {
+                PointSpec::Voxel(voxel) => (voxel, voxel_continuous_to_patient_mm(volume, voxel)),
+                PointSpec::PatientMm(patient) => {
+                    (patient_to_voxel_continuous(volume, patient), patient)
+                }
+            }
+        };
+        let (start_voxel, start_patient) = resolve_point(args.start);
+        let (end_voxel, end_patient) = resolve_point(args.end);
+        let delta = [
+            end_patient[0] - start_patient[0],
+            end_patient[1] - start_patient[1],
+            end_patient[2] - start_patient[2],
+        ];
+        let length_mm = dot3(delta, delta).sqrt();
+        if !length_mm.is_finite() {
+            return Err("line profile length is not finite".to_string());
+        }
+        let min_spacing = volume
+            .spacing_mm
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        let step = args.step_mm.unwrap_or(min_spacing);
+        if !step.is_finite() || step <= 0.0 {
+            return Err("line profile step must be positive and finite".to_string());
+        }
+        let intervals = match args.samples {
+            Some(samples) => samples - 1,
+            None if length_mm == 0.0 => 0,
+            None => (length_mm / step).ceil().max(1.0) as usize,
+        };
+        if intervals > 100_000 {
+            return Err(
+                "line profile would need more than 100000 samples; increase step_mm or use samples"
+                    .to_string(),
+            );
+        }
+        let mut samples = Vec::with_capacity(intervals + 1);
+        for index in 0..=intervals {
+            let t = if intervals == 0 {
+                0.0
+            } else {
+                index as f64 / intervals as f64
+            };
+            let patient = [
+                start_patient[0] + delta[0] * t,
+                start_patient[1] + delta[1] * t,
+                start_patient[2] + delta[2] * t,
+            ];
+            let voxel_continuous = patient_to_voxel_continuous(volume, patient);
+            let value = sample_rescaled_continuous(volume, voxel_continuous)?;
+            samples.push(json!({
+                "distance_mm": length_mm * t,
+                "patient_mm": patient,
+                "voxel": {
+                    "x": voxel_continuous[0].round() as i64,
+                    "y": voxel_continuous[1].round() as i64,
+                    "z": voxel_continuous[2].round() as i64
+                },
+                "value": value
+            }));
+        }
+        let rounded = |point: [f64; 3]| -> Value {
+            json!({
+                "x": point[0].round() as i64,
+                "y": point[1].round() as i64,
+                "z": point[2].round() as i64
+            })
+        };
+        let payload = json!({
+            "start": {
+                "voxel": rounded(start_voxel),
+                "patient_mm": start_patient
+            },
+            "end": {
+                "voxel": rounded(end_voxel),
+                "patient_mm": end_patient
+            },
+            "length_mm": length_mm,
+            "step_mm": if intervals > 0 { length_mm / intervals as f64 } else { 0.0 },
+            "samples": samples
+        });
+        let _ = args.detail;
+        serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
     }
 
     fn call_tool(&mut self, name: &str, arguments: &Map<String, Value>) -> Result<Value, McpError> {
         match name {
             LIST_SERIES_TOOL | "list-series" | "listSeries" => {
-                let directory = parse_list_series_args(arguments)?;
-                Ok(match self.tool_list_series(&directory) {
+                let args = parse_list_args(arguments, 200)?;
+                Ok(match self.tool_list_series(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            LIST_STUDIES_TOOL | "list-studies" | "listStudies" | "discover" => {
+                let mut args = parse_list_args(arguments, 50)?;
+                if !arguments
+                    .get("recursive")
+                    .is_some_and(|value| !value.is_null())
+                {
+                    args.recursive = true;
+                }
+                Ok(match self.tool_list_studies(args) {
                     Ok(text) => tool_text(text),
                     Err(message) => tool_error(message),
                 })
@@ -1087,6 +2196,21 @@ impl McpServer {
             REGION_STATISTICS_TOOL | "region-stats" | "region_stats" | "regionStatistics" => {
                 let args = parse_region_args(arguments)?;
                 Ok(match self.tool_region_statistics(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            VOLUME_EXTREMA_TOOL | "volume-extrema" | "volumeExtrema" | "extrema"
+            | "find_extrema" | "find-extrema" | "min_max" | "min-max" => {
+                let args = parse_extrema_args(arguments)?;
+                Ok(match self.tool_volume_extrema(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            LINE_PROFILE_TOOL | "line-profile" | "lineProfile" | "line" | "profile" => {
+                let args = parse_line_profile_args(arguments)?;
+                Ok(match self.tool_line_profile(args) {
                     Ok(text) => tool_text(text),
                     Err(message) => tool_error(message),
                 })
@@ -1404,9 +2528,72 @@ fn parse_series_uid(args: &Map<String, Value>) -> Result<String, McpError> {
     Ok(uid)
 }
 
-fn parse_list_series_args(args: &Map<String, Value>) -> Result<String, McpError> {
-    check_allowed_keys(args, &["directory", "dir", "path"])?;
-    parse_common_directory(args)
+struct ListArgs {
+    directory: String,
+    detail: bool,
+    recursive: bool,
+    limit: usize,
+    offset: usize,
+}
+
+fn parse_list_args(args: &Map<String, Value>, default_limit: usize) -> Result<ListArgs, McpError> {
+    check_allowed_keys(
+        args,
+        &[
+            "directory",
+            "dir",
+            "path",
+            "detail",
+            "compact",
+            "recursive",
+            "limit",
+            "page_size",
+            "offset",
+            "page",
+        ],
+    )?;
+    let directory = parse_common_directory(args)?;
+    let detail = parse_detail_arg(args)?;
+    let recursive = match args.get("recursive").filter(|value| !value.is_null()) {
+        Some(value) => parse_boolish(value, "recursive")?,
+        None => false,
+    };
+    let limit = match integer_arg(args, &["limit", "page_size"], false)? {
+        Some(0) => {
+            return Err(McpError::invalid_params(
+                "argument 'limit' must be at least 1",
+            ));
+        }
+        Some(value) if value > 10_000 => {
+            return Err(McpError::invalid_params(
+                "argument 'limit' must be at most 10000",
+            ));
+        }
+        Some(value) => value,
+        None => default_limit,
+    };
+    let offset = if let Some(page) = integer_arg(args, &["page"], false)? {
+        if page == 0 {
+            return Err(McpError::invalid_params(
+                "argument 'page' must be at least 1",
+            ));
+        }
+        if has_non_null(args, &["offset"]) {
+            return Err(McpError::invalid_params(
+                "specify either page or offset, not both",
+            ));
+        }
+        page.saturating_sub(1).saturating_mul(limit)
+    } else {
+        integer_arg(args, &["offset"], false)?.unwrap_or(0)
+    };
+    Ok(ListArgs {
+        directory,
+        detail,
+        recursive,
+        limit,
+        offset,
+    })
 }
 
 fn parse_plane(args: &Map<String, Value>) -> Result<Plane, McpError> {
@@ -1518,6 +2705,154 @@ fn parse_explicit_window(text: &str) -> Result<Window, McpError> {
     })
 }
 
+fn parse_boolish(value: &Value, name: &str) -> Result<bool, McpError> {
+    match value {
+        Value::Bool(flag) => Ok(*flag),
+        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "full" | "detail" | "detailed" => Ok(true),
+            "false" | "0" | "no" | "compact" => Ok(false),
+            _ => Err(McpError::invalid_params(format!(
+                "argument '{name}' must be a boolean or 'compact'/'full'"
+            ))),
+        },
+        _ => Err(McpError::invalid_params(format!(
+            "argument '{name}' must be a boolean"
+        ))),
+    }
+}
+
+fn parse_detail_arg(args: &Map<String, Value>) -> Result<bool, McpError> {
+    let mut detail = false;
+    if let Some(value) = args.get("detail").filter(|value| !value.is_null()) {
+        detail = parse_boolish(value, "detail")?;
+    }
+    if let Some(value) = args.get("compact").filter(|value| !value.is_null()) {
+        detail = !parse_boolish(value, "compact")?;
+    }
+    Ok(detail)
+}
+
+fn finite_crop_number(value: &Value, name: &str) -> Result<f64, McpError> {
+    value
+        .as_f64()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| McpError::invalid_params(format!("crop field '{name}' must be finite")))
+}
+
+fn parse_crop_value(value: &Value) -> Result<CropRect, McpError> {
+    let (x, y, width, height) = match value {
+        Value::Object(object) => {
+            let x = object
+                .get("x")
+                .or_else(|| object.get("x0"))
+                .or_else(|| object.get("left"))
+                .ok_or_else(|| McpError::invalid_params("crop object requires 'x'"))?;
+            let y = object
+                .get("y")
+                .or_else(|| object.get("y0"))
+                .or_else(|| object.get("top"))
+                .ok_or_else(|| McpError::invalid_params("crop object requires 'y'"))?;
+            if let (Some(width), Some(height)) = (object.get("width"), object.get("height")) {
+                (
+                    finite_crop_number(x, "x")?,
+                    finite_crop_number(y, "y")?,
+                    finite_crop_number(width, "width")?,
+                    finite_crop_number(height, "height")?,
+                )
+            } else if let (Some(x1), Some(y1)) = (object.get("x1"), object.get("y1")) {
+                let x = finite_crop_number(x, "x")?;
+                let y = finite_crop_number(y, "y")?;
+                let x1 = finite_crop_number(x1, "x1")?;
+                let y1 = finite_crop_number(y1, "y1")?;
+                (x, y, x1 - x, y1 - y)
+            } else {
+                return Err(McpError::invalid_params(
+                    "crop object requires x/y/width/height or x/y/x1/y1",
+                ));
+            }
+        }
+        Value::Array(items) if items.len() == 4 => (
+            finite_crop_number(&items[0], "x")?,
+            finite_crop_number(&items[1], "y")?,
+            finite_crop_number(&items[2], "width")?,
+            finite_crop_number(&items[3], "height")?,
+        ),
+        Value::String(text) => {
+            let parts: Vec<&str> = text.split([',', 'x', 'X']).map(str::trim).collect();
+            if parts.len() != 4 {
+                return Err(McpError::invalid_params(
+                    "crop string must be 'x,y,width,height'",
+                ));
+            }
+            let parse = |part: &str, name: &str| -> Result<f64, McpError> {
+                part.parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("invalid crop {name} '{part}'"))
+                    })
+            };
+            (
+                parse(parts[0], "x")?,
+                parse(parts[1], "y")?,
+                parse(parts[2], "width")?,
+                parse(parts[3], "height")?,
+            )
+        }
+        _ => {
+            return Err(McpError::invalid_params(
+                "crop must be an object {x,y,width,height}, array [x,y,width,height], or string",
+            ));
+        }
+    };
+    if x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0 {
+        return Err(McpError::invalid_params(
+            "crop requires x >= 0, y >= 0, width > 0, and height > 0",
+        ));
+    }
+    Ok(CropRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn parse_crop_arg(args: &Map<String, Value>) -> Result<Option<CropRect>, McpError> {
+    if let Some(value) = args.get("crop").filter(|value| !value.is_null()) {
+        return parse_crop_value(value).map(Some);
+    }
+    let has_flat = ["crop_x", "crop_y", "crop_width", "crop_height"]
+        .iter()
+        .any(|key| args.get(*key).is_some_and(|value| !value.is_null()));
+    if has_flat {
+        let x = number_arg(args, &["crop_x"], true)?.expect("crop_x required");
+        let y = number_arg(args, &["crop_y"], true)?.expect("crop_y required");
+        let width = number_arg(args, &["crop_width"], true)?.expect("crop_width required");
+        let height = number_arg(args, &["crop_height"], true)?.expect("crop_height required");
+        if x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0 {
+            return Err(McpError::invalid_params(
+                "crop requires crop_x >= 0, crop_y >= 0, crop_width > 0, and crop_height > 0",
+            ));
+        }
+        return Ok(Some(CropRect {
+            x,
+            y,
+            width,
+            height,
+        }));
+    }
+    Ok(None)
+}
+
+fn parse_zoom_arg(args: &Map<String, Value>) -> Result<f64, McpError> {
+    match number_arg(args, &["zoom"], false)? {
+        Some(zoom) if zoom > 0.0 => Ok(zoom),
+        Some(_) => Err(McpError::invalid_params("argument 'zoom' must be > 0")),
+        None => Ok(1.0),
+    }
+}
+
 struct RenderArgs {
     directory: String,
     series_uid: String,
@@ -1525,6 +2860,9 @@ struct RenderArgs {
     index: Option<usize>,
     window: WindowChoice,
     max_size: usize,
+    detail: bool,
+    crop: Option<CropRect>,
+    zoom: f64,
 }
 
 fn parse_render_args(
@@ -1546,6 +2884,14 @@ fn parse_render_args(
             "window_center",
             "window_width",
             "max_size",
+            "detail",
+            "compact",
+            "crop",
+            "crop_x",
+            "crop_y",
+            "crop_width",
+            "crop_height",
+            "zoom",
         ]
     } else {
         &[
@@ -1560,6 +2906,14 @@ fn parse_render_args(
             "window_center",
             "window_width",
             "max_size",
+            "detail",
+            "compact",
+            "crop",
+            "crop_x",
+            "crop_y",
+            "crop_width",
+            "crop_height",
+            "zoom",
         ]
     };
     check_allowed_keys(args, allowed)?;
@@ -1573,6 +2927,9 @@ fn parse_render_args(
     };
     let window = parse_window_args(args)?;
     let max_size = parse_max_size(args, default_max_size)?;
+    let detail = parse_detail_arg(args)?;
+    let crop = parse_crop_arg(args)?;
+    let zoom = parse_zoom_arg(args)?;
     Ok(RenderArgs {
         directory,
         series_uid,
@@ -1580,15 +2937,281 @@ fn parse_render_args(
         index,
         window,
         max_size,
+        detail,
+        crop,
+        zoom,
     })
+}
+
+struct RenderRefArgs {
+    plane: Plane,
+    index: usize,
+    width: usize,
+    height: usize,
+    max_size: Option<usize>,
+    crop: Option<CropRect>,
+    zoom: f64,
+}
+
+fn nested_render_ref_map(args: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    for key in [
+        "image",
+        "render",
+        "image_ref",
+        "render_ref",
+        "render_reference",
+    ] {
+        if let Some(Value::Object(object)) = args.get(key)
+            && (object.contains_key("plane")
+                || object.contains_key("index")
+                || object.contains_key("size"))
+        {
+            return Some(object);
+        }
+    }
+    None
+}
+
+fn lookup_value<'a>(
+    args: &'a Map<String, Value>,
+    nested: Option<&'a Map<String, Value>>,
+    keys: &[&str],
+) -> Option<&'a Value> {
+    if let Some(nested) = nested {
+        for key in keys {
+            if let Some(value) = nested.get(*key)
+                && !value.is_null()
+            {
+                return Some(value);
+            }
+        }
+    }
+    for key in keys {
+        if let Some(value) = args.get(*key)
+            && !value.is_null()
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn parse_size_value(value: &Value) -> Result<(usize, usize), McpError> {
+    match value {
+        Value::Object(object) => {
+            let width = object
+                .get("width")
+                .and_then(Value::as_u64)
+                .or_else(|| object.get("cols").and_then(Value::as_u64))
+                .ok_or_else(|| {
+                    McpError::invalid_params("render size object requires integer 'width'")
+                })?;
+            let height = object
+                .get("height")
+                .and_then(Value::as_u64)
+                .or_else(|| object.get("rows").and_then(Value::as_u64))
+                .ok_or_else(|| {
+                    McpError::invalid_params("render size object requires integer 'height'")
+                })?;
+            Ok((
+                usize::try_from(width)
+                    .map_err(|_| McpError::invalid_params("render size width is too large"))?,
+                usize::try_from(height)
+                    .map_err(|_| McpError::invalid_params("render size height is too large"))?,
+            ))
+        }
+        Value::Array(items) if items.len() == 2 => {
+            let width = items[0]
+                .as_u64()
+                .ok_or_else(|| McpError::invalid_params("render size width must be an integer"))?;
+            let height = items[1]
+                .as_u64()
+                .ok_or_else(|| McpError::invalid_params("render size height must be an integer"))?;
+            Ok((
+                usize::try_from(width)
+                    .map_err(|_| McpError::invalid_params("render size width is too large"))?,
+                usize::try_from(height)
+                    .map_err(|_| McpError::invalid_params("render size height is too large"))?,
+            ))
+        }
+        Value::String(text) => {
+            let parts: Vec<&str> = text
+                .split(['x', 'X', ',', ' '])
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() != 2 {
+                return Err(McpError::invalid_params(
+                    "render size string must be 'WIDTHxHEIGHT'",
+                ));
+            }
+            let parse = |part: &str| -> Result<usize, McpError> {
+                part.parse::<usize>()
+                    .ok()
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("invalid render size '{part}'"))
+                    })
+            };
+            Ok((parse(parts[0])?, parse(parts[1])?))
+        }
+        _ => Err(McpError::invalid_params(
+            "render size must be an object {width,height}, [width,height], or 'WIDTHxHEIGHT'",
+        )),
+    }
+}
+
+fn parse_image_ref(
+    args: &Map<String, Value>,
+    is_region: bool,
+) -> Result<Option<RenderRefArgs>, McpError> {
+    let nested = nested_render_ref_map(args);
+    let has_render_keys = nested.is_some()
+        || ["plane", "image_plane", "render_plane"]
+            .iter()
+            .any(|key| args.get(*key).is_some_and(|value| !value.is_null()));
+    if !has_render_keys {
+        return Ok(None);
+    }
+    let plane_value = lookup_value(args, nested, &["plane", "image_plane", "render_plane"])
+        .ok_or_else(|| {
+            McpError::invalid_params(
+                "image coordinates require the render's plane, index, and size",
+            )
+        })?;
+    let plane_text = plane_value
+        .as_str()
+        .ok_or_else(|| McpError::invalid_params("render plane must be a string"))?;
+    let plane =
+        Plane::parse(plane_text).map_err(|err| McpError::invalid_params(err.to_string()))?;
+    let index_value = lookup_value(args, nested, &["index", "image_index", "render_index"])
+        .ok_or_else(|| {
+            McpError::invalid_params(
+                "image coordinates require the render's plane, index, and size",
+            )
+        })?;
+    let index_u64 = index_value
+        .as_u64()
+        .ok_or_else(|| McpError::invalid_params("render index must be a non-negative integer"))?;
+    let index = usize::try_from(index_u64)
+        .map_err(|_| McpError::invalid_params("render index is too large"))?;
+    let size_value = lookup_value(args, nested, &["size", "image_size", "render_size"]);
+    let (width, height) = if let Some(size_value) = size_value {
+        parse_size_value(size_value)?
+    } else if let Some(nested) = nested
+        && let (Some(width), Some(height)) = (nested.get("width"), nested.get("height"))
+    {
+        parse_size_value(&json!({"width": width, "height": height}))?
+    } else if is_region {
+        let width = lookup_value(args, nested, &["image_width", "render_width"])
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                McpError::invalid_params(
+                    "image coordinates require the render's plane, index, and size",
+                )
+            })?;
+        let height = lookup_value(args, nested, &["image_height", "render_height"])
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                McpError::invalid_params(
+                    "image coordinates require the render's plane, index, and size",
+                )
+            })?;
+        (
+            usize::try_from(width)
+                .map_err(|_| McpError::invalid_params("render width is too large"))?,
+            usize::try_from(height)
+                .map_err(|_| McpError::invalid_params("render height is too large"))?,
+        )
+    } else {
+        let width = lookup_value(args, nested, &["width", "image_width", "render_width"])
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                McpError::invalid_params(
+                    "image coordinates require the render's plane, index, and size",
+                )
+            })?;
+        let height = lookup_value(args, nested, &["height", "image_height", "render_height"])
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                McpError::invalid_params(
+                    "image coordinates require the render's plane, index, and size",
+                )
+            })?;
+        (
+            usize::try_from(width)
+                .map_err(|_| McpError::invalid_params("render width is too large"))?,
+            usize::try_from(height)
+                .map_err(|_| McpError::invalid_params("render height is too large"))?,
+        )
+    };
+    if width == 0 || height == 0 || width > MAX_IMAGE_SIZE || height > MAX_IMAGE_SIZE {
+        return Err(McpError::invalid_params(format!(
+            "render size must be in 1..={MAX_IMAGE_SIZE} on each side"
+        )));
+    }
+    let max_size = lookup_value(args, nested, &["max_size"])
+        .map(|value| {
+            let raw = value.as_u64().ok_or_else(|| {
+                McpError::invalid_params("render max_size must be a positive integer")
+            })?;
+            let parsed = usize::try_from(raw)
+                .map_err(|_| McpError::invalid_params("render max_size is too large"))?;
+            if parsed == 0 || parsed > MAX_IMAGE_SIZE {
+                return Err(McpError::invalid_params(format!(
+                    "render max_size must be in 1..={MAX_IMAGE_SIZE}"
+                )));
+            }
+            Ok(parsed)
+        })
+        .transpose()?;
+    let crop = if has_non_null(
+        args,
+        &["crop", "crop_x", "crop_y", "crop_width", "crop_height"],
+    ) {
+        parse_crop_arg(args)?
+    } else if let Some(nested) = nested {
+        parse_crop_arg(nested)?
+    } else {
+        None
+    };
+    let zoom = lookup_value(args, nested, &["zoom"])
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|number| number.is_finite() && *number > 0.0)
+                .ok_or_else(|| McpError::invalid_params("render zoom must be > 0"))
+        })
+        .transpose()?
+        .unwrap_or(1.0);
+    Ok(Some(RenderRefArgs {
+        plane,
+        index,
+        width,
+        height,
+        max_size,
+        crop,
+        zoom,
+    }))
+}
+
+enum ProbeTarget {
+    Voxel {
+        x: usize,
+        y: usize,
+        z: usize,
+    },
+    Image {
+        render: RenderRefArgs,
+        column: usize,
+        row: usize,
+    },
 }
 
 struct ProbeArgs {
     directory: String,
     series_uid: String,
-    x: usize,
-    y: usize,
-    z: usize,
+    detail: bool,
+    target: ProbeTarget,
 }
 
 fn parse_voxel_text(text: &str) -> Result<(usize, usize, usize), McpError> {
@@ -1629,10 +3252,110 @@ fn parse_probe_args(args: &Map<String, Value>) -> Result<ProbeArgs, McpError> {
             "y",
             "z",
             "voxel",
+            "detail",
+            "compact",
+            "plane",
+            "image_plane",
+            "render_plane",
+            "index",
+            "image_index",
+            "render_index",
+            "size",
+            "image_size",
+            "render_size",
+            "width",
+            "height",
+            "image_width",
+            "image_height",
+            "render_width",
+            "render_height",
+            "max_size",
+            "crop",
+            "crop_x",
+            "crop_y",
+            "crop_width",
+            "crop_height",
+            "zoom",
+            "column",
+            "col",
+            "row",
+            "image_x",
+            "image_y",
+            "image_column",
+            "image_row",
+            "image_col",
+            "image",
+            "render",
+            "image_ref",
+            "render_ref",
+            "render_reference",
         ],
     )?;
     let directory = parse_common_directory(args)?;
     let series_uid = parse_series_uid(args)?;
+    let detail = parse_detail_arg(args)?;
+    if let Some(render) = parse_image_ref(args, false)? {
+        if has_non_null(args, &["voxel"]) {
+            return Err(McpError::invalid_params(
+                "specify either voxel or render image coordinates, not both",
+            ));
+        }
+        let nested = nested_render_ref_map(args);
+        let coord_map = args
+            .get("image")
+            .or_else(|| args.get("render"))
+            .and_then(Value::as_object)
+            .or(nested);
+        let nested_col = coord_map.and_then(|object| {
+            ["column", "col", "x", "image_x", "image_column"]
+                .iter()
+                .find_map(|key| object.get(*key).filter(|value| !value.is_null()))
+        });
+        let nested_row = coord_map.and_then(|object| {
+            ["row", "y", "image_y", "image_row"]
+                .iter()
+                .find_map(|key| object.get(*key).filter(|value| !value.is_null()))
+        });
+        let top_col = lookup_value(
+            args,
+            None,
+            &["image_column", "image_col", "column", "col", "image_x"],
+        );
+        let top_row = lookup_value(args, None, &["image_row", "row", "image_y"]);
+        let col_value = nested_col
+            .or(top_col)
+            .or_else(|| lookup_value(args, None, &["x"]));
+        let row_value = nested_row
+            .or(top_row)
+            .or_else(|| lookup_value(args, None, &["y"]));
+        let parse_coord = |value: Option<&Value>, name: &str| -> Result<usize, McpError> {
+            let value = value.ok_or_else(|| {
+                McpError::invalid_params(format!(
+                    "image coordinates require render image column and row ({name})"
+                ))
+            })?;
+            let raw = value.as_u64().ok_or_else(|| {
+                McpError::invalid_params(format!(
+                    "image coordinate '{name}' must be a non-negative integer"
+                ))
+            })?;
+            usize::try_from(raw).map_err(|_| {
+                McpError::invalid_params(format!("image coordinate '{name}' is too large"))
+            })
+        };
+        let column = parse_coord(col_value, "column")?;
+        let row = parse_coord(row_value, "row")?;
+        return Ok(ProbeArgs {
+            directory,
+            series_uid,
+            detail,
+            target: ProbeTarget::Image {
+                render,
+                column,
+                row,
+            },
+        });
+    }
     let x_arg = integer_arg(args, &["x"], false)?;
     let y_arg = integer_arg(args, &["y"], false)?;
     let z_arg = integer_arg(args, &["z"], false)?;
@@ -1654,12 +3377,12 @@ fn parse_probe_args(args: &Map<String, Value>) -> Result<ProbeArgs, McpError> {
     Ok(ProbeArgs {
         directory,
         series_uid,
-        x,
-        y,
-        z,
+        detail,
+        target: ProbeTarget::Voxel { x, y, z },
     })
 }
 
+#[derive(Clone)]
 enum RegionShape {
     Rectangle {
         x: usize,
@@ -1684,6 +3407,8 @@ struct RegionArgs {
     series_uid: String,
     slice: usize,
     shape: RegionShape,
+    detail: bool,
+    image: Option<RenderRefArgs>,
 }
 
 fn parse_region_args(args: &Map<String, Value>) -> Result<RegionArgs, McpError> {
@@ -1715,11 +3440,43 @@ fn parse_region_args(args: &Map<String, Value>) -> Result<RegionArgs, McpError> 
             "cy",
             "radius",
             "radius_mm",
+            "detail",
+            "compact",
+            "plane",
+            "image_plane",
+            "render_plane",
+            "image_index",
+            "render_index",
+            "size",
+            "image_size",
+            "render_size",
+            "image_width",
+            "image_height",
+            "render_width",
+            "render_height",
+            "max_size",
+            "crop",
+            "crop_x",
+            "crop_y",
+            "crop_width",
+            "crop_height",
+            "zoom",
+            "image",
+            "render",
+            "image_ref",
+            "render_ref",
+            "render_reference",
         ],
     )?;
     let directory = parse_common_directory(args)?;
     let series_uid = parse_series_uid(args)?;
-    let slice = integer_arg(args, &["slice", "index", "z"], true)?.expect("slice required");
+    let detail = parse_detail_arg(args)?;
+    let image = parse_image_ref(args, true)?;
+    let slice = if image.is_some() {
+        0
+    } else {
+        integer_arg(args, &["slice", "index", "z"], true)?.expect("slice required")
+    };
     let shape_text = string_arg(args, &["shape"], true)?.expect("shape required");
     let shape_name = shape_text.trim().to_ascii_lowercase();
     let shape = match shape_name.as_str() {
@@ -1818,18 +3575,444 @@ fn parse_region_args(args: &Map<String, Value>) -> Result<RegionArgs, McpError> 
         series_uid,
         slice,
         shape,
+        detail,
+        image,
     })
 }
 
-fn region_statistics_json(
+type BoxBounds = (usize, usize, usize, usize, usize, usize);
+
+struct ExtremaArgs {
+    directory: String,
+    series_uid: String,
+    detail: bool,
+    bounds: Option<BoxBounds>,
+}
+
+fn parse_usize_value(value: &Value, name: &str) -> Result<usize, McpError> {
+    let raw = value.as_u64().ok_or_else(|| {
+        McpError::invalid_params(format!("'{name}' must be a non-negative integer"))
+    })?;
+    usize::try_from(raw).map_err(|_| McpError::invalid_params(format!("'{name}' is too large")))
+}
+
+fn parse_bounds_from_map(map: &Map<String, Value>) -> Result<Option<BoxBounds>, McpError> {
+    let get_bound = |keys: &[&str]| -> Result<Option<usize>, McpError> {
+        for key in keys {
+            if let Some(value) = map.get(*key).filter(|value| !value.is_null()) {
+                return parse_usize_value(value, key).map(Some);
+            }
+        }
+        Ok(None)
+    };
+    if let (Some(x0), Some(y0), Some(z0), Some(x1), Some(y1), Some(z1)) = (
+        get_bound(&["x0"])?,
+        get_bound(&["y0"])?,
+        get_bound(&["z0"])?,
+        get_bound(&["x1"])?,
+        get_bound(&["y1"])?,
+        get_bound(&["z1"])?,
+    ) {
+        if x1 <= x0 || y1 <= y0 || z1 <= z0 {
+            return Err(McpError::invalid_params(
+                "box requires x1 > x0, y1 > y0, and z1 > z0",
+            ));
+        }
+        return Ok(Some((x0, y0, z0, x1, y1, z1)));
+    }
+    if let (Some(x), Some(y), Some(z), Some(width), Some(height), Some(depth)) = (
+        get_bound(&["x"])?,
+        get_bound(&["y"])?,
+        get_bound(&["z"])?,
+        get_bound(&["width", "w"])?,
+        get_bound(&["height", "h"])?,
+        get_bound(&["depth", "d"])?,
+    ) {
+        if width == 0 || height == 0 || depth == 0 {
+            return Err(McpError::invalid_params(
+                "box width, height, and depth must be positive",
+            ));
+        }
+        let x1 = x
+            .checked_add(width)
+            .ok_or_else(|| McpError::invalid_params("box x extent overflow"))?;
+        let y1 = y
+            .checked_add(height)
+            .ok_or_else(|| McpError::invalid_params("box y extent overflow"))?;
+        let z1 = z
+            .checked_add(depth)
+            .ok_or_else(|| McpError::invalid_params("box z extent overflow"))?;
+        return Ok(Some((x, y, z, x1, y1, z1)));
+    }
+    let any = [
+        "x0", "y0", "z0", "x1", "y1", "z1", "x", "y", "z", "width", "height", "depth",
+    ]
+    .iter()
+    .any(|key| map.get(*key).is_some_and(|value| !value.is_null()));
+    if any {
+        return Err(McpError::invalid_params(
+            "box requires x0,y0,z0,x1,y1,z1 or x,y,z,width,height,depth",
+        ));
+    }
+    Ok(None)
+}
+
+fn parse_extrema_args(args: &Map<String, Value>) -> Result<ExtremaArgs, McpError> {
+    check_allowed_keys(
+        args,
+        &[
+            "directory",
+            "dir",
+            "path",
+            "series_uid",
+            "series",
+            "detail",
+            "compact",
+            "box",
+            "x0",
+            "y0",
+            "z0",
+            "x1",
+            "y1",
+            "z1",
+            "x",
+            "y",
+            "z",
+            "width",
+            "height",
+            "depth",
+            "w",
+            "h",
+            "d",
+        ],
+    )?;
+    let directory = parse_common_directory(args)?;
+    let series_uid = parse_series_uid(args)?;
+    let detail = parse_detail_arg(args)?;
+    let bounds = if let Some(box_value) = args.get("box").filter(|value| !value.is_null()) {
+        match box_value {
+            Value::Object(object) => parse_bounds_from_map(object)?,
+            Value::Array(items) if items.len() == 6 => {
+                let values: Vec<usize> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| parse_usize_value(value, &format!("box[{index}]")))
+                    .collect::<Result<_, _>>()?;
+                if values[3] <= values[0] || values[4] <= values[1] || values[5] <= values[2] {
+                    return Err(McpError::invalid_params(
+                        "box requires x1 > x0, y1 > y0, and z1 > z0",
+                    ));
+                }
+                Some((
+                    values[0], values[1], values[2], values[3], values[4], values[5],
+                ))
+            }
+            Value::String(text) => {
+                let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+                if parts.len() != 6 {
+                    return Err(McpError::invalid_params(
+                        "box string must be 'x0,y0,z0,x1,y1,z1'",
+                    ));
+                }
+                let mut values = Vec::new();
+                for (index, part) in parts.iter().enumerate() {
+                    values.push(part.parse::<usize>().map_err(|_| {
+                        McpError::invalid_params(format!("invalid box coordinate {index}"))
+                    })?);
+                }
+                if values[3] <= values[0] || values[4] <= values[1] || values[5] <= values[2] {
+                    return Err(McpError::invalid_params(
+                        "box requires x1 > x0, y1 > y0, and z1 > z0",
+                    ));
+                }
+                Some((
+                    values[0], values[1], values[2], values[3], values[4], values[5],
+                ))
+            }
+            _ => {
+                return Err(McpError::invalid_params(
+                    "box must be an object, [x0,y0,z0,x1,y1,z1] array, or comma-separated string",
+                ));
+            }
+        }
+    } else {
+        parse_bounds_from_map(args)?
+    };
+    Ok(ExtremaArgs {
+        directory,
+        series_uid,
+        detail,
+        bounds,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum PointSpec {
+    Voxel([f64; 3]),
+    PatientMm([f64; 3]),
+}
+
+struct LineProfileArgs {
+    directory: String,
+    series_uid: String,
+    detail: bool,
+    start: PointSpec,
+    end: PointSpec,
+    step_mm: Option<f64>,
+    samples: Option<usize>,
+}
+
+fn parse_triple(value: &Value, what: &str) -> Result<[f64; 3], McpError> {
+    let parse_number = |value: &Value| -> Result<f64, McpError> {
+        value
+            .as_f64()
+            .filter(|number| number.is_finite())
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("{what} components must be finite numbers"))
+            })
+    };
+    match value {
+        Value::Array(items) if items.len() == 3 => Ok([
+            parse_number(&items[0])?,
+            parse_number(&items[1])?,
+            parse_number(&items[2])?,
+        ]),
+        Value::Object(object) => {
+            let x = object
+                .get("x")
+                .ok_or_else(|| McpError::invalid_params(format!("{what} requires x, y, z")))?;
+            let y = object
+                .get("y")
+                .ok_or_else(|| McpError::invalid_params(format!("{what} requires x, y, z")))?;
+            let z = object
+                .get("z")
+                .ok_or_else(|| McpError::invalid_params(format!("{what} requires x, y, z")))?;
+            Ok([parse_number(x)?, parse_number(y)?, parse_number(z)?])
+        }
+        Value::String(text) => {
+            let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+            if parts.len() != 3 {
+                return Err(McpError::invalid_params(format!(
+                    "{what} string must be 'x,y,z'"
+                )));
+            }
+            let parse = |part: &str| -> Result<f64, McpError> {
+                part.parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("invalid {what} value '{part}'"))
+                    })
+            };
+            Ok([parse(parts[0])?, parse(parts[1])?, parse(parts[2])?])
+        }
+        _ => Err(McpError::invalid_params(format!(
+            "{what} must be [x,y,z], an {{x,y,z}} object, or 'x,y,z'"
+        ))),
+    }
+}
+
+fn parse_point_spec(value: &Value, name: &str) -> Result<PointSpec, McpError> {
+    if let Value::Object(object) = value {
+        if let Some(mm) = object
+            .get("patient_mm")
+            .or_else(|| object.get("mm"))
+            .filter(|value| !value.is_null())
+        {
+            return Ok(PointSpec::PatientMm(parse_triple(mm, name)?));
+        }
+        if let Some(voxel) = object.get("voxel") {
+            return match voxel {
+                Value::Object(inner) => Ok(PointSpec::Voxel(parse_triple(
+                    &Value::Object(inner.clone()),
+                    name,
+                )?)),
+                _ => Ok(PointSpec::Voxel(parse_triple(voxel, name)?)),
+            };
+        }
+    }
+    Ok(PointSpec::Voxel(parse_triple(value, name)?))
+}
+
+fn parse_line_point(
+    args: &Map<String, Value>,
+    primary_keys: &[&str],
+    voxel_keys: &[&str],
+    mm_keys: &[&str],
+) -> Result<Option<PointSpec>, McpError> {
+    for key in primary_keys {
+        if let Some(value) = args.get(*key).filter(|value| !value.is_null()) {
+            return Ok(Some(parse_point_spec(value, key)?));
+        }
+    }
+    for key in mm_keys {
+        if let Some(value) = args.get(*key).filter(|value| !value.is_null()) {
+            return Ok(Some(PointSpec::PatientMm(parse_triple(value, key)?)));
+        }
+    }
+    for key in voxel_keys {
+        if let Some(value) = args.get(*key).filter(|value| !value.is_null()) {
+            return Ok(Some(PointSpec::Voxel(parse_triple(value, key)?)));
+        }
+    }
+    Ok(None)
+}
+
+fn parse_line_profile_args(args: &Map<String, Value>) -> Result<LineProfileArgs, McpError> {
+    check_allowed_keys(
+        args,
+        &[
+            "directory",
+            "dir",
+            "path",
+            "series_uid",
+            "series",
+            "detail",
+            "compact",
+            "start",
+            "end",
+            "from",
+            "to",
+            "start_voxel",
+            "end_voxel",
+            "start_mm",
+            "end_mm",
+            "start_patient_mm",
+            "end_patient_mm",
+            "x0",
+            "y0",
+            "z0",
+            "x1",
+            "y1",
+            "z1",
+            "step_mm",
+            "step",
+            "samples",
+        ],
+    )?;
+    let directory = parse_common_directory(args)?;
+    let series_uid = parse_series_uid(args)?;
+    let detail = parse_detail_arg(args)?;
+    let has_flat = ["x0", "y0", "z0", "x1", "y1", "z1"]
+        .iter()
+        .any(|key| args.get(*key).is_some_and(|value| !value.is_null()));
+    let (start, end) = if has_flat {
+        let get = |key: &str| -> Result<f64, McpError> {
+            number_arg(args, &[key], true)?.ok_or_else(|| {
+                McpError::invalid_params(format!("missing required argument '{key}'"))
+            })
+        };
+        (
+            PointSpec::Voxel([get("x0")?, get("y0")?, get("z0")?]),
+            PointSpec::Voxel([get("x1")?, get("y1")?, get("z1")?]),
+        )
+    } else {
+        let start = parse_line_point(
+            args,
+            &["start", "from"],
+            &["start_voxel"],
+            &["start_mm", "start_patient_mm"],
+        )?
+        .ok_or_else(|| {
+            McpError::invalid_params(
+                "missing line profile point 'start' (voxel x,y,z or patient_mm)",
+            )
+        })?;
+        let end = parse_line_point(
+            args,
+            &["end", "to"],
+            &["end_voxel"],
+            &["end_mm", "end_patient_mm"],
+        )?
+        .ok_or_else(|| {
+            McpError::invalid_params("missing line profile point 'end' (voxel x,y,z or patient_mm)")
+        })?;
+        (start, end)
+    };
+    let step_mm = match number_arg(args, &["step_mm", "step"], false)? {
+        Some(value) if value > 0.0 => Some(value),
+        Some(_) => {
+            return Err(McpError::invalid_params("argument 'step_mm' must be > 0"));
+        }
+        None => None,
+    };
+    let samples = match integer_arg(args, &["samples"], false)? {
+        Some(value) if (2..=100_000).contains(&value) => Some(value),
+        Some(_) => {
+            return Err(McpError::invalid_params(
+                "argument 'samples' must be between 2 and 100000",
+            ));
+        }
+        None => None,
+    };
+    if step_mm.is_some() && samples.is_some() {
+        return Err(McpError::invalid_params(
+            "specify either step_mm or samples, not both",
+        ));
+    }
+    Ok(LineProfileArgs {
+        directory,
+        series_uid,
+        detail,
+        start,
+        end,
+        step_mm,
+        samples,
+    })
+}
+
+fn region_shape_voxel_json(slice: usize, shape: &RegionShape) -> Value {
+    match shape {
+        RegionShape::Rectangle {
+            x,
+            y,
+            width,
+            height,
+        } => json!({
+            "shape": "rectangle",
+            "slice": slice,
+            "z": slice,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height
+        }),
+        RegionShape::CirclePixels {
+            center_x,
+            center_y,
+            radius,
+        } => json!({
+            "shape": "circle",
+            "slice": slice,
+            "z": slice,
+            "center_x": center_x,
+            "center_y": center_y,
+            "radius": radius
+        }),
+        RegionShape::CircleMm {
+            center_x,
+            center_y,
+            radius_mm,
+        } => json!({
+            "shape": "circle",
+            "slice": slice,
+            "z": slice,
+            "center_x": center_x,
+            "center_y": center_y,
+            "radius_mm": radius_mm
+        }),
+    }
+}
+
+fn region_statistics_value(
     volume: &Volume,
     slice: usize,
     shape: &RegionShape,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let slice_data = volume.data.get(slice).ok_or_else(|| {
         format!(
             "slice {slice} is out of range 0..{} (native slice order)",
-            volume.slices
+            volume.slices.saturating_sub(1)
         )
     })?;
     let expected_samples = volume
@@ -1841,6 +4024,51 @@ fn region_statistics_json(
     }
     let dx = volume.spacing_mm[2];
     let dy = volume.spacing_mm[1];
+    match shape {
+        RegionShape::CirclePixels {
+            center_x,
+            center_y,
+            radius,
+        } => {
+            let min_x = center_x - radius;
+            let max_x = center_x + radius;
+            let min_y = center_y - radius;
+            let max_y = center_y + radius;
+            if min_x < -0.5 - 1e-9
+                || max_x > volume.cols as f64 - 0.5 + 1e-9
+                || min_y < -0.5 - 1e-9
+                || max_y > volume.rows as f64 - 0.5 + 1e-9
+            {
+                return Err(format!(
+                    "region circle at ({center_x},{center_y}) radius {radius} extends outside native slice bounds {}x{}; refusing to clip silently",
+                    volume.cols, volume.rows
+                ));
+            }
+        }
+        RegionShape::CircleMm {
+            center_x,
+            center_y,
+            radius_mm,
+        } => {
+            let rx = radius_mm / dx;
+            let ry = radius_mm / dy;
+            let min_x = center_x - rx;
+            let max_x = center_x + rx;
+            let min_y = center_y - ry;
+            let max_y = center_y + ry;
+            if min_x < -0.5 - 1e-9
+                || max_x > volume.cols as f64 - 0.5 + 1e-9
+                || min_y < -0.5 - 1e-9
+                || max_y > volume.rows as f64 - 0.5 + 1e-9
+            {
+                return Err(format!(
+                    "region circle at ({center_x},{center_y}) radius {radius_mm} mm extends outside native slice bounds {}x{}; refusing to clip silently",
+                    volume.cols, volume.rows
+                ));
+            }
+        }
+        RegionShape::Rectangle { .. } => {}
+    }
     if let RegionShape::Rectangle {
         x,
         y,
@@ -1944,5 +4172,5 @@ fn region_statistics_json(
         "area_mm2": area_mm2,
         "pixel_spacing_mm": {"x": dx, "y": dy}
     });
-    serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
+    Ok(payload)
 }

@@ -169,7 +169,8 @@ same.
   `sagittal` index 0 is the most patient-right plane (minimum patient X).
   Indices then increase toward superior / posterior / patient-left. The index
   range is the length of the selected volume normal axis (`0..slices` for a
-  native axial stack).
+  native axial stack). Out-of-range index errors state the inclusive maximum
+  (for example `0..132` when the maximum valid index is 132, not `0..133`).
 - `--window C,W` uses a linear window centered at `C` with width `W > 0`:
   `low = C - W/2`, `high = C + W/2`. Values at or below `low` map to 0,
   values at or above `high` map to 255, and interior values map linearly to
@@ -203,6 +204,13 @@ Writes JSON:
   and using the actual slice positions along the slice normal. For a sheared
   (gantry-tilted) stack, `patient_mm` is the voxel's true position on its own
   acquired slice, including that slice's in-plane origin drift.
+- MCP `probe_voxel` additionally accepts rendered-image pixel coordinates
+  (`x`/`y` or `column`/`row`) together with the render reference (`plane`,
+  `index`, `size`, optionally `max_size`/`crop`/`zoom`). It maps the image pixel
+  through the render's `image_mapping` to the nearest native voxel and returns
+  that voxel in `voxel: {x,y,z}` (and `voxel_xyz: [x,y,z]`), so a resampled PNG
+  pixel is never silently treated as a raw voxel index. The CLI probe contract
+  is unchanged.
 
 ### Errors
 
@@ -274,41 +282,51 @@ the volume.
 All tools accept an optional `directory` path relative to `<root-dir>`
 (default `"."`). Directory paths must stay under `<root-dir>`: absolute paths,
 `..`, and symbolic links/reparse points anywhere in the path are rejected.
-Scanning is flat (subdirectories are reported skipped, not traversed).
+Scanning is flat by default (subdirectories are reported skipped, not
+traversed). `list_series` accepts `recursive=true`, and `list_studies`
+traverses recursively by default; recursive traversal does not follow symbolic
+links or reparse points. Selected-series tools (`slice`/`mip`/`probe`/render/
+probe/region) load the directory they are given.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_series` | `directory?` | JSON text `{directory, series:[{uid,modality,rows,cols,slices,spacing_mm,warnings}], skipped:[{file|uid,reason}]}`; metadata only, never decodes pixels |
-| `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?` | PNG `image` content plus JSON text |
-| `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?` | PNG `image` content plus JSON text (`index` is `null`) |
-| `probe_voxel` | `directory?`, `series_uid`, `x`, `y`, `z` | JSON text `{value, patient_mm}` in rescaled units / LPS mm |
-| `region_statistics` | `directory?`, `series_uid`, `slice`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` and `radius` (pixels) or `radius_mm` | JSON text with `min`, `max`, `mean`, population `standard_deviation` (also `std_dev`), `count`, `area_mm2`, and `pixel_spacing_mm` |
+| `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON text `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`; series entries include `uid,modality,rows,cols,slices,spacing_mm,warnings` plus available `description` (split), `series_description`, `study_uid`, `study_description`, `body_part`, `b_value`, `diffusion_gradient_orientation`. `detail=true` adds the full `skipped` array and verbose metadata. Metadata only; never decodes pixels |
+| `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated compact JSON text grouped by `study_uid` with `description`/`study_description`, `body_part`, and `series` entries carrying `uid`, `modality`, `description`/`series_description`, `body_part`, dimensions/spacing, split description, and diffusion b-values/directions. No dates or patient identifiers are returned; `detail=true` adds warnings and skipped entries |
+| `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (use `detail=true` for verbose mapping arrays/formulas) |
+| `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (`index` is `null`) |
+| `probe_voxel` | `directory?`, `series_uid`, native `x`, `y`, `z` **or** rendered-image `x`/`y` (or `column`/`row`) with the render's `plane`, `index`, `size` (`{width,height}`, `[width,height]`, or `"WxH"`), optionally `max_size`/`crop`/`zoom`, `detail?` | JSON text `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units / LPS mm; image coordinates are mapped through the render geometry to the nearest native voxel |
+| `region_statistics` | `directory?`, `series_uid`, native `slice` **or** rendered-image `plane`, `index`, `size`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` and `radius` (pixels) or `radius_mm`, `detail?` | JSON text with `min`, `max`, `mean`, population `standard_deviation` (also `std_dev`), `count`, `area_mm2`, `pixel_spacing_mm`, and `voxel` (the mapped native voxel region). Image coordinates map to the native slice for renders whose normal is the native slice axis (for example axial renders of axial stacks). Circles extending outside the slice or image are rejected, never silently clipped |
+| `volume_extrema` | `directory?`, `series_uid`, optional `box` (`{x0,y0,z0,x1,y1,z1}` with `x1/y1/z1` exclusive, `{x,y,z,width,height,depth}`, `[x0,y0,z0,x1,y1,z1]`, or comma string), `detail?` | JSON text `{min:{value,voxel:{x,y,z},patient_mm}, max:{...}, count, box}` for the whole volume or box |
+| `line_profile` | `directory?`, `series_uid`, `start`/`end` (`{x,y,z}` voxel indices, `[x,y,z]`, `{patient_mm:[x,y,z]}`, or strings), or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON text with `start`, `end`, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel:{x,y,z}, value}]` sampled along the straight line in patient millimetres |
 
-Render JSON text includes:
+Render JSON text is compact by default and includes:
 
 - `plane`, `index` (integer for slice, `null` for MIP), `width`, `height`,
   `size: {width,height}`, and `mm_per_pixel` (matches the returned PNG);
 - `window: {center,width,source}` where `source` is `explicit`, `preset`,
   `modality_default` (CT default), or `auto` (non-CT default); presets/defaults
-  also include `name`/`preset` (and `modality` for defaults);
+  also include `name`/`preset` (and `modality` for defaults); automatic windows
+  also report `background_ignored` and `sample_count`;
 - `screen_edges`: `{left,right,top,bottom}` each with patient direction
   (`patient-right`, `patient-left`, `anterior`, `posterior`, `superior`,
-  `inferior`) and DICOM orientation code (`R`, `L`, `A`, `P`, `S`, `I`), plus
-  `screen_edge_codes` and `patient_directions` shorthand maps;
+  `inferior`) and DICOM orientation code (`R`, `L`, `A`, `P`, `S`, `I`);
 - `warnings`: volume warnings such as missing slices;
 - `image_mapping`: pixel-center-to-voxel/patient mapping for the returned image,
-  including `column_axis`/`row_axis`/`normal_axis` (`x`,`y`,`z`),
+  including `width`, `height`, `column_axis`/`row_axis`/`normal_axis` (`x`,`y`,`z`),
   `column_direction`/`row_direction` (screen flips), `origin_voxel`,
   `column_step_voxel`, `row_step_voxel`, `origin_axis_mm`, mm steps,
   `origin_patient_mm`, patient steps, `fixed_normal_voxel_index`,
   `normal_projection` (`slice`/`mip`), `voxel_affine_exact`,
-  `pixel_axis_spacing_mm`, and `slice_positions_mm`. For a returned image pixel
+  and `pixel_axis_spacing_mm`. For a returned image pixel
   `(col,row)` (integer coordinates are pixel centers):
   `voxel = origin_voxel + col*column_step_voxel + row*row_step_voxel` and
   `patient_mm = origin_patient_mm + col*column_step_patient_mm +
   row*row_step_patient_mm`. When `voxel_affine_exact` is false (a non-uniform
   slice stack used as a screen axis), map through `origin_axis_mm`/steps and
-  `slice_positions_mm` instead. For gantry-tilted volumes, additional fields
+  `slice_positions_mm` from `detail=true` instead. Detail responses also add
+  `slice_positions_mm`, `pixel_center_convention`, the formula strings,
+  `screen_edge_codes`, and `patient_directions`; gantry-tilted detail adds
+  `slice_origins_mm`. For gantry-tilted volumes, additional fields
   describe the shear: `gantry_tilt_deg`, `shear_slope_mm_per_mm`,
   `shear_corrected` (false for native axial slices, true for corrected
   coronal/sagittal/MIP views), `slice_drift_mm`, `slice_origins_mm`, and
@@ -346,13 +364,18 @@ modality in `window` or via `window_center`/`window_width`.
 
 With no window: CT defaults to `soft-tissue` (`modality_default`, name
 `soft-tissue`). Any non-CT modality derives an `auto` window from the volume's
-own rescaled values: the 2nd and 98th percentiles (linear interpolation between
-order statistics), center `(p2 + p98) / 2`, width `p98 - p2`, ignoring extreme
-outliers; degenerate zero width becomes 1.0. Volumes larger than 1,000,000
-samples use a deterministic evenly spaced subsample of at most ~1,000,000
-values to bound memory/time. The response reports `source: "auto"`,
-`name`/`preset: "auto"`, and the series `modality`; the result is cached with
-the loaded volume.
+own rescaled values **actually displayed for the requested view** (the resliced
+slice or the MIP projection, including any crop/zoom): a repeated background
+cluster (for example zero-filled air/background in PET/MR or a dominant low
+constant value) is ignored, then the 2nd and 98th percentiles of the remaining
+displayed values (linear interpolation between order statistics) give center
+`(p2 + p98) / 2`, width `p98 - p2`; degenerate zero width becomes 1.0. This
+keeps PET MIPs and high-b diffusion from clipping to white, and slice versus
+MIP views report their own windows. Views larger than 1,000,000 output pixels
+use a deterministic evenly spaced subsample of at most ~1,000,000 values to
+bound memory/time. The response reports `source: "auto"`, `name`/`preset:
+"auto"`, the series `modality`, `background_ignored`, and `sample_count`; the
+result is cached per view with the loaded volume.
 
 Images are capped on the long side at **768 px by default** (`max_size` per
 call, or `--max-size N` at server startup; valid 1..=16384). Rendering is
@@ -366,13 +389,19 @@ Region statistics are computed on a native (sorted-slice) slice in rescaled
 units. Rectangle coordinates are 0-based native pixel indices `(x=column,
 y=row)`; circle centers use the same pixel coordinates, `radius` is in pixels
 (`radius_mm` selects a physically circular region). `area_mm2` is always the
-measured pixel area `count * dx * dy`, including circles clipped by the slice
-edge. Standard deviation is the population standard deviation (divide by
-count). Regions selecting no pixels or exceeding slice bounds return a tool
-error.
+measured pixel area `count * dx * dy`. A circle whose
+extent (center ± radius in x or y) leaves the native slice or rendered image
+bounds is rejected with a tool error rather than silently clipped. Standard
+deviation is the population standard deviation (divide by count). Regions
+selecting no pixels or exceeding slice bounds return a tool error. When
+rendered-image coordinates are supplied (`plane`, `index`, `size`), the
+rectangle/circle is mapped through the render's `image_mapping` onto the native
+slice (supported when the render normal is the native slice axis, e.g. axial
+renders of axial stacks) and the response includes the mapped native `voxel`
+region; circles are also checked against the rendered image bounds.
 
 Loaded volumes are cached in memory per `(directory, series_uid)` (including
-the derived auto window), so repeated render/probe/region calls avoid
+per-view derived auto windows), so repeated render/probe/region calls avoid
 re-reading and re-decoding files. The cache is revalidated against the
 directory (names, sizes, modification times) on every call: changes or
 removals invalidate and reload the volume instead of serving stale data.
@@ -503,8 +532,21 @@ clients; there is no authentication, TLS, or write tool.
 - The Siemens CSA Image/Series Header Info `(0029,1010)`/`(0029,1020)` parser
   (CSA1 and CSA2 `SV10`) is bounds-checked and extracts
   `NumberOfImagesInMosaic`, optional `SliceNormalVector`, and slice-spacing/
-  thickness fields; private tag `(0019,100A)` supplies a fallback count. If
-  both counts are present they must agree.
+  thickness fields, plus diffusion `B_value` (aliases such as `BValue`/
+  `DiffusionBValue`) and `DiffusionGradientDirection` (aliases such as
+  `DiffusionGradientOrientation`) when present; standard top-level
+  `DiffusionBValue`/`DiffusionGradientOrientation` tags are also used.
+  Private tag `(0019,100A)` supplies a fallback count. If both counts are
+  present they must agree.
+- DTI b-values and gradient directions are propagated from each mosaic file's
+  frame metadata to the assembled volume, included in split-volume
+  `description` strings, and reported in MCP `list_series`/`list_studies`
+  entries as `b_value`/`diffusion_b_value` and
+  `diffusion_gradient_orientation`/`diffusion_gradient`. Split volumes of any
+  series are ordered deterministically by diffusion b-value, then temporal
+  (trigger/frame-reference/acquisition/temporal-position/echo/inversion) keys,
+  then gradient direction, instead of by filename or arbitrary directory
+  order.
 - Tile geometry uses `grid = ceil(sqrt(NumberOfImagesInMosaic))`, requires the
   stored rows/columns to divide evenly into square tiles, and extracts tiles
   in Siemens row-major order. Siemens writes the mosaic
@@ -708,15 +750,20 @@ clients; there is no authentication, TLS, or write tool.
     in-plane footprint are shown as background `0` and are never treated as
     data (MIP maxima skip invalid samples instead of clamping/using
     background). For planes whose normal is the in-plane drift axis, the
-    coronal/sagittal slice index range is the virtual grid extent covering the
+  coronal/sagittal slice index range is the virtual grid extent covering the
     whole sheared footprint (not the smaller native row/column count), and
     slices sample virtual plane centers aligned with the corrected grid;
     canonical ordering and screen orientation rules stay as documented.
     Native axial slice indices remain the sorted acquired slices.
   - `probe` values and ROI statistics always use the untouched acquired native
-    slices; `probe.patient_mm` and oblique/native-slice mappings include the
-    true per-slice origin drift. Non-tilted volumes take the original
-    rendering path and remain byte-identical, verified by pin tests.
+  slices; `probe.patient_mm` and oblique/native-slice mappings include the
+  true per-slice origin drift. Non-tilted volumes take the original
+  rendering path and remain byte-identical, verified by pin tests.
+- Optional `crop` (pixel rectangle in the uncropped rendered image) and `zoom`
+  (positive magnification factor; output pixel spacing is reduced accordingly,
+  still capped by `max_size`) crop/zoom the returned PNG; `image_mapping` and
+  `mm_per_pixel` describe the cropped/zoomed grid so image-coordinate probe and
+  region calls can refer to it (pass the same `crop`/`zoom` and render `size`).
 - **PNG:** 8-bit grayscale, no ancillary metadata, deterministic bytes for the
   same input and dependency version. Rendered images are capped at 16384
   pixels per dimension and 33,554,432 pixels total.
@@ -810,10 +857,14 @@ the CLI PNG pin test.
   a clear budget/limit error before allocation; increase
   `VOXEL_DECODE_MEMORY_MB` if a legitimate very large study needs more.
 - **DICOM structure:** `DICOMDIR` is not interpreted (it is reported as a
-  skipped file), there is no recursive directory traversal (subdirectories are
-  reported as skipped file entries), no network services, no grouping across
-  studies/patients, no deflated data sets, no private-tag dictionaries, and no
-  support for Implicit VR sequences with defined length that require
+  skipped file), CLI directory scans and selected-series loading are
+  non-recursive (subdirectories are reported as skipped file entries for CLI
+  `series`); MCP discovery (`list_studies` and `list_series` with
+  `recursive=true`) traverses subdirectories without following links, but
+  selecting a series still requires the `directory` containing its files.
+  There are no network services, no grouping across patients, no deflated data
+  sets, no private-tag dictionaries, and no support for Implicit VR sequences
+  with defined length that require
   dictionary-based interpretation (they are skipped opaquely, which is
   sufficient for the tags needed here). Structured reports, colour secondary
   captures, and other non-grayscale-image objects are skipped and reported,

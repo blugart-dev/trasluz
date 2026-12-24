@@ -1862,3 +1862,96 @@ validation, and private-SOP non-image skipping.
   documented formula and anisotropic/smaller synthetic fixtures rather than a
   checked-in clinical file. CSA `ASCCONV`/`MrPhoenixProtocol` text geometry
   remains out of scope (mosaics requiring it are skipped clearly).
+
+## D51 — Real-study MCP usability fixes (2026-12-25)
+
+Tests were added first in `tests/mcp_fixes.rs` and observed failing (`0 passed;
+7 failed`) before implementation. No crates were added, all commands stayed
+offline, and no git commands were run. CLI command output (JSON and PNG bytes)
+was kept byte-identical apart from the requested out-of-range index error text;
+the new behavior is in the MCP server (plus the shared index error message).
+
+1. **Image pixels versus voxels:** MCP `probe_voxel` and `region_statistics`
+   now accept rendered-image pixel coordinates together with the render
+   reference (`plane`, `index`, `size`, with optional `max_size`/`crop`/`zoom`;
+   aliases include `column`/`row`, `image_x`/`image_y`, nested `image`/`render`,
+   and `WxH`/array/object sizes). The server reconstructs the render geometry
+   by matching the requested image size, maps the pixel through
+   `image_mapping` (affine voxel mapping when exact, patient-space inverse
+   fallback otherwise), and returns the native voxel actually used
+   (`voxel: {x,y,z}` and `voxel_xyz` for probe; mapped native region in `voxel`
+   for region). Probe rounds to the nearest native voxel; image-coordinate
+   region statistics map the rectangle/circle onto a native slice and return a
+   clear tool error for non-native-slice-normal planes such as coronal/sagittal
+   renders rather than guessing a 3D statistic. Existing native voxel/slice
+   calls remain accepted.
+2. **Automatic windows:** non-CT auto windows are now computed per requested
+   view from the rescaled values actually displayed (slice reslice or MIP
+   projection, crop/zoom included), not from the whole volume. A repeated
+   background cluster (usually zero-filled air/background, or a dominant low
+   constant value) is ignored before taking the 2nd/98th percentiles; the
+   response reports `background_ignored` and `sample_count`. PET MIPs and high-b
+   diffusion no longer clip to white; per-view windows are cached with the
+   loaded volume. The robust percentile calculation still uses linear
+   interpolation between order statistics and degenerate zero width becomes
+   1.0.
+3. **Missing tools:** added MCP `volume_extrema` (whole volume or
+   `x0,y0,z0..x1,y1,z1` exclusive box; returns min and max with `value`,
+   `voxel`, and `patient_mm`) and `line_profile` (start/end voxel or patient-mm
+   points, optional `step_mm` or `samples`; trilinear sampling with cumulative
+   `distance_mm`, `patient_mm`, nearest `voxel`, value, and total `length_mm`).
+   Both use cached loaded volumes.
+4. **Discovery:** added recursive metadata scanning for MCP discovery.
+   `list_studies` groups volumes recursively by `StudyInstanceUID` with study
+   and series descriptions, body part, dimensions/spacing, split descriptions,
+   and diffusion fields; `list_series` also accepts `recursive=true`. Both are
+   paginated (`limit`/`page_size`, `offset`/`page`, `total`, `has_more`,
+   `next_offset`) and compact by default. Study/series dates and patient
+   identifiers are not parsed into responses; recursive traversal refuses
+   symbolic links/reparse points. CLI `series` and selected-series loading
+   remain flat as before.
+5. **Siemens mosaic DTI:** the CSA parser now extracts diffusion `B_value`
+   and `DiffusionGradientDirection` (with common aliases) and the parser uses
+   them as fallbacks to top-level diffusion tags. These values flow into
+   mosaic/volume metadata, split descriptions, and MCP discovery (`b_value`/
+   `diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`).
+   All split volumes are now ordered deterministically by b-value, temporal
+   keys, echo/inversion time, gradient direction, and feature text instead of
+   arbitrary directory order; derived UIDs remain stable because they are
+   hash-based on the distinguishing features, not order.
+6. **Compact responses / detail:** render metadata is compact by default:
+   `slice_positions_mm`, long formula strings, `pixel_center_convention`,
+   `screen_edge_codes`, `patient_directions`, and `slice_origins_mm` are emitted
+   only with `detail=true` (shear-corrected views still include the
+   `slice_drift_mm` and shear fallback formula required to interpret the
+   mapping). `list_series`/`list_studies` omit the full `skipped` array by
+   default and report `skipped_count`; `detail=true` restores it (and warnings
+   in discovery). Existing render mapping fields needed for direct use remain.
+7. **Index bounds, circles, crop/zoom:** render index errors now state the
+   inclusive maximum (`0..132` for 133 slices), and related native-slice bounds
+   messages follow the same convention. `region_statistics` rejects circles
+   whose extent leaves the native slice or rendered image instead of silently
+   clipping. Render tools accept optional `crop` (pixel rectangle
+   `{x,y,width,height}`, `{x,y,x1,y1}`, array, or string) and `zoom` (positive
+   magnification), with output capped by `max_size`; `mm_per_pixel` and
+   `image_mapping` describe the cropped/zoomed grid and `crop`/`zoom` are
+   reported when non-default.
+
+Limitations: automatic background rejection is a deterministic repeated-value
+heuristic, not a trained background segmentation; image-coordinate region
+statistics supports renders whose normal is the native slice axis; line
+profile sampling is trilinear interpolation on native voxel data and does not
+attempt to model partial-volume physics; recursive discovery is read-only and
+does not follow links.
+
+## D52 — Verification record after real-study MCP fixes (2026-12-25)
+
+- `cargo test --offline` passed: 191 integration tests across CLI (19), JPEG
+  Lossless (12), JPEG DCT (7), JPEG-LS (10), parser (18), RLE (6), sequences
+  (7), enhanced (21), fix12 (11), lossy labels (2), MCP (15), MCP fixes (7),
+  rendering (25), render pinning (2), review2 (6), and volume assembly (23);
+  0 failed, 2 ignored (opt-in release performance tests). Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- No new dependencies, no network, and no git commands were used. All tests
+  generate synthetic DICOM bytes; no patient data or clinical files were added.

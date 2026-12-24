@@ -157,6 +157,9 @@ pub struct DicomImage {
     pub dimension_indices: Vec<DimensionIndexDefinition>,
     pub enhanced_multiframe: bool,
     pub series_description: Option<String>,
+    pub study_uid: Option<String>,
+    pub study_description: Option<String>,
+    pub body_part: Option<String>,
     /// Non-fatal warnings collected while parsing optional/display metadata.
     pub warnings: Vec<String>,
     pub(crate) pixel_digests: Vec<Option<u128>>,
@@ -190,6 +193,9 @@ const TAG_WINDOW_WIDTH: Tag = (0x0028, 0x1051);
 const TAG_SPACING_BETWEEN_SLICES: Tag = (0x0018, 0x0088);
 const TAG_SLICE_THICKNESS: Tag = (0x0018, 0x0050);
 const TAG_SERIES_DESCRIPTION: Tag = (0x0008, 0x103E);
+const TAG_STUDY_UID: Tag = (0x0020, 0x000D);
+const TAG_STUDY_DESCRIPTION: Tag = (0x0008, 0x1030);
+const TAG_BODY_PART_EXAMINED: Tag = (0x0018, 0x0015);
 const TAG_IMAGE_TYPE: Tag = (0x0008, 0x0008);
 const TAG_FRAME_TYPE: Tag = (0x0008, 0x9007);
 const TAG_ECHO_TIME: Tag = (0x0018, 0x0081);
@@ -772,6 +778,9 @@ struct RawFields {
     photometric_interpretation: Option<String>,
     lossy_image_compression: Option<bool>,
     series_description: Option<String>,
+    study_uid: Option<String>,
+    study_description: Option<String>,
+    body_part: Option<String>,
     shared_functional_groups: Option<FunctionalGroup>,
     per_frame_functional_groups: Vec<FunctionalGroup>,
     dimension_indices: Vec<DimensionIndexDefinition>,
@@ -908,6 +917,9 @@ impl RawFields {
             photometric_interpretation: None,
             lossy_image_compression: None,
             series_description: None,
+            study_uid: None,
+            study_description: None,
+            body_part: None,
             shared_functional_groups: None,
             per_frame_functional_groups: Vec::new(),
             dimension_indices: Vec::new(),
@@ -1203,6 +1215,31 @@ fn parse_defined_element(
                 Err(err) => fields
                     .warnings
                     .push(optional_warning("SeriesDescription", &err)),
+            }
+        }
+        TAG_STUDY_UID => match expect_vr(header, &[*b"UI"]).and_then(|()| decode_text(value)) {
+            Ok(text) if !text.is_empty() => fields.study_uid = Some(text),
+            Ok(_) => {}
+            Err(err) => fields
+                .warnings
+                .push(optional_warning("StudyInstanceUID", &err)),
+        },
+        TAG_STUDY_DESCRIPTION => {
+            match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => fields.study_description = Some(text),
+                Ok(_) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("StudyDescription", &err)),
+            }
+        }
+        TAG_BODY_PART_EXAMINED => {
+            match expect_vr(header, &[*b"CS"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => fields.body_part = Some(text),
+                Ok(_) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("BodyPartExamined", &err)),
             }
         }
         TAG_WINDOW_CENTER => {
@@ -2716,6 +2753,9 @@ struct ValidatedImage {
     dimension_indices: Vec<DimensionIndexDefinition>,
     enhanced_multiframe: bool,
     series_description: Option<String>,
+    study_uid: Option<String>,
+    study_description: Option<String>,
+    body_part: Option<String>,
     instance_number: Option<i32>,
     monochrome1: bool,
     lossy_image_compression: bool,
@@ -2756,6 +2796,9 @@ impl ValidatedImage {
             dimension_indices: self.dimension_indices.clone(),
             enhanced_multiframe: self.enhanced_multiframe || self.mosaic.is_some(),
             series_description: self.series_description.clone(),
+            study_uid: self.study_uid.clone(),
+            study_description: self.study_description.clone(),
+            body_part: self.body_part.clone(),
             warnings: self.warnings.clone(),
             pixel_digests: self.pixel_digests.clone(),
             frames: Vec::new(),
@@ -2865,6 +2908,30 @@ fn validate_uncompressed_pixel_data(
 
 fn top_level_functional_group(fields: &RawFields) -> FunctionalGroup {
     let mut fg = fields.top_descriptors.clone();
+    if fg.diffusion_b_value.is_none() {
+        fg.diffusion_b_value = fields
+            .csa_image_info
+            .as_ref()
+            .and_then(|info| info.diffusion_b_value)
+            .or_else(|| {
+                fields
+                    .csa_series_info
+                    .as_ref()
+                    .and_then(|info| info.diffusion_b_value)
+            });
+    }
+    if fg.diffusion_gradient_orientation.is_none() {
+        fg.diffusion_gradient_orientation = fields
+            .csa_image_info
+            .as_ref()
+            .and_then(|info| info.diffusion_gradient_orientation)
+            .or_else(|| {
+                fields
+                    .csa_series_info
+                    .as_ref()
+                    .and_then(|info| info.diffusion_gradient_orientation)
+            });
+    }
     fg.pixel_spacing = fields.pixel_spacing;
     fg.image_position = fields.image_position;
     fg.image_orientation = fields.image_orientation;
@@ -3489,6 +3556,9 @@ fn validate_image_fields(
         }
     }
     let series_description = fields.series_description.clone();
+    let study_uid = fields.study_uid.clone();
+    let study_description = fields.study_description.clone();
+    let body_part = fields.body_part.clone();
     let mut warnings = fields.warnings.clone();
     push_unique_warnings(&mut warnings, fields.top_descriptors.warnings.clone());
     if let Some(shared) = &fields.shared_functional_groups {
@@ -3541,6 +3611,9 @@ fn validate_image_fields(
         dimension_indices,
         enhanced_multiframe: has_functional_groups,
         series_description,
+        study_uid,
+        study_description,
+        body_part,
         instance_number: fields.instance_number,
         monochrome1,
         lossy_image_compression,

@@ -10,6 +10,8 @@ pub(crate) struct CsaInfo {
     pub slice_normal: Option<[f64; 3]>,
     pub slice_spacing_mm: Option<f64>,
     pub slice_thickness_mm: Option<f64>,
+    pub diffusion_b_value: Option<f64>,
+    pub diffusion_gradient_orientation: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,11 +256,42 @@ pub(crate) fn parse_csa_info(data: &[u8]) -> CsaInfo {
         &["SpacingBetweenSlices", "SliceSpacing", "SliceSpacing_mm"],
     );
     let slice_thickness_mm = first_positive(&tags, &["SliceThickness", "SliceThickness_mm"]);
+    let diffusion_b_value = [
+        "DiffusionBValue",
+        "B_value",
+        "BValue",
+        "b_value",
+        "DiffusionB_value",
+    ]
+    .iter()
+    .find_map(|name| {
+        let values = tag_f64_values(find_tag(&tags, name)?)?;
+        values
+            .into_iter()
+            .find(|value| value.is_finite() && *value >= 0.0)
+    });
+    let diffusion_gradient_orientation = [
+        "DiffusionGradientDirection",
+        "DiffusionGradientOrientation",
+        "DiffusionGradientVector",
+        "DiffusionGradient",
+    ]
+    .iter()
+    .find_map(|name| {
+        let values = tag_f64_values(find_tag(&tags, name)?)?;
+        let vector = [*values.first()?, *values.get(1)?, *values.get(2)?];
+        vector
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(vector)
+    });
     CsaInfo {
         malformed: None,
         number_of_images_in_mosaic,
         slice_normal,
         slice_spacing_mm,
         slice_thickness_mm,
+        diffusion_b_value,
+        diffusion_gradient_orientation,
     }
 }
