@@ -816,23 +816,54 @@ fn series_keeps_good_series_when_localizer_series_is_inconsistent() {
     assert!(output.stderr.is_empty());
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
     let series = parsed["series"].as_array().expect("series array");
-    assert_eq!(series.len(), 1);
-    assert_eq!(series[0]["uid"], json!(good_uid));
-    assert_eq!(series[0]["slices"], json!(2));
-
-    let skipped = parsed["skipped"].as_array().expect("skipped array");
-    assert_eq!(skipped.len(), 1, "skipped: {skipped:?}");
-    let entry = &skipped[0];
-    assert_eq!(entry["uid"], json!(localizer_uid));
-    assert!(entry.get("file").is_none());
-    assert_eq!(entry.as_object().unwrap().len(), 2);
-    let reason = entry["reason"].as_str().expect("reason string");
+    assert_eq!(
+        series.len(),
+        3,
+        "good series plus two localizer planes: {parsed}"
+    );
+    let good = series
+        .iter()
+        .find(|entry| entry["uid"] == json!(good_uid))
+        .expect("good series listed");
+    assert_eq!(good["slices"], json!(2));
+    let localizer_volumes: Vec<&Value> = series
+        .iter()
+        .filter(|entry| entry["uid"] != json!(good_uid))
+        .collect();
+    assert_eq!(localizer_volumes.len(), 2);
+    for volume in &localizer_volumes {
+        let uid = volume["uid"].as_str().expect("split uid");
+        assert!(uid.starts_with(localizer_uid));
+        assert_eq!(volume["slices"], json!(1));
+        let description = volume["description"].as_str().expect("description");
+        assert!(
+            description.to_lowercase().contains("orientation"),
+            "description: {description}"
+        );
+    }
     assert!(
-        reason.to_lowercase().contains("orientation"),
-        "reason: {reason}"
+        parsed["skipped"]
+            .as_array()
+            .expect("skipped array")
+            .is_empty(),
+        "split localizer must not be skipped: {parsed}"
     );
 
-    assert_skipped_selection_fails(dir.path(), localizer_uid, reason, "localizer_selected");
+    // Selecting the original UID of a split localizer reports the split.
+    let output = voxel(&[
+        s("probe"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(localizer_uid),
+        s("--voxel"),
+        s("0,0,0"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(
+        stderr.contains("split") || stderr.contains("select"),
+        "split selection stderr: {stderr}"
+    );
 
     // The good series remains fully selectable despite the skipped series.
     let output = voxel(&[

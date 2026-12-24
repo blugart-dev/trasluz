@@ -1,21 +1,23 @@
 //! Directory loading, series grouping, geometry validation, volume assembly,
 //! and voxel probing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 
 use serde::Serialize;
 
 use crate::dicom::{
-    DicomImage, DimensionIndexDefinition, FrameMetadata, extract_series_uid, pack_raw_sample,
-    parse_dicom, parse_dicom_metadata, parse_dicom_selected_frames,
+    DicomImage, DimensionIndexDefinition, FrameMetadata, configured_decode_memory_budget,
+    extract_series_uid, pack_raw_sample, parse_dicom, parse_dicom_metadata,
+    parse_dicom_selected_frames,
 };
 use crate::error::Error;
 
 const ORIENTATION_EPS: f64 = 1e-4;
-const DUPLICATE_EPS: f64 = 1e-4;
+const DUPLICATE_EPS: f64 = 0.01;
 const TILT_EPS: f64 = 1e-3;
 const SPACING_REL_TOL: f64 = 1e-3;
 const SPACING_ABS_TOL: f64 = 1e-4;
@@ -649,7 +651,7 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
 
     for pair in order.windows(2) {
         let delta = projections[pair[1]] - projections[pair[0]];
-        if delta <= DUPLICATE_EPS {
+        if delta < DUPLICATE_EPS {
             return Err(geometry_error(format!(
                 "duplicate slice at position {:.4} mm along the slice normal (separation {:.6} mm); refusing to assemble",
                 projections[pair[1]], delta
@@ -876,6 +878,7 @@ struct SliceCandidate {
     metadata: FrameMetadata,
     monochrome1: bool,
     enhanced: bool,
+    instance_number: Option<i32>,
 }
 
 struct AssembledSeries {
@@ -910,8 +913,8 @@ fn fallback_metadata(image: &DicomImage) -> FrameMetadata {
         frame_reference_time: None,
         trigger_time: None,
         cardiac_cycle_position: None,
-        frame_type: Vec::new(),
-        image_type: Vec::new(),
+        frame_type: Arc::from(Vec::<String>::new()),
+        image_type: Arc::from(Vec::<String>::new()),
     }
 }
 
@@ -941,6 +944,7 @@ fn expand_candidates(images: &[DicomImage]) -> Result<Vec<SliceCandidate>, Error
                     metadata: metadata.clone(),
                     monochrome1,
                     enhanced: true,
+                    instance_number: image.instance_number,
                 });
             }
         } else {
@@ -962,6 +966,7 @@ fn expand_candidates(images: &[DicomImage]) -> Result<Vec<SliceCandidate>, Error
                 metadata,
                 monochrome1,
                 enhanced: false,
+                instance_number: image.instance_number,
             });
         }
     }
@@ -1035,41 +1040,47 @@ fn format_orientation(orientation: [f64; 6]) -> String {
         .join(",")
 }
 
-fn candidate_features(
-    candidate: &SliceCandidate,
-    images: &[DicomImage],
-) -> BTreeMap<String, String> {
+type FeatureMap = BTreeMap<String, Arc<str>>;
+
+fn arc_text(value: impl Into<String>) -> Arc<str> {
+    Arc::from(value.into())
+}
+
+fn candidate_features(candidate: &SliceCandidate, images: &[DicomImage]) -> FeatureMap {
     let metadata = &candidate.metadata;
     let mut features = BTreeMap::new();
-    if candidate.enhanced {
+    features.insert(
+        "orientation".to_string(),
+        arc_text(format_orientation(metadata.image_orientation)),
+    );
+    if let Some(value) = metadata.effective_echo_time {
         features.insert(
-            "orientation".to_string(),
-            format_orientation(metadata.image_orientation),
+            "effective_echo_time".to_string(),
+            arc_text(format_f64(value)),
         );
     }
-    if let Some(value) = metadata.effective_echo_time {
-        features.insert("effective_echo_time".to_string(), format_f64(value));
-    }
     if let Some(value) = metadata.echo_time {
-        features.insert("echo".to_string(), format_f64(value));
+        features.insert("echo".to_string(), arc_text(format_f64(value)));
     }
     if let Some(value) = &metadata.echo_numbers {
         features.insert("echo_numbers".to_string(), value.clone());
     }
     if let Some(value) = metadata.inversion_time {
-        features.insert("inversion_time".to_string(), format_f64(value));
+        features.insert("inversion_time".to_string(), arc_text(format_f64(value)));
     }
     if let Some(value) = metadata.diffusion_b_value {
-        features.insert("diffusion_b_value".to_string(), format_f64(value));
+        features.insert("diffusion_b_value".to_string(), arc_text(format_f64(value)));
     }
     if let Some(value) = metadata.diffusion_gradient_orientation {
         features.insert(
             "diffusion_gradient_orientation".to_string(),
-            value
-                .iter()
-                .map(|&component| format_f64(component))
-                .collect::<Vec<_>>()
-                .join(","),
+            arc_text(
+                value
+                    .iter()
+                    .map(|&component| format_f64(component))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
         );
     }
     if let Some(value) = &metadata.acquisition_number {
@@ -1079,22 +1090,34 @@ fn candidate_features(
         features.insert("temporal_position_identifier".to_string(), value.clone());
     }
     if let Some(value) = metadata.temporal_position_index {
-        features.insert("temporal_position_index".to_string(), value.to_string());
+        features.insert(
+            "temporal_position_index".to_string(),
+            arc_text(value.to_string()),
+        );
     }
     if let Some(value) = metadata.trigger_time {
-        features.insert("trigger_time".to_string(), format_f64(value));
+        features.insert("trigger_time".to_string(), arc_text(format_f64(value)));
     }
     if let Some(value) = &metadata.cardiac_cycle_position {
         features.insert("cardiac_cycle_position".to_string(), value.clone());
     }
     if let Some(value) = metadata.frame_reference_time {
-        features.insert("frame_reference_time".to_string(), format_f64(value));
+        features.insert(
+            "frame_reference_time".to_string(),
+            arc_text(format_f64(value)),
+        );
     }
     if !metadata.frame_type.is_empty() {
-        features.insert("frame_type".to_string(), metadata.frame_type.join("/"));
+        features.insert(
+            "frame_type".to_string(),
+            arc_text(metadata.frame_type.join("/")),
+        );
     }
     if !metadata.image_type.is_empty() {
-        features.insert("image_type".to_string(), metadata.image_type.join("/"));
+        features.insert(
+            "image_type".to_string(),
+            arc_text(metadata.image_type.join("/")),
+        );
     }
     if let Some(value) = &metadata.stack_id {
         features.insert("stack_id".to_string(), value.clone());
@@ -1113,7 +1136,7 @@ fn candidate_features(
                 .map(|(group, element)| format!("{group:04X}{element:04X}"))
                 .unwrap_or_else(|| format!("index_{dimension_index}"))
         });
-        features.insert(format!("dimension_{label}"), value.to_string());
+        features.insert(format!("dimension_{label}"), arc_text(value.to_string()));
     }
     features
 }
@@ -1179,28 +1202,135 @@ fn group_is_valid_volume(candidates: &[SliceCandidate], indices: &[usize]) -> bo
     projections.sort_by(f64::total_cmp);
     projections
         .windows(2)
-        .all(|pair| pair[1] - pair[0] > DUPLICATE_EPS)
+        .all(|pair| pair[1] - pair[0] >= DUPLICATE_EPS)
 }
 
-fn partition_candidates(
-    features: &[BTreeMap<String, String>],
+struct SplitPlan {
+    partitions: Vec<Vec<usize>>,
+    labels: BTreeSet<String>,
+    group_features: Vec<FeatureMap>,
+}
+
+fn mix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+fn value_hash(label_index: usize, value_id: u32) -> (u64, u64) {
+    let base = ((label_index as u64) << 32) ^ u64::from(value_id);
+    (
+        mix64(base ^ 0x243f_6a88_85a3_08d3),
+        mix64(base ^ 0x1319_8a2e_0370_7344),
+    )
+}
+
+fn feature_columns(
+    features: &[FeatureMap],
     labels: &BTreeSet<String>,
-) -> Vec<Vec<usize>> {
-    let mut groups: BTreeMap<Vec<Option<String>>, Vec<usize>> = BTreeMap::new();
-    for (index, feature) in features.iter().enumerate() {
-        let key: Vec<Option<String>> = labels
-            .iter()
-            .map(|label| feature.get(label).cloned())
-            .collect();
-        groups.entry(key).or_default().push(index);
+) -> (Vec<String>, Vec<Vec<u32>>) {
+    let label_names: Vec<String> = labels.iter().cloned().collect();
+    let mut columns = Vec::with_capacity(label_names.len());
+    for label in &label_names {
+        let mut value_ids: BTreeMap<Option<&str>, u32> = BTreeMap::new();
+        let mut column = Vec::with_capacity(features.len());
+        for feature in features {
+            let value = feature.get(label).map(Arc::as_ref);
+            let next_id = value_ids.len() as u32;
+            let id = *value_ids.entry(value).or_insert(next_id);
+            column.push(id);
+        }
+        columns.push(column);
     }
-    groups.into_values().collect()
+    (label_names, columns)
+}
+
+fn partition_exact_ids(
+    ids: &[Vec<u32>],
+    selected: &[usize],
+    candidate_count: usize,
+) -> Vec<Vec<usize>> {
+    let mut group_indices: HashMap<Vec<u32>, usize> = HashMap::with_capacity(candidate_count);
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (candidate, key) in (0..candidate_count).map(|candidate| {
+        let key: Vec<u32> = selected
+            .iter()
+            .map(|&label| ids[label][candidate])
+            .collect();
+        (candidate, key)
+    }) {
+        if let Some(&group) = group_indices.get(&key) {
+            groups[group].push(candidate);
+        } else {
+            let group = groups.len();
+            group_indices.insert(key, group);
+            groups.push(vec![candidate]);
+        }
+    }
+    groups
+}
+
+fn ids_equal_excluding(
+    ids: &[Vec<u32>],
+    selected: &[usize],
+    excluded: usize,
+    left: usize,
+    right: usize,
+) -> bool {
+    selected
+        .iter()
+        .filter(|&&label| label != excluded)
+        .all(|&label| ids[label][left] == ids[label][right])
+}
+
+fn partition_without_label(
+    ids: &[Vec<u32>],
+    hashes1: &[Vec<u64>],
+    hashes2: &[Vec<u64>],
+    selected: &[usize],
+    excluded: usize,
+    base_signatures: &[(u64, u64)],
+) -> Vec<Vec<usize>> {
+    let mut buckets: HashMap<(u64, u64), Vec<usize>> =
+        HashMap::with_capacity(base_signatures.len());
+    let mut reps: Vec<usize> = Vec::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for candidate in 0..base_signatures.len() {
+        let signature = (
+            base_signatures[candidate]
+                .0
+                .wrapping_sub(hashes1[excluded][candidate]),
+            base_signatures[candidate]
+                .1
+                .wrapping_sub(hashes2[excluded][candidate]),
+        );
+        let entry = buckets.entry(signature).or_default();
+        let mut found = None;
+        for &group in entry.iter() {
+            let rep = reps[group];
+            if ids_equal_excluding(ids, selected, excluded, rep, candidate) {
+                found = Some(group);
+                break;
+            }
+        }
+        match found {
+            Some(group) => groups[group].push(candidate),
+            None => {
+                let group = groups.len();
+                entry.push(group);
+                reps.push(candidate);
+                groups.push(vec![candidate]);
+            }
+        }
+    }
+    groups
 }
 
 fn choose_split_partition(
     candidates: &[SliceCandidate],
-    features: &[BTreeMap<String, String>],
-) -> Option<(Vec<Vec<usize>>, BTreeSet<String>)> {
+    features: &[FeatureMap],
+) -> Option<SplitPlan> {
     let all_labels: BTreeSet<String> = features
         .iter()
         .flat_map(|feature| feature.keys().cloned())
@@ -1218,19 +1348,82 @@ fn choose_split_partition(
     if labels.is_empty() {
         return None;
     }
-    let initial = partition_candidates(features, &labels);
+    let (label_names, ids) = feature_columns(features, &labels);
+    let initial = partition_exact_ids(
+        &ids,
+        &(0..label_names.len()).collect::<Vec<_>>(),
+        features.len(),
+    );
     if !initial
         .iter()
         .all(|group| group_is_valid_volume(candidates, group))
     {
         return None;
     }
+    let hashes1: Vec<Vec<u64>> = (0..label_names.len())
+        .map(|label| {
+            (0..features.len())
+                .map(|candidate| value_hash(label, ids[label][candidate]).0)
+                .collect()
+        })
+        .collect();
+    let hashes2: Vec<Vec<u64>> = (0..label_names.len())
+        .map(|label| {
+            (0..features.len())
+                .map(|candidate| value_hash(label, ids[label][candidate]).1)
+                .collect()
+        })
+        .collect();
+    // Keep one representative per equivalence class of identical partition
+    // columns; this collapses hostile sets of redundant dimensions at once.
+    let mut canonical: Vec<Vec<u32>> = Vec::with_capacity(label_names.len());
+    for column in &ids {
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut canonical_column = Vec::with_capacity(column.len());
+        for &value in column {
+            let next = remap.len() as u32;
+            canonical_column.push(*remap.entry(value).or_insert(next));
+        }
+        canonical.push(canonical_column);
+    }
+    let mut class_representative: HashMap<Vec<u32>, usize> = HashMap::new();
+    for label in 0..label_names.len() {
+        if let Some(&existing) = class_representative.get(&canonical[label]) {
+            let existing_rank = attribute_priority(&label_names[existing]);
+            let rank = attribute_priority(&label_names[label]);
+            let replace = rank < existing_rank
+                || (rank == existing_rank && label_names[label] > label_names[existing]);
+            if replace {
+                class_representative.insert(canonical[label].clone(), label);
+            }
+        } else {
+            class_representative.insert(canonical[label].clone(), label);
+        }
+    }
+    let mut representatives: Vec<usize> = class_representative.into_values().collect();
+    representatives.sort_unstable();
+    let mut selected = representatives;
+    let mut base_signatures: Vec<(u64, u64)> = (0..features.len())
+        .map(|candidate| {
+            let mut signature = (0u64, 0u64);
+            for &label in &selected {
+                signature.0 = signature.0.wrapping_add(hashes1[label][candidate]);
+                signature.1 = signature.1.wrapping_add(hashes2[label][candidate]);
+            }
+            signature
+        })
+        .collect();
     loop {
-        let mut best: Option<(usize, u32, String, BTreeSet<String>)> = None;
-        for label in &labels {
-            let mut reduced = labels.clone();
-            reduced.remove(label);
-            let partition = partition_candidates(features, &reduced);
+        let mut best: Option<(usize, u32, String, usize)> = None;
+        for (position, &label) in selected.iter().enumerate() {
+            let partition = partition_without_label(
+                &ids,
+                &hashes1,
+                &hashes2,
+                &selected,
+                label,
+                &base_signatures,
+            );
             if !partition
                 .iter()
                 .all(|group| group_is_valid_volume(candidates, group))
@@ -1238,43 +1431,204 @@ fn choose_split_partition(
                 continue;
             }
             let group_count = partition.len();
-            let rank = attribute_priority(label);
+            let label_name = &label_names[label];
+            let rank = attribute_priority(label_name);
             let better = match &best {
                 None => true,
                 Some((best_groups, best_rank, best_label, _)) => {
                     group_count < *best_groups
                         || (group_count == *best_groups
-                            && (rank > *best_rank || (rank == *best_rank && label < best_label)))
+                            && (rank > *best_rank
+                                || (rank == *best_rank && label_name < best_label)))
                 }
             };
             if better {
-                best = Some((group_count, rank, label.clone(), reduced));
+                best = Some((group_count, rank, label_name.clone(), position));
             }
         }
         match best {
-            Some((_, _, _, reduced)) => labels = reduced,
+            Some((_, _, _, position)) => {
+                let removed = selected.remove(position);
+                for candidate in 0..features.len() {
+                    base_signatures[candidate].0 = base_signatures[candidate]
+                        .0
+                        .wrapping_sub(hashes1[removed][candidate]);
+                    base_signatures[candidate].1 = base_signatures[candidate]
+                        .1
+                        .wrapping_sub(hashes2[removed][candidate]);
+                }
+            }
             None => break,
         }
     }
-    let partition = partition_candidates(features, &labels);
-    Some((partition, labels))
+    let partition = partition_exact_ids(&ids, &selected, features.len());
+    let selected_labels: BTreeSet<String> = selected
+        .iter()
+        .map(|&label| label_names[label].clone())
+        .collect();
+    let group_features = partition
+        .iter()
+        .filter_map(|group| group.first().map(|&index| features[index].clone()))
+        .collect();
+    Some(SplitPlan {
+        partitions: partition,
+        labels: selected_labels,
+        group_features,
+    })
 }
 
-fn group_description(labels: &BTreeSet<String>, feature: &BTreeMap<String, String>) -> String {
+fn parse_temporal_number(value: &str) -> Option<f64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+}
+
+fn temporal_key(candidate: &SliceCandidate) -> Vec<f64> {
+    let metadata = &candidate.metadata;
+    let mut key = Vec::new();
+    if let Some(value) = metadata.trigger_time {
+        key.push(value);
+    }
+    if let Some(value) = metadata.frame_reference_time {
+        key.push(value);
+    }
+    if let Some(value) = metadata
+        .acquisition_number
+        .as_deref()
+        .and_then(parse_temporal_number)
+    {
+        key.push(value);
+    }
+    if let Some(value) = metadata
+        .temporal_position_identifier
+        .as_deref()
+        .and_then(parse_temporal_number)
+    {
+        key.push(value);
+    }
+    if let Some(value) = metadata.temporal_position_index {
+        key.push(f64::from(value));
+    }
+    if let Some(value) = candidate.instance_number {
+        key.push(f64::from(value));
+    }
+    key
+}
+
+fn compare_temporal_keys(left: &[f64], right: &[f64]) -> std::cmp::Ordering {
+    left.iter()
+        .zip(right)
+        .map(|(&a, &b)| a.total_cmp(&b))
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or_else(|| left.len().cmp(&right.len()))
+}
+
+fn temporal_split_plan(candidates: &[SliceCandidate]) -> Option<SplitPlan> {
+    let first_orientation =
+        validated_orientation(&candidates.first()?.metadata.image_orientation).ok()?;
+    let mut projections = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let metadata = &candidate.metadata;
+        let orientation = validated_orientation(&metadata.image_orientation).ok()?;
+        if (0..3).any(|axis| {
+            (orientation.row[axis] - first_orientation.row[axis]).abs() > ORIENTATION_EPS
+                || (orientation.col[axis] - first_orientation.col[axis]).abs() > ORIENTATION_EPS
+        }) {
+            return None;
+        }
+        if !metadata
+            .image_position
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return None;
+        }
+        projections.push(dot(metadata.image_position, first_orientation.normal));
+    }
+    let keys: Vec<Vec<f64>> = candidates.iter().map(temporal_key).collect();
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by(|&a, &b| projections[a].total_cmp(&projections[b]));
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    let mut cluster_start = 0.0_f64;
+    for &index in &order {
+        if clusters
+            .last()
+            .is_some_and(|_| (projections[index] - cluster_start).abs() < DUPLICATE_EPS)
+        {
+            clusters.last_mut().expect("cluster exists").push(index);
+        } else {
+            cluster_start = projections[index];
+            clusters.push(vec![index]);
+        }
+    }
+    let max_multiplicity = clusters.iter().map(Vec::len).max().unwrap_or(0);
+    if max_multiplicity <= 1 {
+        return None;
+    }
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); max_multiplicity];
+    for mut cluster in clusters {
+        if cluster.len() > 1 {
+            cluster.sort_by(|&a, &b| {
+                compare_temporal_keys(&keys[a], &keys[b]).then_with(|| a.cmp(&b))
+            });
+            for pair in cluster.windows(2) {
+                if compare_temporal_keys(&keys[pair[0]], &keys[pair[1]])
+                    == std::cmp::Ordering::Equal
+                {
+                    return None;
+                }
+            }
+        }
+        for (rank, &index) in cluster.iter().enumerate() {
+            groups[rank].push(index);
+        }
+    }
+    groups.retain(|group| !group.is_empty());
+    if groups.len() < 2
+        || !groups
+            .iter()
+            .all(|group| group_is_valid_volume(candidates, group))
+    {
+        return None;
+    }
+    let labels = BTreeSet::from(["temporal_pass".to_string()]);
+    let group_features = (0..groups.len())
+        .map(|rank| {
+            let mut feature = FeatureMap::new();
+            feature.insert(
+                "temporal_pass".to_string(),
+                arc_text((rank + 1).to_string()),
+            );
+            feature
+        })
+        .collect();
+    Some(SplitPlan {
+        partitions: groups,
+        labels,
+        group_features,
+    })
+}
+
+fn group_description(labels: &BTreeSet<String>, feature: &FeatureMap) -> String {
     labels
         .iter()
         .map(|label| {
-            let value = feature.get(label).map(String::as_str).unwrap_or("<none>");
+            let value = feature.get(label).map(Arc::as_ref).unwrap_or("<none>");
             format!("{label}={value}")
         })
         .collect::<Vec<_>>()
         .join("; ")
 }
 
-fn group_canonical_key(labels: &BTreeSet<String>, feature: &BTreeMap<String, String>) -> String {
+fn group_canonical_key(labels: &BTreeSet<String>, feature: &FeatureMap) -> String {
     let mut canonical = String::new();
     for label in labels {
-        canonical.push_str(&format!("{label:?}={:?};", feature.get(label)));
+        canonical.push_str(&format!(
+            "{label:?}={:?};",
+            feature.get(label).map(Arc::as_ref)
+        ));
     }
     canonical
 }
@@ -1334,6 +1688,38 @@ fn ordered_sources(
         .collect())
 }
 
+fn ensure_volume_memory_budget(volume: &Volume) -> Result<(), Error> {
+    let samples_per_slice = volume
+        .rows
+        .checked_mul(volume.cols)
+        .ok_or_else(|| geometry_error("volume sample count overflow"))?;
+    let samples = samples_per_slice
+        .checked_mul(volume.slices)
+        .ok_or_else(|| geometry_error("volume sample count overflow"))?;
+    let sample_bytes = samples
+        .checked_mul(2)
+        .ok_or_else(|| geometry_error("volume memory requirement overflow"))?;
+    let metadata_bytes = volume
+        .slices
+        .checked_mul(
+            std::mem::size_of::<SliceData>()
+                + std::mem::size_of::<[f64; 3]>()
+                + std::mem::size_of::<[f64; 2]>()
+                + std::mem::size_of::<f64>(),
+        )
+        .ok_or_else(|| geometry_error("volume metadata memory requirement overflow"))?;
+    let required = sample_bytes
+        .checked_add(metadata_bytes)
+        .ok_or_else(|| geometry_error("volume memory requirement overflow"))?;
+    let budget = configured_decode_memory_budget()?;
+    if required > budget {
+        return Err(geometry_error(format!(
+            "volume decoded memory requirement {required} bytes exceeds the configured memory budget limit of {budget} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+        )));
+    }
+    Ok(())
+}
+
 fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>, Error> {
     if images.is_empty() {
         return Err(geometry_error("cannot assemble an empty series"));
@@ -1342,28 +1728,40 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
     if candidates.is_empty() {
         return Err(geometry_error("cannot assemble an empty series"));
     }
-    let features: Vec<BTreeMap<String, String>> = candidates
-        .iter()
-        .map(|candidate| candidate_features(candidate, images))
-        .collect();
     let all_indices: Vec<usize> = (0..candidates.len()).collect();
-    let (partitions, split_labels) = if group_is_valid_volume(&candidates, &all_indices) {
-        (vec![all_indices], None)
+    let plan = if group_is_valid_volume(&candidates, &all_indices) {
+        None
     } else {
-        match choose_split_partition(&candidates, &features) {
-            Some((partitions, labels)) => (partitions, Some(labels)),
-            None => (vec![all_indices], None),
+        let features: Vec<FeatureMap> = candidates
+            .iter()
+            .map(|candidate| candidate_features(candidate, images))
+            .collect();
+        let attribute_plan = choose_split_partition(&candidates, &features);
+        let temporal_plan = temporal_split_plan(&candidates);
+        match (attribute_plan, temporal_plan) {
+            (Some(attribute), Some(temporal))
+                if temporal.partitions.len() < attribute.partitions.len() =>
+            {
+                Some(temporal)
+            }
+            (Some(attribute), _) => Some(attribute),
+            (None, temporal) => temporal,
         }
+    };
+    let (partitions, split_labels, group_features) = match plan {
+        Some(plan) if plan.partitions.len() > 1 => {
+            (plan.partitions, Some(plan.labels), plan.group_features)
+        }
+        _ => (vec![all_indices], None, Vec::new()),
     };
     let split = partitions.len() > 1;
     let mut slots: Vec<Option<SliceCandidate>> = candidates.into_iter().map(Some).collect();
     let mut groups: Vec<Vec<SliceCandidate>> = Vec::with_capacity(partitions.len());
-    let mut group_features: Vec<BTreeMap<String, String>> = Vec::with_capacity(partitions.len());
-    for partition in &partitions {
-        let Some(&first_index) = partition.first() else {
+    for (partition_index, partition) in partitions.iter().enumerate() {
+        if partition.is_empty() {
             return Err(geometry_error("internal error: empty split partition"));
-        };
-        group_features.push(features[first_index].clone());
+        }
+        let _ = partition_index;
         let mut group = Vec::with_capacity(partition.len());
         for &index in partition {
             let candidate = slots[index]
@@ -1401,6 +1799,7 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
                 .collect();
             assemble_series_single(&synthetic)?
         };
+        ensure_volume_memory_budget(&volume)?;
         if split {
             let Some(labels) = &split_labels else {
                 return Err(geometry_error(
@@ -1428,7 +1827,7 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         Ok(groups.remove(0).volume)
     } else {
         Err(geometry_error(format!(
-            "series contains {} separate volumes; select one through the directory API",
+            "series contains {} separate volumes (for example split by orientation or other distinguishing attributes); select one through the directory API",
             groups.len()
         )))
     }

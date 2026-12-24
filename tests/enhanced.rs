@@ -26,7 +26,7 @@ const TAG_DIMENSION_INDEX_VALUES: Tag = (0x0020, 0x9157);
 const TAG_DIMENSION_ORGANIZATION_UID: Tag = (0x0020, 0x9164);
 const TAG_DIMENSION_INDEX_POINTER: Tag = (0x0020, 0x9165);
 const TAG_FUNCTIONAL_GROUP_POINTER: Tag = (0x0020, 0x9167);
-const TAG_DIMENSION_DESCRIPTION_LABEL: Tag = (0x0020, 0x9438);
+const TAG_DIMENSION_DESCRIPTION_LABEL: Tag = (0x0020, 0x9421);
 
 const TAG_SHARED_FG: Tag = (0x5200, 0x9229);
 const TAG_PER_FRAME_FG: Tag = (0x5200, 0x9230);
@@ -1314,4 +1314,184 @@ fn enhanced_metadata_only_many_frames_stays_bounded() {
     let volumes = series["series"].as_array().expect("series");
     assert_eq!(volumes.len(), 1);
     assert_eq!(volumes[0]["slices"], json!(256));
+}
+
+#[test]
+fn dimension_description_label_uses_ps36_tag_0020_9421() {
+    let syntax = TestSyntax::Explicit;
+    let mut spec = EnhancedSpec::new(syntax, "MR", 1, 1);
+    spec.series_uid = "1.2.3.7001.dimlabel".to_string();
+    spec.top_level_extra.push(dimension_index_sequence(
+        syntax,
+        &[("PhaseName", TAG_ACQUISITION_NUMBER, None)],
+    ));
+    spec.top_level_extra
+        .push(dimension_organization_sequence(syntax));
+    spec.frames = vec![vec![10], vec![20]];
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = vec![
+        vec![
+            plane_position(syntax, [0.0, 0.0, 0.0]),
+            frame_content(syntax, &[1], None, None),
+        ],
+        vec![
+            plane_position(syntax, [0.0, 0.0, 0.0]),
+            frame_content(syntax, &[2], None, None),
+        ],
+    ];
+    let dir = TempDir::new("dimension_label_tag");
+    dir.write("dimlabel.dcm", &spec.build());
+    let series = series_json(&dir);
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(
+        volumes.len(),
+        2,
+        "duplicate positions split by dimension: {series}"
+    );
+    for volume in volumes {
+        let description = volume["description"]
+            .as_str()
+            .expect("description")
+            .to_lowercase();
+        assert!(
+            description.contains("phasename"),
+            "DimensionDescriptionLabel (0020,9421) must be read: {description}"
+        );
+    }
+}
+
+#[test]
+fn review2_many_dimensions_split_cost_is_bounded() {
+    let syntax = TestSyntax::Explicit;
+    let dimensions: Vec<(String, Tag, Option<Tag>)> = (0..128)
+        .map(|index| (format!("dim{index}"), TAG_ACQUISITION_NUMBER, None))
+        .collect();
+    let dimension_refs: Vec<(&str, Tag, Option<Tag>)> = dimensions
+        .iter()
+        .map(|(label, tag, group)| (label.as_str(), *tag, *group))
+        .collect();
+    let mut spec = EnhancedSpec::new(syntax, "MR", 1, 1);
+    spec.series_uid = "1.2.3.7001.manydim".to_string();
+    spec.top_level_extra
+        .push(dimension_index_sequence(syntax, &dimension_refs));
+    spec.top_level_extra
+        .push(dimension_organization_sequence(syntax));
+    spec.frames = (0..800).map(|index| vec![index % 200]).collect();
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = (0..800)
+        .map(|frame| {
+            let values: Vec<u32> = (0..128).map(|_| frame as u32).collect();
+            vec![
+                plane_position(syntax, [0.0, 0.0, (frame % 8) as f64]),
+                frame_content(syntax, &values, None, None),
+            ]
+        })
+        .collect();
+    let dir = TempDir::new("many_dimensions_bound");
+    dir.write("manydim.dcm", &spec.build());
+    let start = std::time::Instant::now();
+    let series = series_json(&dir);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed.as_secs_f64() < 8.0,
+        "splitting 800 frames x 128 dimensions took {:.2}s",
+        elapsed.as_secs_f64()
+    );
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(volumes.len(), 800);
+}
+
+#[test]
+fn review2_shared_large_stack_id_is_not_copied_per_frame() {
+    let syntax = TestSyntax::Explicit;
+    let mut spec = EnhancedSpec::new(syntax, "CT", 1, 1);
+    spec.series_uid = "1.2.3.7001.sharedstack".to_string();
+    spec.frames = vec![vec![1]; 20_000];
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+        text(syntax, TAG_STACK_ID, "SH", &"S".repeat(60_000)),
+    ];
+    spec.per_frame_parts = (0..20_000)
+        .map(|frame| vec![plane_position(syntax, [0.0, 0.0, frame as f64])])
+        .collect();
+    let dir = TempDir::new("shared_large_stack");
+    let bytes = spec.build();
+    assert!(
+        bytes.len() < 2_000_000,
+        "hostile file size: {}",
+        bytes.len()
+    );
+    dir.write("shared.dcm", &bytes);
+    let start = std::time::Instant::now();
+    let series = series_json(&dir);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed.as_secs_f64() < 15.0,
+        "series with shared 60 kB StackID took {:.2}s",
+        elapsed.as_secs_f64()
+    );
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(volumes.len(), 1, "shared StackID volume: {series}");
+    assert_eq!(volumes[0]["slices"], json!(20_000));
+}
+
+#[test]
+fn review2_metadata_memory_budget_accounts_for_string_payloads() {
+    let syntax = TestSyntax::Explicit;
+    let mut spec = EnhancedSpec::new(syntax, "CT", 1, 1);
+    spec.series_uid = "1.2.3.7001.stringbudget".to_string();
+    spec.frames = vec![vec![1]; 128];
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = (0..128)
+        .map(|frame| {
+            let stack_id = format!("{:0>40000}", frame);
+            vec![
+                plane_position(syntax, [0.0, 0.0, frame as f64]),
+                frame_content(syntax, &[], Some(&stack_id), None),
+            ]
+        })
+        .collect();
+    let dir = TempDir::new("string_budget");
+    dir.write("strings.dcm", &spec.build());
+    let output = cli_voxel_with_env(
+        &["series".to_string(), dir_arg(dir.path())],
+        "VOXEL_DECODE_MEMORY_MB",
+        "4",
+    );
+    assert!(
+        output.status.success(),
+        "series failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("series JSON");
+    assert_eq!(
+        parsed["series"],
+        json!([]),
+        "metadata string payloads over budget must be rejected, not silently retained"
+    );
+    let skipped = parsed["skipped"].as_array().expect("skipped");
+    let reason = skipped
+        .iter()
+        .filter_map(|entry| entry["reason"].as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let reason = reason.to_lowercase();
+    assert!(
+        reason.contains("memory") && reason.contains("limit"),
+        "budget skip reason: {reason}"
+    );
 }

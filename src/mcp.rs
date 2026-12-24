@@ -347,6 +347,11 @@ fn render_metadata_json(
         mapping_json["slice_origins_mm"] =
             json!(mapping.slice_origins_mm.as_deref().unwrap_or(&[]));
         mapping_json["background_outside_data"] = json!(true);
+        if mapping.shear_corrected {
+            let formula = "virtual_mm = origin_axis_mm + col * column_step_mm + row * row_step_mm; locate the native slice index k (and interpolation weight) from virtual_mm along the slice axis (volume K) using slice_positions_mm; for each bracketing slice k, acquired_i = (virtual_mm[I] - slice_drift_mm[k][0]) / pixel_axis_spacing_mm.x and acquired_j = (virtual_mm[J] - slice_drift_mm[k][1]) / pixel_axis_spacing_mm.y, then blend acquired samples by the slice weight";
+            mapping_json["voxel_formula"] = json!(formula);
+            mapping_json["shear_fallback_formula"] = json!(formula);
+        }
     }
     let mut metadata_json = json!({
         "plane": plane.as_str(),
@@ -687,6 +692,7 @@ struct McpServer {
     max_volume_bytes: usize,
     max_cache_bytes: usize,
     cache_bytes: usize,
+    use_counter: u64,
 }
 
 struct CachedVolume {
@@ -694,6 +700,7 @@ struct CachedVolume {
     auto_window: Option<AutoWindow>,
     fingerprint: u64,
     bytes: usize,
+    last_used: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -883,13 +890,19 @@ impl McpServer {
         let dir = self.resolve_directory(directory)?;
         let fingerprint = directory_fingerprint(&dir)?;
         let key = (dir.clone(), series_uid.to_string());
-        if let Some(existing) = self.cache.get(&key)
-            && existing.fingerprint == fingerprint
-        {
-            return self
+        let hit = self
+            .cache
+            .get(&key)
+            .is_some_and(|existing| existing.fingerprint == fingerprint);
+        if hit {
+            self.use_counter = self.use_counter.wrapping_add(1);
+            let counter = self.use_counter;
+            let existing = self
                 .cache
                 .get_mut(&key)
-                .ok_or_else(|| "internal cache error".to_string());
+                .ok_or_else(|| "internal cache error".to_string())?;
+            existing.last_used = counter;
+            return Ok(existing);
         }
         if let Some(removed) = self.cache.remove(&key) {
             self.cache_bytes = self.cache_bytes.saturating_sub(removed.bytes);
@@ -908,6 +921,26 @@ impl McpServer {
                     bytes_to_mib(self.max_volume_bytes)
                 ));
             }
+            if estimated_bytes > self.max_cache_bytes {
+                return Err(format!(
+                    "volume cache memory budget exceeded: requested {:.2} MiB exceeds total cache limit {:.2} MiB",
+                    bytes_to_mib(estimated_bytes),
+                    bytes_to_mib(self.max_cache_bytes)
+                ));
+            }
+            while self.cache_bytes.saturating_add(estimated_bytes) > self.max_cache_bytes {
+                let Some(victim_key) = self
+                    .cache
+                    .iter()
+                    .min_by_key(|(_, cached)| cached.last_used)
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
+                if let Some(victim) = self.cache.remove(&victim_key) {
+                    self.cache_bytes = self.cache_bytes.saturating_sub(victim.bytes);
+                }
+            }
             let projected = self.cache_bytes.saturating_add(estimated_bytes);
             if projected > self.max_cache_bytes {
                 return Err(format!(
@@ -921,6 +954,8 @@ impl McpServer {
             selected
                 .load_native_slices(&all_slices)
                 .map_err(|err| err.to_string())?;
+            self.use_counter = self.use_counter.wrapping_add(1);
+            let last_used = self.use_counter;
             self.cache.insert(
                 key.clone(),
                 CachedVolume {
@@ -928,6 +963,7 @@ impl McpServer {
                     auto_window: None,
                     fingerprint,
                     bytes: estimated_bytes,
+                    last_used,
                 },
             );
             self.cache_bytes = projected;
@@ -1220,6 +1256,7 @@ pub fn serve_stdio_with_limits(
         max_volume_bytes,
         max_cache_bytes,
         cache_bytes: 0,
+        use_counter: 0,
     };
     let stdin = io::stdin();
     let stdout = io::stdout();

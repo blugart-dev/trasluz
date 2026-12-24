@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::dicom::jpeg_dct::{
     JpegDctInfo, decode_jpeg_dct_frames, decode_jpeg_dct_frames_selected, validate_jpeg_dct_frames,
@@ -97,22 +98,22 @@ pub struct FrameMetadata {
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
     pub dimension_index_values: Vec<u32>,
-    pub stack_id: Option<String>,
+    pub stack_id: Option<Arc<str>>,
     pub in_stack_position: Option<u32>,
     pub temporal_position_index: Option<u32>,
-    pub temporal_position_identifier: Option<String>,
-    pub acquisition_number: Option<String>,
+    pub temporal_position_identifier: Option<Arc<str>>,
+    pub acquisition_number: Option<Arc<str>>,
     pub effective_echo_time: Option<f64>,
     pub echo_time: Option<f64>,
-    pub echo_numbers: Option<String>,
+    pub echo_numbers: Option<Arc<str>>,
     pub inversion_time: Option<f64>,
     pub diffusion_b_value: Option<f64>,
     pub diffusion_gradient_orientation: Option<[f64; 3]>,
     pub frame_reference_time: Option<f64>,
     pub trigger_time: Option<f64>,
-    pub cardiac_cycle_position: Option<String>,
-    pub frame_type: Vec<String>,
-    pub image_type: Vec<String>,
+    pub cardiac_cycle_position: Option<Arc<str>>,
+    pub frame_type: Arc<[String]>,
+    pub image_type: Arc<[String]>,
 }
 
 /// One entry of the Enhanced DICOM DimensionIndexSequence (0020,9222).
@@ -192,7 +193,7 @@ const TAG_TRIGGER_TIME: Tag = (0x0018, 0x1060);
 const TAG_EFFECTIVE_ECHO_TIME: Tag = (0x0018, 0x9082);
 const TAG_DIFFUSION_B_VALUE: Tag = (0x0018, 0x9087);
 const TAG_DIFFUSION_GRADIENT_ORIENTATION: Tag = (0x0018, 0x9089);
-const TAG_CARDIAC_CYCLE_POSITION: Tag = (0x0018, 0x9116);
+const TAG_CARDIAC_CYCLE_POSITION: Tag = (0x0018, 0x9236);
 const TAG_ACQUISITION_NUMBER: Tag = (0x0020, 0x0012);
 const TAG_TEMPORAL_POSITION_IDENTIFIER: Tag = (0x0020, 0x0100);
 const TAG_STACK_ID: Tag = (0x0020, 0x9056);
@@ -204,7 +205,7 @@ const TAG_DIMENSION_INDEX_POINTER: Tag = (0x0020, 0x9165);
 const TAG_FUNCTIONAL_GROUP_POINTER: Tag = (0x0020, 0x9167);
 const TAG_DIMENSION_ORGANIZATION_SEQUENCE: Tag = (0x0020, 0x9221);
 const TAG_DIMENSION_INDEX_SEQUENCE: Tag = (0x0020, 0x9222);
-const TAG_DIMENSION_DESCRIPTION_LABEL: Tag = (0x0020, 0x9438);
+const TAG_DIMENSION_DESCRIPTION_LABEL: Tag = (0x0020, 0x9421);
 const TAG_FRAME_REFERENCE_TIME: Tag = (0x0054, 0x1300);
 const TAG_PIXEL_DATA: Tag = (0x7FE0, 0x0010);
 const TAG_MODALITY_LUT_SEQUENCE: Tag = (0x0028, 0x3000);
@@ -254,7 +255,7 @@ fn parse_error(message: impl Into<String>) -> Error {
     Error::Parse(message.into())
 }
 
-fn configured_decode_memory_budget() -> Result<usize, Error> {
+pub(crate) fn configured_decode_memory_budget() -> Result<usize, Error> {
     for name in DECODE_MEMORY_ENV_VARS {
         let Ok(text) = std::env::var(name) else {
             continue;
@@ -696,22 +697,22 @@ struct FunctionalGroup {
     window_center: Option<f64>,
     window_width: Option<f64>,
     dimension_index_values: Option<Vec<u32>>,
-    stack_id: Option<String>,
+    stack_id: Option<Arc<str>>,
     in_stack_position: Option<u32>,
     temporal_position_index: Option<u32>,
-    temporal_position_identifier: Option<String>,
-    acquisition_number: Option<String>,
+    temporal_position_identifier: Option<Arc<str>>,
+    acquisition_number: Option<Arc<str>>,
     effective_echo_time: Option<f64>,
     echo_time: Option<f64>,
-    echo_numbers: Option<String>,
+    echo_numbers: Option<Arc<str>>,
     inversion_time: Option<f64>,
     diffusion_b_value: Option<f64>,
     diffusion_gradient_orientation: Option<[f64; 3]>,
     frame_reference_time: Option<f64>,
     trigger_time: Option<f64>,
-    cardiac_cycle_position: Option<String>,
-    frame_type: Option<Vec<String>>,
-    image_type: Option<Vec<String>>,
+    cardiac_cycle_position: Option<Arc<str>>,
+    frame_type: Option<Arc<[String]>>,
+    image_type: Option<Arc<[String]>>,
 }
 
 impl FunctionalGroup {
@@ -1060,11 +1061,13 @@ fn parse_defined_element(
         }
         TAG_IMAGE_TYPE => {
             expect_vr(header, &[*b"CS"])?;
-            fields.top_descriptors.image_type = Some(decode_multi_text(value, "ImageType")?);
+            fields.top_descriptors.image_type =
+                Some(Arc::from(decode_multi_text(value, "ImageType")?));
         }
         TAG_FRAME_TYPE => {
             expect_vr(header, &[*b"CS"])?;
-            fields.top_descriptors.frame_type = Some(decode_multi_text(value, "FrameType")?);
+            fields.top_descriptors.frame_type =
+                Some(Arc::from(decode_multi_text(value, "FrameType")?));
         }
         TAG_ECHO_TIME => {
             expect_vr(header, &[*b"DS"])?;
@@ -1077,7 +1080,8 @@ fn parse_defined_element(
         }
         TAG_ECHO_NUMBERS => {
             expect_vr(header, &[*b"IS"])?;
-            fields.top_descriptors.echo_numbers = decode_optional_text(value, "EchoNumbers")?;
+            fields.top_descriptors.echo_numbers =
+                decode_optional_text(value, "EchoNumbers")?.map(Arc::from);
         }
         TAG_INVERSION_TIME => {
             expect_vr(header, &[*b"DS"])?;
@@ -1096,12 +1100,12 @@ fn parse_defined_element(
         TAG_ACQUISITION_NUMBER => {
             expect_vr(header, &[*b"IS"])?;
             fields.top_descriptors.acquisition_number =
-                decode_optional_text(value, "AcquisitionNumber")?;
+                decode_optional_text(value, "AcquisitionNumber")?.map(Arc::from);
         }
         TAG_TEMPORAL_POSITION_IDENTIFIER => {
             expect_vr(header, &[*b"IS"])?;
             fields.top_descriptors.temporal_position_identifier =
-                decode_optional_text(value, "TemporalPositionIdentifier")?;
+                decode_optional_text(value, "TemporalPositionIdentifier")?.map(Arc::from);
         }
         TAG_TEMPORAL_POSITION_INDEX => {
             expect_vr(header, &[*b"UL"])?;
@@ -1110,7 +1114,8 @@ fn parse_defined_element(
         }
         TAG_STACK_ID => {
             expect_vr(header, &[*b"SH"])?;
-            fields.top_descriptors.stack_id = decode_optional_text(value, "StackID")?;
+            fields.top_descriptors.stack_id =
+                decode_optional_text(value, "StackID")?.map(Arc::from);
         }
         TAG_IN_STACK_POSITION_NUMBER => {
             expect_vr(header, &[*b"UL"])?;
@@ -1134,7 +1139,7 @@ fn parse_defined_element(
         TAG_CARDIAC_CYCLE_POSITION => {
             expect_vr(header, &[*b"CS"])?;
             fields.top_descriptors.cardiac_cycle_position =
-                decode_optional_text(value, "CardiacCyclePosition")?;
+                decode_optional_text(value, "CardiacCyclePosition")?.map(Arc::from);
         }
         _ => {}
     }
@@ -1655,7 +1660,7 @@ fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> 
         }
         TAG_STACK_ID => {
             expect_vr(header, &[*b"SH"])?;
-            fg.stack_id = decode_optional_text(value, "StackID")?;
+            fg.stack_id = decode_optional_text(value, "StackID")?.map(Arc::from);
         }
         TAG_IN_STACK_POSITION_NUMBER => {
             expect_vr(header, &[*b"UL"])?;
@@ -1670,11 +1675,12 @@ fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> 
         TAG_TEMPORAL_POSITION_IDENTIFIER => {
             expect_vr(header, &[*b"IS"])?;
             fg.temporal_position_identifier =
-                decode_optional_text(value, "TemporalPositionIdentifier")?;
+                decode_optional_text(value, "TemporalPositionIdentifier")?.map(Arc::from);
         }
         TAG_ACQUISITION_NUMBER => {
             expect_vr(header, &[*b"IS"])?;
-            fg.acquisition_number = decode_optional_text(value, "AcquisitionNumber")?;
+            fg.acquisition_number =
+                decode_optional_text(value, "AcquisitionNumber")?.map(Arc::from);
         }
         TAG_EFFECTIVE_ECHO_TIME => {
             expect_vr(header, &[*b"FD"])?;
@@ -1686,7 +1692,7 @@ fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> 
         }
         TAG_ECHO_NUMBERS => {
             expect_vr(header, &[*b"IS"])?;
-            fg.echo_numbers = decode_optional_text(value, "EchoNumbers")?;
+            fg.echo_numbers = decode_optional_text(value, "EchoNumbers")?.map(Arc::from);
         }
         TAG_INVERSION_TIME => {
             expect_vr(header, &[*b"DS"])?;
@@ -1711,15 +1717,16 @@ fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> 
         }
         TAG_CARDIAC_CYCLE_POSITION => {
             expect_vr(header, &[*b"CS"])?;
-            fg.cardiac_cycle_position = decode_optional_text(value, "CardiacCyclePosition")?;
+            fg.cardiac_cycle_position =
+                decode_optional_text(value, "CardiacCyclePosition")?.map(Arc::from);
         }
         TAG_FRAME_TYPE => {
             expect_vr(header, &[*b"CS"])?;
-            fg.frame_type = Some(decode_multi_text(value, "FrameType")?);
+            fg.frame_type = Some(Arc::from(decode_multi_text(value, "FrameType")?));
         }
         TAG_IMAGE_TYPE => {
             expect_vr(header, &[*b"CS"])?;
-            fg.image_type = Some(decode_multi_text(value, "ImageType")?);
+            fg.image_type = Some(Arc::from(decode_multi_text(value, "ImageType")?));
         }
         _ => {}
     }
@@ -2238,9 +2245,92 @@ fn frame_metadata_from_group(
         frame_reference_time: fg.frame_reference_time,
         trigger_time: fg.trigger_time,
         cardiac_cycle_position: fg.cardiac_cycle_position.clone(),
-        frame_type: fg.frame_type.clone().unwrap_or_default(),
-        image_type: fg.image_type.clone().unwrap_or_default(),
+        frame_type: fg
+            .frame_type
+            .clone()
+            .unwrap_or_else(|| Arc::from(Vec::<String>::new())),
+        image_type: fg
+            .image_type
+            .clone()
+            .unwrap_or_else(|| Arc::from(Vec::<String>::new())),
     })
+}
+
+fn shared_text_bytes(text: &Option<Arc<str>>) -> usize {
+    text.as_deref().map_or(0, |value| value.len() + 32)
+}
+
+fn multi_text_bytes(values: &Option<Arc<[String]>>) -> usize {
+    values.as_deref().map_or(0, |items| {
+        32 + items.iter().map(|item| item.len() + 32).sum::<usize>()
+    })
+}
+
+fn functional_group_heap_bytes(fg: &FunctionalGroup) -> usize {
+    shared_text_bytes(&fg.stack_id)
+        + shared_text_bytes(&fg.temporal_position_identifier)
+        + shared_text_bytes(&fg.acquisition_number)
+        + shared_text_bytes(&fg.echo_numbers)
+        + shared_text_bytes(&fg.cardiac_cycle_position)
+        + multi_text_bytes(&fg.frame_type)
+        + multi_text_bytes(&fg.image_type)
+        + fg.dimension_index_values
+            .as_ref()
+            .map_or(0, |values| values.len() * 4 + 24)
+}
+
+fn raw_metadata_heap_bytes(fields: &RawFields, number_of_frames: usize) -> usize {
+    let mut bytes = std::mem::size_of::<FunctionalGroup>()
+        .saturating_mul(fields.per_frame_functional_groups.len() + 2)
+        .saturating_add(functional_group_heap_bytes(&fields.top_descriptors));
+    if let Some(shared) = &fields.shared_functional_groups {
+        bytes = bytes.saturating_add(functional_group_heap_bytes(shared));
+    }
+    let shared_dimension_values = fields
+        .shared_functional_groups
+        .as_ref()
+        .and_then(|fg| fg.dimension_index_values.as_ref())
+        .map_or(0, Vec::len);
+    for frame in &fields.per_frame_functional_groups {
+        bytes = bytes.saturating_add(functional_group_heap_bytes(frame));
+    }
+    for definition in &fields.dimension_indices {
+        bytes = bytes.saturating_add(
+            definition
+                .label
+                .as_deref()
+                .map_or(0, |label| label.len() + 32),
+        );
+        bytes = bytes.saturating_add(
+            definition
+                .organization_uid
+                .as_deref()
+                .map_or(0, |uid| uid.len() + 32),
+        );
+    }
+    // Resolved per-frame metadata clones dimension values into each frame, and
+    // the shared sequence values are cloned into each frame before resolution.
+    let cloned_dimension_values = fields
+        .per_frame_functional_groups
+        .iter()
+        .map(|frame| {
+            frame
+                .dimension_index_values
+                .as_ref()
+                .map_or(shared_dimension_values, Vec::len)
+        })
+        .sum::<usize>()
+        .max(shared_dimension_values.saturating_mul(number_of_frames));
+    bytes = bytes.saturating_add(cloned_dimension_values.saturating_mul(4 * 2));
+    bytes
+        .saturating_add(fields.series_uid.as_deref().map_or(0, |v| v.len() + 32))
+        .saturating_add(fields.modality.as_deref().map_or(0, |v| v.len() + 32))
+        .saturating_add(
+            fields
+                .series_description
+                .as_deref()
+                .map_or(0, |v| v.len() + 32),
+        )
 }
 
 fn resolve_enhanced_frames(
@@ -2392,9 +2482,12 @@ fn validate_image_fields(
         .ok_or_else(|| parse_error("decoded pixel memory requirement overflow"))?;
     let metadata_bytes = number_of_frames
         .checked_mul(std::mem::size_of::<FrameMetadata>())
+        .and_then(|bytes| bytes.checked_mul(2))
         .ok_or_else(|| parse_error("frame metadata memory requirement overflow"))?;
+    let extra_metadata_bytes = raw_metadata_heap_bytes(&fields, number_of_frames);
     let required_bytes = sample_bytes
         .checked_add(metadata_bytes)
+        .and_then(|bytes| bytes.checked_add(extra_metadata_bytes))
         .ok_or_else(|| parse_error("decoded memory requirement overflow"))?;
     if required_bytes > memory_budget_bytes {
         return Err(parse_error(format!(

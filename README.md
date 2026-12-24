@@ -58,15 +58,17 @@ Writes compact JSON to stdout:
 - Series are grouped by `SeriesInstanceUID` and listed in ascending UID order.
 - A source series that contains several volumes (for example enhanced MR with
   multiple echoes/b-values/dimensions, or classic series that interleave
-  multi-echo, diffusion, or dynamic phases at the same slice positions) is
-  split into separately selectable volumes instead of being mixed or refused as
-  duplicate slices. A series whose slices already have one consistent
+  multi-echo, diffusion, dynamic phases, or a classic 3-plane localizer with
+  different orientations at the same slice positions) is split into separately
+  selectable volumes instead of being mixed or refused as duplicate slices. A
+  series whose slices already have one consistent
   orientation and unique positions is kept as one volume with its original
   SeriesInstanceUID regardless of slice-varying attributes. Each split volume
   gets a stable derived UID
   `<original-uid>#<16-hex-hash>` and an optional JSON `description` field
   naming the distinguishing fields (echo, b-value, phase/acquisition,
-  orientation, frame type, non-spatial dimension values, and so on). A series
+  orientation, frame type, non-spatial dimension values, temporal pass, and so
+  on). A series
   that produces only one volume keeps its original UID and omits `description`,
   so existing classic output stays byte-identical. Selecting the original UID
   of a split series reports that it was split and lists the selectable derived
@@ -84,9 +86,9 @@ Writes compact JSON to stdout:
     are skipped with clear unsupported reasons.
    - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
      parsed series refused during assembly for geometry/format reasons
-     (inconsistent orientation such as a mixed localizer, irregular in-plane
-     offsets that do not fit a single gantry-tilt shear, duplicate slices with
-     no distinguishing volume dimension, inconsistent
+     (irregular in-plane offsets that do not fit a single gantry-tilt shear,
+     true duplicate slices within 0.01 mm with no distinguishing volume
+     dimension, inconsistent
      spacing/dimensions/modality, classic multi-frame files without per-frame
      geometry, etc.). Legacy multi-frame objects without per-frame positions
      (for example multi-frame ultrasound or XA) are skipped with a clear
@@ -303,7 +305,18 @@ Render JSON text includes:
   acquired voxel indices and reports true patient positions including that
   slice's drift. Corrected views map through the shear-corrected virtual grid;
   `voxel_affine_exact` is false there because converting virtual coordinates
-  back to acquired raw voxels involves the slice-dependent shear.
+  back to acquired raw voxels involves the slice-dependent shear. For
+  shear-corrected views the exact screen-to-acquired-voxel fallback (also
+  returned in `image_mapping.voxel_formula` and
+  `image_mapping.shear_fallback_formula`) is: compute
+  `virtual_mm = origin_axis_mm + col*column_step_mm + row*row_step_mm`, locate
+  the native slice index `k` (and interpolation weight) from `virtual_mm` along
+  the slice axis using `slice_positions_mm`, then for each bracketing slice `k`
+  compute `acquired_i = (virtual_mm[I] - slice_drift_mm[k][0]) /
+  pixel_axis_spacing_mm.x` and `acquired_j = (virtual_mm[J] -
+  slice_drift_mm[k][1]) / pixel_axis_spacing_mm.y`, and blend acquired samples
+  by the slice weight. Ignoring `slice_drift_mm` maps to the wrong acquired
+  voxels.
 
 Window names (case-insensitive; `soft_tissue`/`soft tissue` accepted):
 
@@ -354,7 +367,9 @@ directory (names, sizes, modification times) on every call: changes or
 removals invalidate and reload the volume instead of serving stale data.
 Decoded-volume memory is bounded per volume and in total (defaults 512 MiB and
 1024 MiB; configurable as above), returning a clear budget error before
-decoding an oversized volume. The server writes nothing to disk and makes no
+decoding an overly large individual volume. When the total cache is full, the
+least recently used volume is evicted to make room for a new volume instead of
+failing every subsequent load. The server writes nothing to disk and makes no
 network calls. It does not read or expose
 PatientName, PatientID, or PatientBirthDate tags; all responses avoid them.
 Every MCP error and result is sanitized so host filesystem paths at or above
@@ -391,29 +406,40 @@ clients; there is no authentication, TLS, or write tool.
   and `DiffusionGradientOrientation` `(0018,9089)` are binary `FD` doubles;
   `FrameReferenceTime` is `DS`; stack/temporal/position counters are `UL`;
   acquisition/temporal identifiers are `IS`. Explicit VR is checked against
-  the expected VR (legal `UN` remains accepted).
+  the expected VR (legal `UN` remains accepted). Tag constants are audited
+  against PS3.6, including `DimensionDescriptionLabel` `(0020,9421)` and
+  `CardiacCyclePosition` `(0018,9236)`.
 - Per-frame geometry, rescale, and window are used for each frame independently:
   probing, reslicing, and MIP apply the correct frame's slope/intercept and
   position. The parser exposes one `FrameMetadata` entry per frame and
   validates the `PerFrameFunctionalGroupsSequence` item count against
   `NumberOfFrames`; a mismatch is a clear parse/unsupported error.
 - A series is split only when it cannot be one volume: several slices share the
-  same position (duplicate slice locations) or orientations differ. If every
+  same position (slice locations within 0.01 mm are treated as the same
+  position) or orientations differ. If every
   slice has a unique position and consistent orientation, slice-varying
   attributes (`AcquisitionNumber`, `FrameReferenceTime`, etc.) never split the
   volume. When splitting is required, the coarsest distinguishing attribute
   set is chosen from non-spatial dimension index values (excluding
-  slice/in-stack dimensions), orientation (for enhanced frames), frame/image
+  slice/in-stack dimensions), orientation, frame/image
   type, echo, b-value and diffusion gradient, inversion/trigger/frame-reference
   times, acquisition/temporal/phase identifiers, and stack ID, preferring
   attributes that yield unique positions with fewer volumes (so a per-slice
-  acquisition counter does not shatter multi-echo volumes). Split UIDs are
+  acquisition counter does not shatter multi-echo volumes). When temporal
+  attributes vary per image (for example a different `TriggerTime` on every
+  image, or `AcquisitionNumber` changing per pass and bed), candidates are
+  ordered by position and temporal keys and the occurrence rank at each
+  position identifies the pass; 2 phases x 6 slices stay 2 volumes of 6 and
+  2 passes x 2 beds x 4 slices become 2 volumes of 8. The split search uses
+  integer feature columns/hashing and is bounded, so hostile many-dimension
+  input (800 frames x 128 dimensions) stays fast. Split UIDs are
   stable `<original-uid>#<16-hex-hash>` and each split volume carries a
   `description` of the selected distinguishing fields. Classic series that
   interleave multi-echo, diffusion, or dynamic/phase volumes at the same slice
-  positions are split the same way (orientation differences in classic files
-  remain refused as mixed orientations). True duplicate slices with no
-  distinguishing attribute are still refused.
+  positions are split the same way, and classic 3-plane localizers with
+  different orientations in one series split into one volume per orientation
+  (with `orientation` in the description). True duplicate slices within
+  0.01 mm with no distinguishing attribute are still refused.
 - Legacy multi-frame files without per-frame positions (for example
   multi-frame ultrasound or XA) are rejected/skipped with a clear
   multi-frame-without-positions unsupported reason instead of being guessed
@@ -428,8 +454,14 @@ clients; there is no authentication, TLS, or write tool.
   `VOXEL_DECODE_MEMORY_MB` (MiB; also accepted aliases `VOXEL_MAX_DECODE_MB`,
   `VOXEL_DECODE_MEMORY_BUDGET_MB`, `VOXEL_DECODE_BUDGET_MB`,
   `VOXEL_MAX_MEMORY_MB`). The budget accounts for the declared decoded raw
-  samples at 2 bytes each plus per-frame metadata and is checked before
-  allocating sample/frame buffers; the public full-image parser also checks the
+  samples at 2 bytes each, per-frame metadata, dimension-value vectors, and
+  string payloads such as a shared `StackID`; shared strings are
+  reference-counted rather than copied per frame, so a small file with many
+  frames and a long shared string stays bounded. The budget is checked before
+  allocating sample/frame buffers and is also enforced as a total assembled
+  volume budget across all files of a selected series (for `voxel series`,
+  `slice`, `mip`, and `probe`), not only per file. The public full-image
+  parser also checks the
   larger `Vec<i32>` output requirement. The library exposes
   `parse_dicom_with_memory_limit(data, bytes)` for an explicit per-call budget.
   Uncompressed PixelData is validated against its actual byte length in the
@@ -490,7 +522,9 @@ clients; there is no authentication, TLS, or write tool.
   frames split across fragments, and encapsulated Pixel Data with or without a
   Basic Offset Table. Decoded stream samples are then masked/sign-extended
   according to DICOM `BitsStored`/`HighBit`/`PixelRepresentation` (including
-  real-world P=16 codestreams carrying 12-bit stored samples). Colour or
+  real-world P=16 codestreams carrying 12-bit stored samples); when the
+  codestream precision is above `BitsStored`, values are kept at codestream
+  precision rather than silently masked. Colour or
   multi-component frames are rejected/skipped with a clear reason; baseline
   DCT, arithmetic, hierarchical, and other JPEG processes are rejected by the
   lossless syntax decoder.
@@ -515,13 +549,16 @@ clients; there is no authentication, TLS, or write tool.
   interruption coding, adaptive Golomb-Rice coding with the T.87 `limit`/`qbpp`
   parameters, `0xFF` 7-bit bitstream escaping, SOS NEAR parameter (`.80`
   requires NEAR=0; `.81` reconstructs near-lossless values), LSE type-1 coding
-  parameter overrides (zero fields use T.87 defaults), multi-frame bitstreams,
+  parameter overrides (zero fields use T.87 defaults), non-default MAXVAL
+  reduced modulo MAXVAL+1 as specified by T.87, multi-frame bitstreams,
   frames split across fragments, and encapsulated Pixel Data with or without a
   Basic Offset Table. Development cross-checks against ffmpeg's JPEG-LS
   encoder/decoder for 8-bit and 16-bit, lossless and near-lossless (NEAR=1,2)
   streams matched exactly. Colour/multi-component, subsampling, interleaving,
   mapping/palette LSE types, point transform, DNL zero-height frames, and
-  nonzero DRI restart intervals are rejected with clear reasons.
+  nonzero DRI restart intervals are rejected with clear reasons. As with JPEG
+  Lossless, codestream precision above `BitsStored` preserves the codestream
+  values instead of masking them.
 - **Lossy compression labelling:** images using JPEG Baseline (`.50`), JPEG
   Extended Sequential (`.51`), or JPEG-LS Near-Lossless (`.81`) add a volume
   warning such as
@@ -542,9 +579,13 @@ clients; there is no authentication, TLS, or write tool.
   spacing with a 0.01 mm rounding allowance), so rounded valid oblique/GE
   stacks assemble. Irregular offsets that no single shear explains are
   refused with a clear gantry-tilt/shear error. Inconsistent geometry,
-  spacing, dimensions, orientation, or modality are refused (a
-  mixed-orientation 3-plane localizer reports mixed orientations, not a
-  spacing hint error). Enhanced multi-frame objects with per-frame/shared
+  spacing, dimensions, orientation, or modality are refused unless the
+  series can be split into valid orientation/distinguishing-attribute volumes
+  (a classic 3-plane localizer splits by orientation instead of being
+  refused as a mixed-orientation series). Slice positions within 0.01 mm are
+  treated as the same position for duplicate detection and splitting; true
+  duplicates with no distinguishing attribute are refused. Enhanced
+  multi-frame objects with per-frame/shared
   functional groups are rejected with an explicit multi-frame-not-supported
   reason rather than “missing PixelSpacing”.
 - **Gaps:** the nominal slice spacing uses `SpacingBetweenSlices` when
@@ -597,9 +638,12 @@ clients; there is no authentication, TLS, or write tool.
     footprints so no data is cropped. Points outside every acquired slice's
     in-plane footprint are shown as background `0` and are never treated as
     data (MIP maxima skip invalid samples instead of clamping/using
-    background). Coronal/sagittal slice indices/ranges, canonical ordering,
-    and screen orientation rules stay as documented; native axial slice
-    indices remain the sorted acquired slices.
+    background). For planes whose normal is the in-plane drift axis, the
+    coronal/sagittal slice index range is the virtual grid extent covering the
+    whole sheared footprint (not the smaller native row/column count), and
+    slices sample virtual plane centers aligned with the corrected grid;
+    canonical ordering and screen orientation rules stay as documented.
+    Native axial slice indices remain the sorted acquired slices.
   - `probe` values and ROI statistics always use the untouched acquired native
     slices; `probe.patient_mm` and oblique/native-slice mappings include the
     true per-slice origin drift. Non-tilted volumes take the original
@@ -690,9 +734,11 @@ the CLI PNG pin test.
   geometry are refused by volume assembly. The parser exposes at most 65,535
   frames, at most 16,777,216 samples per individual frame, and a
   configurable total decoded-memory budget (default 2 GiB at 2 bytes per
-  compact raw sample plus per-frame metadata; see the limits above). A file
-  whose declared decoded size exceeds the configured budget is rejected with a
-  clear budget/limit error before sample allocation; increase
+  compact raw sample plus per-frame metadata and metadata string payloads; see
+  the limits above). The same budget bounds the total assembled volume across
+  all files in a CLI `series`/`slice`/`mip`/`probe` selection. A file or
+  volume whose required memory exceeds the configured budget is rejected with
+  a clear budget/limit error before allocation; increase
   `VOXEL_DECODE_MEMORY_MB` if a legitimate very large study needs more.
 - **DICOM structure:** `DICOMDIR` is not interpreted (it is reported as a
   skipped file), there is no recursive directory traversal (subdirectories are
@@ -712,7 +758,9 @@ the CLI PNG pin test.
   of slice origins with consistent orientation is supported (warned with tilt
   angle, with corrected coronal/sagittal/MIP views); irregular offsets that no
   single shear explains are refused, not corrected. Duplicate slices
-  are refused, not resolved. In directory scans these series-level refusals
+  (within 0.01 mm, with no distinguishing attribute) are refused, not
+  resolved; slices with temporal/dimension differences split into separate
+  volumes. In directory scans these series-level refusals
   appear in `skipped` with the UID and reason, and selecting that UID fails
   with the same reason. Missing slices are warned about and interpolated
   across, not reconstructed; a uniformly sparse or single-slice stack cannot
@@ -729,7 +777,9 @@ the CLI PNG pin test.
   correction models a single linear shear of slice origins with consistent
   orientation; it is not a general non-affine motion correction, and pixels
   outside acquired slice footprints are background rather than extrapolated
-  data. Native axial slices are never shear-resampled.
+  data. Native axial slices are never shear-resampled. Shear-corrected
+  screen-to-voxel fallback mapping requires the per-slice drift formula
+  documented in the MCP mapping section; `voxel_affine_exact` is false there.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
   malformed RLE/JPEG/JPEG-LS, bad JPEG Huffman tables and DQT/DHT/LSE/SOS

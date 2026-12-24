@@ -585,6 +585,7 @@ fn decode_scan(
     let mut current_row = vec![0u16; width];
     let initial_predictor =
         1i32 << (usize::from(frame.precision) - usize::from(scan.point_transform) - 1);
+    let output_bits = info.bits_stored.max(u16::from(frame.precision));
     let mut bits = BitReader::new(data, start);
     let interval = usize::from(restart_interval);
     let mut sample_index = 0usize;
@@ -622,7 +623,7 @@ fn decode_scan(
             let transformed = reconstructed as u16;
             current_row[x] = transformed;
             let shifted = (u32::from(transformed) << usize::from(scan.point_transform)) & 0xFFFF;
-            output.push(decode_sample(shifted, info.bits_stored, info.signed));
+            output.push(decode_sample(shifted, output_bits, info.signed));
             sample_index += 1;
             if x + 1 == width {
                 std::mem::swap(&mut previous_row, &mut current_row);

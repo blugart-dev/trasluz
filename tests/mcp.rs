@@ -1799,7 +1799,8 @@ fn mcp_cache_revalidates_folder_changes_and_enforces_memory_budgets() {
     );
     volume_limited.finish();
 
-    // Cache budget: each 384x384x1 volume is 0.5625 MiB; two exceed 1 MiB.
+    // Cache budget: each 384x384x1 volume is 0.5625 MiB; a new volume must
+    // evict the least recently used cached volume instead of failing.
     let mut cache_limited = Session::start_with_args(
         root.path(),
         &["--max-volume-mb", "2", "--max-cache-mb", "1"],
@@ -1822,13 +1823,9 @@ fn mcp_cache_revalidates_folder_changes_and_enforces_memory_budgets() {
             "x": 0, "y": 0, "z": 0
         }),
     );
-    assert_tool_error(&two);
-    let message = content_text(&two).to_lowercase();
     assert!(
-        message.contains("cache")
-            && (message.contains("budget") || message.contains("limit"))
-            && message.contains("memory"),
-        "cache budget message: {message}"
+        two.get("isError").is_none(),
+        "second volume should evict first instead of failing: {two:?}"
     );
     let still_one = cache_limited.call_tool(
         "probe_voxel",
@@ -1840,6 +1837,64 @@ fn mcp_cache_revalidates_folder_changes_and_enforces_memory_budgets() {
     );
     assert!(still_one.get("isError").is_none());
     cache_limited.finish();
+}
+
+#[test]
+fn review2_mcp_cache_evicts_least_recently_used_volume() {
+    let root = TempDir::new("review2_mcp_lru");
+    let mut uids = Vec::new();
+    for (name, dir_name) in [("A", "a"), ("B", "b"), ("C", "c")] {
+        let uid = format!("1.2.3.7001.lru.{name}");
+        write_series(
+            &root,
+            &format!("{dir_name}/volume"),
+            &uid,
+            "CT",
+            320,
+            320,
+            1,
+            [1.0, 1.0],
+            1.0,
+            |x, y, _| ((x + y) % 101) as i32,
+        );
+        uids.push(uid);
+    }
+    let mut session = Session::start_with_args(
+        root.path(),
+        &["--max-volume-mb", "1", "--max-cache-mb", "1"],
+    );
+    session.initialize();
+    let probe = |session: &mut Session, dir_name: &str, uid: &str| {
+        session.call_tool(
+            "probe_voxel",
+            json!({
+                "directory": dir_name,
+                "series_uid": uid,
+                "x": 0, "y": 0, "z": 0
+            }),
+        )
+    };
+    // A and B both fit (2 * 0.39 MiB < 1 MiB).
+    for (dir_name, uid) in [("a", &uids[0]), ("b", &uids[1])] {
+        let response = probe(&mut session, dir_name, uid);
+        assert!(
+            response.get("isError").is_none(),
+            "{dir_name}: {response:?}"
+        );
+    }
+    // Touch A so B is least recently used.
+    let response = probe(&mut session, "a", &uids[0]);
+    assert!(response.get("isError").is_none(), "touch A: {response:?}");
+    // Loading C must evict B, not fail.
+    let response = probe(&mut session, "c", &uids[2]);
+    assert!(response.get("isError").is_none(), "load C: {response:?}");
+    // A was the most recently used and must still load cleanly too.
+    let response = probe(&mut session, "a", &uids[0]);
+    assert!(
+        response.get("isError").is_none(),
+        "A after LRU: {response:?}"
+    );
+    session.finish();
 }
 
 #[test]
@@ -2065,5 +2120,86 @@ fn mcp_render_metadata_and_list_series_warn_for_lossy_compression() {
             "{tool} metadata warnings: {warnings:?}"
         );
     }
+    session.finish();
+}
+
+#[test]
+fn review2_shear_corrected_mapping_documents_per_slice_drift_fallback() {
+    let root = TempDir::new("review2_shear_mapping");
+    let uid = "1.2.3.7001.7";
+    for k in 0..3usize {
+        let rows = 2usize;
+        let cols = 3usize;
+        let mut samples = vec![50; rows * cols];
+        if k == 2 {
+            samples[1] = 200; // raw i=1, j=0 on slice 2
+        }
+        let mut spec = explicit_spec(
+            uid,
+            rows as u16,
+            cols as u16,
+            samples,
+            [1.0, 1.0],
+            [0.0, 0.5 * k as f64, k as f64],
+        );
+        spec.slice_spacing_hint = Some(1.0);
+        root.write(&format!("shear/{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+    let result = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "shear",
+            "series_uid": uid,
+            "plane": "coronal",
+            "index": 1,
+            "window": "127.5,255"
+        }),
+    );
+    assert!(result.get("isError").is_none(), "render error: {result:?}");
+    let (meta, png) = content_png(&result);
+    let (width, height, pixels) = decode_png(&png);
+    assert_eq!((width, height), (3, 3));
+    let mapping = &meta["image_mapping"];
+    assert_eq!(mapping["shear_corrected"], json!(true));
+    let formula = mapping["voxel_formula"]
+        .as_str()
+        .or_else(|| mapping["shear_fallback_formula"].as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    assert!(
+        formula.contains("slice_drift_mm") && formula.contains("acquired"),
+        "documented shear fallback must include per-slice drift: {mapping}"
+    );
+    assert_eq!(
+        pixels[1], 200,
+        "rendered pixel at col=1,row=0 comes from acquired raw (i=1,j=0,k=2)"
+    );
+    // Apply the documented shear fallback for screen pixel (col=1,row=0).
+    let origin = mapping["origin_axis_mm"].as_array().unwrap();
+    let col_step = mapping["column_step_mm"].as_array().unwrap();
+    let row_step = mapping["row_step_mm"].as_array().unwrap();
+    let drift = mapping["slice_drift_mm"].as_array().unwrap();
+    let z = [0.0, 1.0, 2.0];
+    let virtual_mm: Vec<f64> = (0..3)
+        .map(|axis| {
+            origin[axis].as_f64().unwrap()
+                + 1.0 * col_step[axis].as_f64().unwrap()
+                + 0.0 * row_step[axis].as_f64().unwrap()
+        })
+        .collect();
+    let k = (0..2)
+        .find(|&k| virtual_mm[2] >= z[k] - 1e-9 && virtual_mm[2] <= z[k + 1] + 1e-9)
+        .unwrap_or(2);
+    let k = if (virtual_mm[2] - z[k + 1]).abs() < 1e-9 {
+        k + 1
+    } else {
+        k
+    };
+    let acquired_i = (virtual_mm[0] - drift[k][0].as_f64().unwrap()) / 1.0;
+    let acquired_j = (virtual_mm[1] - drift[k][1].as_f64().unwrap()) / 1.0;
+    assert!((acquired_i - 1.0).abs() < 1e-9, "acquired i={acquired_i}");
+    assert!((acquired_j - 0.0).abs() < 1e-9, "acquired j={acquired_j}");
     session.finish();
 }

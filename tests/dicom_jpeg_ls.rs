@@ -500,3 +500,46 @@ fn jpegls_lse_defaults_and_unsupported_scan_options() {
         );
     }
 }
+
+#[test]
+fn jpegls_precision_above_bits_stored_is_refused_or_preserves_values() {
+    let samples: Vec<u16> = vec![0xABC, 0xFFF, 0x100, 0x800, 0x011, 0xFED];
+    let stream = encode(3, 2, 12, 0, &samples);
+    let spec = jls_image_spec(2, 3, 16, 8, 0, 1);
+    match parse_stream(&spec, TS_JPEG_LS_LOSSLESS, &stream) {
+        Ok(decoded) => {
+            let expected: Vec<i32> = samples.iter().map(|&v| i32::from(v)).collect();
+            assert_eq!(
+                decoded, expected,
+                "precision 12 JPEG-LS samples must not be silently masked to BitsStored 8"
+            );
+        }
+        Err(err) => {
+            let message = err.to_string().to_lowercase();
+            assert!(
+                message.contains("precision") && message.contains("bits"),
+                "refusal should name precision/BitsStored: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn jpegls_lossless_non_power_of_two_maxval_reduces_modulo_maxval_plus_one() {
+    let samples: Vec<u16> = vec![0, 200, 199, 150, 128, 64, 1, 77, 100, 12, 199, 0];
+    let stream = encode_jpegls_jpeg_with_maxval(
+        &JlsJpegSpec {
+            width: 4,
+            height: 3,
+            precision: 8,
+            near: 0,
+            samples: &samples,
+        },
+        200,
+    );
+    let spec = jls_image_spec(3, 4, 8, 8, 0, 1);
+    let decoded = parse_stream(&spec, TS_JPEG_LS_LOSSLESS, &stream)
+        .expect("MAXVAL=200 JPEG-LS lossless stream");
+    let expected: Vec<i32> = samples.iter().map(|&v| i32::from(v)).collect();
+    assert_eq!(decoded, expected);
+}

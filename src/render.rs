@@ -536,6 +536,7 @@ fn image_mapping(
     geometry: &Geometry,
     config: &PlaneConfig,
     native_index: Option<usize>,
+    fixed_normal_mm: Option<f64>,
 ) -> ImageMapping {
     let tilt = volume.gantry_tilt.as_ref();
     let s = geometry.s;
@@ -545,7 +546,9 @@ fn image_mapping(
     let v_step = if config.v_sign >= 0.0 { s } else { -s };
     let (normal_origin, normal_projection, fixed_normal_voxel_index) = match native_index {
         Some(index) => (
-            axis_center_coordinate(volume, geometry, config.normal_axis, index),
+            fixed_normal_mm.unwrap_or_else(|| {
+                axis_center_coordinate(volume, geometry, config.normal_axis, index)
+            }),
             "slice",
             Some(index),
         ),
@@ -860,7 +863,15 @@ fn canonical_plane_native_index(
     plane: Plane,
     index: usize,
 ) -> Result<usize, Error> {
-    let count = geometry.counts[config.normal_axis];
+    let count = if geometry.shear_corrected && config.normal_axis != AXIS_K {
+        output_dim(
+            geometry.upper[config.normal_axis] - geometry.lower[config.normal_axis],
+            geometry.s,
+            "plane normal",
+        )?
+    } else {
+        geometry.counts[config.normal_axis]
+    };
     if index >= count {
         return Err(render_error(format!(
             "{} index {index} is out of range 0..{count}",
@@ -878,6 +889,21 @@ fn canonical_plane_native_index(
         Ok(index)
     } else {
         Ok(count - 1 - index)
+    }
+}
+
+fn virtual_normal_coordinate(
+    geometry: &Geometry,
+    config: &PlaneConfig,
+    plane: Plane,
+    index: usize,
+) -> f64 {
+    let (normal_patient, _, _, _, _) = plane_definition(plane);
+    let component = geometry.axes[config.normal_axis][normal_patient];
+    if component >= 0.0 {
+        geometry.lower[config.normal_axis] + (index as f64 + 0.5) * geometry.s
+    } else {
+        geometry.upper[config.normal_axis] - (index as f64 + 0.5) * geometry.s
     }
 }
 
@@ -1246,7 +1272,7 @@ fn render_slice_sheared(
     volume: &Volume,
     geometry: &Geometry,
     config: &PlaneConfig,
-    native_index: usize,
+    fixed_normal: f64,
     window: Window,
 ) -> Result<RenderedImage, Error> {
     let total = checked_pixel_count(config.width, config.height)?;
@@ -1256,7 +1282,6 @@ fn render_slice_sheared(
         .data
         .iter()
         .all(|slice| slice.raw.len() == expected_samples);
-    let fixed_normal = axis_center_coordinate(volume, geometry, config.normal_axis, native_index);
     let h_coordinates: Vec<f64> = (0..config.width)
         .map(|col| screen_axis_coordinate(geometry, config.h_axis, col, config.h_sign))
         .collect();
@@ -1345,11 +1370,12 @@ fn render_slice_with_geometry(
     window: Window,
     geometry: &Geometry,
     config: &PlaneConfig,
-) -> Result<(RenderedImage, usize), Error> {
+) -> Result<(RenderedImage, usize, f64), Error> {
     let native_index = canonical_plane_native_index(geometry, config, plane, index)?;
     if geometry.shear_corrected {
-        let image = render_slice_sheared(volume, geometry, config, native_index, window)?;
-        return Ok((image, native_index));
+        let fixed_normal = virtual_normal_coordinate(geometry, config, plane, index);
+        let image = render_slice_sheared(volume, geometry, config, fixed_normal, window)?;
+        return Ok((image, native_index, fixed_normal));
     }
     let total = checked_pixel_count(config.width, config.height)?;
     let expected_samples = volume.rows * volume.cols;
@@ -1392,6 +1418,7 @@ fn render_slice_with_geometry(
             pixels,
         },
         native_index,
+        fixed,
     ))
 }
 
@@ -1512,7 +1539,8 @@ pub fn render_slice(
     validate_window(window)?;
     let geometry = prepare_geometry_for_render(volume, plane, false)?;
     let config = plane_config(&geometry, plane)?;
-    let (image, _) = render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
+    let (image, _, _) =
+        render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
     Ok(image)
 }
 
@@ -1535,12 +1563,18 @@ pub(crate) fn render_slice_capped(
     validate_window(window)?;
     let base_geometry = prepare_geometry_for_render(volume, plane, false)?;
     let base_config = plane_config(&base_geometry, plane)?;
-    let (native_image, native_index) =
+    let (native_image, native_index, fixed_normal) =
         render_slice_with_geometry(volume, plane, index, window, &base_geometry, &base_config)?;
     if base_config.width <= max_size && base_config.height <= max_size {
         return Ok((
             native_image,
-            render_metadata(volume, &base_geometry, &base_config, Some(native_index)),
+            render_metadata(
+                volume,
+                &base_geometry,
+                &base_config,
+                Some(native_index),
+                Some(fixed_normal),
+            ),
         ));
     }
     let (target_geometry, target_config) = capped_geometry(volume, plane, false, max_size)?;
@@ -1553,7 +1587,13 @@ pub(crate) fn render_slice_capped(
     );
     Ok((
         image,
-        render_metadata(volume, &target_geometry, &target_config, Some(native_index)),
+        render_metadata(
+            volume,
+            &target_geometry,
+            &target_config,
+            Some(native_index),
+            Some(fixed_normal),
+        ),
     ))
 }
 
@@ -1562,11 +1602,12 @@ fn render_metadata(
     geometry: &Geometry,
     config: &PlaneConfig,
     native_index: Option<usize>,
+    fixed_normal_mm: Option<f64>,
 ) -> RenderMetadata {
     RenderMetadata {
         mm_per_pixel: geometry.s,
         screen_edges: screen_edges(geometry, config),
-        image_mapping: image_mapping(volume, geometry, config, native_index),
+        image_mapping: image_mapping(volume, geometry, config, native_index, fixed_normal_mm),
     }
 }
 
@@ -1583,7 +1624,7 @@ pub(crate) fn render_mip_capped(
     if base_config.width <= max_size && base_config.height <= max_size {
         return Ok((
             native_image,
-            render_metadata(volume, &base_geometry, &base_config, None),
+            render_metadata(volume, &base_geometry, &base_config, None, None),
         ));
     }
     let (target_geometry, target_config) = capped_geometry(volume, plane, true, max_size)?;
@@ -1596,7 +1637,7 @@ pub(crate) fn render_mip_capped(
     );
     Ok((
         image,
-        render_metadata(volume, &target_geometry, &target_config, None),
+        render_metadata(volume, &target_geometry, &target_config, None, None),
     ))
 }
 

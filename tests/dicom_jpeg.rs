@@ -260,6 +260,37 @@ fn lossless_point_transform_and_signed_storage() {
 }
 
 #[test]
+fn lossless_precision_above_bits_stored_is_refused_or_preserves_values() {
+    let samples: Vec<u16> = vec![0x0ABC, 0x0FFF, 0x0100, 0x0800, 0x0011, 0x0FED];
+    let stream = encode_lossless_jpeg(&LosslessJpegSpec {
+        width: 3,
+        height: 2,
+        precision: 12,
+        predictor: 1,
+        point_transform: 0,
+        restart_interval: 0,
+        samples: &samples,
+    });
+    let spec = jpeg_image_spec(2, 3, 16, 8, 0, 1);
+    match parse_single_stream(&spec, TS_JPEG_LOSSLESS_P14, stream) {
+        Ok(decoded) => {
+            let expected: Vec<i32> = samples.iter().map(|&v| i32::from(v)).collect();
+            assert_eq!(
+                decoded, expected,
+                "precision 12 codestream samples must not be silently masked to BitsStored 8"
+            );
+        }
+        Err(err) => {
+            let message = err.to_string().to_lowercase();
+            assert!(
+                message.contains("precision") && message.contains("bits"),
+                "refusal should name precision/BitsStored: {message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lossless_category_16_difference_and_ff00_stuffing() {
     // First pixel = 0 with initial predictor 32768 gives a category-16
     // difference (-32768 modulo 2^16), carried with no extra bits.

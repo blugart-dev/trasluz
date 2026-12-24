@@ -735,16 +735,19 @@ fn decode_runterm(
 }
 
 fn apply_near_and_level(prediction: i64, state: &JlsState) -> i32 {
+    let maxval = i64::from(state.maxval);
     let mut value = prediction;
     if state.near != 0 {
         if value < -i64::from(state.near) {
             value += i64::from(state.range) * i64::from(state.twonear);
-        } else if value > i64::from(state.maxval) + i64::from(state.near) {
+        } else if value > maxval + i64::from(state.near) {
             value -= i64::from(state.range) * i64::from(state.twonear);
         }
-        value = value.clamp(0, i64::from(state.maxval));
+        value = value.clamp(0, maxval);
+    } else {
+        value = value.rem_euclid(maxval + 1);
     }
-    (value & i64::from(state.maxval)) as i32
+    value as i32
 }
 
 fn decode_line(
@@ -873,6 +876,7 @@ fn decode_scan(
     let mut current_row = vec![0i32; width];
     let mut last2 = 0i32;
     let mut bits = BitReader::new(data, start);
+    let output_bits = info.bits_stored.max(u16::from(frame.precision));
     for y in 0..height {
         let old_first = previous_row[0];
         decode_line(
@@ -883,8 +887,7 @@ fn decode_scan(
             last2,
         )?;
         for x in 0..width {
-            output[y * width + x] =
-                decode_sample(current_row[x] as u32, info.bits_stored, info.signed);
+            output[y * width + x] = decode_sample(current_row[x] as u32, output_bits, info.signed);
         }
         last2 = old_first;
         std::mem::swap(&mut previous_row, &mut current_row);

@@ -945,3 +945,51 @@ fn sheared_coronal_interpolates_along_columns_and_masks_background() {
     assert_eq!(&image.pixels[0..4], &[20, 60, 150, 200]);
     assert_eq!(&image.pixels[12..16], &[20, 100, 200, 0]);
 }
+
+#[test]
+fn review2_sheared_slice_index_range_covers_drift_axis_extent() {
+    for (plane, drift_row, drift_col) in [(Plane::Coronal, 0.0, 0.5), (Plane::Sagittal, 0.5, 0.0)] {
+        let rows = 2usize;
+        let cols = 2usize;
+        let make_slice = |z: f64, bright: bool| {
+            let mut samples = vec![10; rows * cols];
+            if bright {
+                // Raw row 1 / column 1 is the anatomy that sits furthest along
+                // the drift direction at the last slice.
+                samples[rows * cols - 1] = 200;
+            }
+            let mut slice = spec(
+                rows as u16,
+                cols as u16,
+                samples,
+                [1.0, 1.0],
+                [drift_row * z, drift_col * z, z],
+            );
+            slice.slice_spacing_hint = Some(2.0);
+            slice
+        };
+        let volume = volume_from(&[
+            make_slice(0.0, false),
+            make_slice(2.0, false),
+            make_slice(4.0, true),
+        ]);
+        let mip = render_mip(&volume, plane, identity_window()).expect("sheared MIP");
+        assert!(
+            mip.pixels.contains(&200),
+            "{plane:?} MIP should contain the bright anatomy"
+        );
+        let last_index = 3usize;
+        let image =
+            render_slice(&volume, plane, last_index, identity_window()).unwrap_or_else(|err| {
+                panic!("{plane:?} slice index {last_index} must be in range: {err}")
+            });
+        assert!(
+            image.pixels.contains(&200),
+            "{plane:?} last slice index must reach the sheared extent anatomy visible in the MIP"
+        );
+        assert!(
+            render_slice(&volume, plane, last_index + 1, identity_window()).is_err(),
+            "{plane:?} index past the sheared extent must be out of range"
+        );
+    }
+}

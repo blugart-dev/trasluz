@@ -138,8 +138,12 @@ struct JlsState {
 
 impl JlsState {
     fn new(precision: u8, near: u8) -> Self {
-        let bpp = i32::from(precision);
         let maxval = ((1u32 << precision) - 1) as i32;
+        Self::new_with_maxval(precision, near, maxval)
+    }
+
+    fn new_with_maxval(precision: u8, near: u8, maxval: i32) -> Self {
+        let bpp = i32::from(precision);
         let near = i32::from(near);
         let twonear = 2 * near + 1;
         let range = (maxval + twonear - 1) / twonear + 1;
@@ -404,15 +408,29 @@ fn encode_line(
 }
 
 pub fn encode_jpegls_jpeg(spec: &JlsJpegSpec<'_>) -> Vec<u8> {
+    let maxval = (1u32 << spec.precision) - 1;
+    encode_jpegls_jpeg_with_maxval_inner(spec, maxval as u16, false)
+}
+
+pub fn encode_jpegls_jpeg_with_maxval(spec: &JlsJpegSpec<'_>, maxval: u16) -> Vec<u8> {
+    encode_jpegls_jpeg_with_maxval_inner(spec, maxval, true)
+}
+
+fn encode_jpegls_jpeg_with_maxval_inner(
+    spec: &JlsJpegSpec<'_>,
+    maxval: u16,
+    emit_lse_maxval: bool,
+) -> Vec<u8> {
+    let maxval_i = i32::from(maxval);
+    assert!(maxval_i > 0 && maxval_i < (1 << spec.precision));
     assert!(spec.width > 0 && spec.height > 0);
     assert!(spec.width <= u16::MAX as usize && spec.height <= u16::MAX as usize);
     assert!((2..=16).contains(&spec.precision));
     assert_eq!(spec.samples.len(), spec.width * spec.height);
-    let maxval = (1u32 << spec.precision) - 1;
     for &sample in spec.samples {
-        assert!(u32::from(sample) <= maxval);
+        assert!(u32::from(sample) <= u32::from(maxval));
     }
-    let mut state = JlsState::new(spec.precision, spec.near);
+    let mut state = JlsState::new_with_maxval(spec.precision, spec.near, maxval_i);
     let mut writer = BitWriter::new();
     let mut prev_row = vec![0i32; spec.width];
     let mut last2 = 0i32;
@@ -430,6 +448,12 @@ pub fn encode_jpegls_jpeg(spec: &JlsJpegSpec<'_>) -> Vec<u8> {
 
     let mut out = vec![0xFF, 0xD8];
     out.extend_from_slice(&jpeg_segment(0xF7, &sof));
+    if emit_lse_maxval {
+        let mut lse = vec![1u8];
+        lse.extend_from_slice(&maxval.to_be_bytes());
+        lse.extend_from_slice(&[0u8; 8]);
+        out.extend_from_slice(&jpeg_segment(0xF8, &lse));
+    }
     let sos = [1u8, 1, 0, spec.near, 0, 0];
     out.extend_from_slice(&jpeg_segment(0xDA, &sos));
     out.extend_from_slice(&writer.finish());

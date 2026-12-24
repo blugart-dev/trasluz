@@ -1308,9 +1308,9 @@ RED before implementation.
   - `AcquisitionNumber` `(0020,0012)`, `TemporalPositionIdentifier`
     `(0020,0100)`, `EchoNumbers` `(0018,0086)`: `IS` text.
   - `StackID` `(0020,9056)`: `SH`; `FrameType` `(0008,9007)` / `ImageType`
-    `(0008,0008)` / `CardiacCyclePosition` `(0018,9116)`: `CS`;
+    `(0008,0008)` / `CardiacCyclePosition` `(0018,9236)`: `CS`;
     `SeriesDescription` `(0008,103E)` / `DimensionDescriptionLabel`
-    `(0020,9438)`: `LO`; dimension pointers `(0020,9165)`/`(0020,9167)`: `AT`;
+    `(0020,9421)`: `LO`; dimension pointers `(0020,9165)`/`(0020,9167)`: `AT`;
     dimension organization UID `(0020,9164)`: `UI`.
   The earlier generic `decode_f64_value` also misinterpreted any 4-byte `DS`
   string (such as `"100 "`) as an `FL` float; VR-specific decoding removes
@@ -1570,3 +1570,123 @@ RED before implementation.
   Deflated Explicit VR is also left unsupported. Lossy syntaxes warn but do
   not expose compression ratio/method metadata. All tests use synthetic data;
   no fuzzing campaign or clinical validation was performed.
+
+## D45 — Second independent-review defect fixes (2026-12-24)
+
+All twelve items were addressed test-first with synthetic fixtures; each new
+regression test was observed failing before its fix (or, for the hostile
+many-dimension/string tests, tests were added alongside the splitting/memory
+work and verified against the bounded implementation). No new crates, network,
+or git commands were used. Where this section conflicts with earlier wording,
+it supersedes it.
+
+1. **Gantry-tilt slice index range:** for shear-corrected planes whose normal
+   is the in-plane drift axis (`I`/`J` for sagittal/coronal), the canonical
+   normal plane count is now `output_dim(virtual_extent, s)` rather than the
+   native row/column count, and virtual plane centers are sampled from the
+   union footprint bounds (`lower + (i+0.5)s` or `upper - (i+0.5)s` according
+   to orientation). Coronal/sagittal slices therefore reach the whole sheared
+   extent while native axial slice indices remain the sorted acquired slices.
+   Regression test: `review2_sheared_slice_index_range_covers_drift_axis_extent`.
+2. **Near-duplicate positions:** the slice-position identity tolerance is now
+   `0.01 mm` (was `1e-4 mm`) for duplicate detection and group validity. Two
+   time points whose positions differ by less than 0.01 mm are treated as the
+   same slice location and split when distinguishing attributes exist (and are
+   refused as duplicates otherwise), instead of being merged with ~0.001 mm
+   spacing. Regression test:
+   `review2_positions_within_hundredth_mm_are_same_slice_and_split`.
+3. **Dynamic/pass volume splitting:** when a series cannot be one volume,
+   candidates at each position cluster (0.01 mm) are ordered by temporal keys
+   (`TriggerTime`, `FrameReferenceTime`, numeric `AcquisitionNumber`,
+   `TemporalPositionIdentifier`, `TemporalPositionIndex`, `InstanceNumber`)
+   and the occurrence rank at each position assigns the pass. A temporal plan
+   is chosen when it yields fewer valid volumes than the attribute plan and
+   requires non-equal temporal keys at repeated positions (so true duplicates
+   with no temporal information are still refused). 2 phases x 6 slices with
+   per-image `TriggerTime` now yields 2 volumes of 6, and 2 passes x 2 beds x
+   4 slices with per-bed/pass `AcquisitionNumber` yields 2 volumes of 8.
+   Regression tests: `review2_dynamic_per_image_trigger_time_splits_by_temporal_order`,
+   `review2_two_passes_across_two_beds_join_by_position_and_temporal_order`.
+4. **Hostile shared strings/budget:** metadata strings in `FrameMetadata` and
+   functional groups are reference-counted (`Arc<str>` / `Arc<[String]>`)
+   instead of owned `String` clones per frame; split feature values are also
+   `Arc<str>`, feature construction is skipped when the series is already one
+   valid volume, and the decode-memory budget now includes per-frame metadata
+   (with a factor of two for assembly clones), functional-group structures,
+   dimension-value vectors, and string payloads. The 1.1 MB synthetic file
+   with 20,000 frames and a 60,000-byte shared `StackID` completes `series` in
+   well under a second without per-frame string copies; per-frame unique
+   string payloads over budget are rejected as skipped memory-budget entries.
+   Regression tests: `review2_shared_large_stack_id_is_not_copied_per_frame`,
+   `review2_metadata_memory_budget_accounts_for_string_payloads`.
+5. **Bounded splitting cost:** split search now converts features to integer
+   columns, partitions with 128-bit value hashes (with exact collision
+   verification), collapses equivalent partition columns in one pass, and
+   updates feature signatures incrementally on removal. The 800-frame x
+   128-dimension hostile fixture completes in well under the bound instead of
+   quadratic string/BTreeMap cloning. Regression test:
+   `review2_many_dimensions_split_cost_is_bounded`.
+6. **Classic 3-plane localizer:** orientation is now a candidate feature for
+   classic as well as enhanced series, so a classic localizer with differing
+   orientations splits into one selectable volume per orientation (description
+   contains `orientation`) instead of being refused as mixed orientations.
+   The public `assemble_series` error for multiple volumes mentions orientation;
+   the CLI localizer test was updated to assert the split and original-UID
+   selection error. Regression test:
+   `review2_classic_three_plane_localizer_splits_by_orientation`.
+7. **Shear-corrected screen-to-voxel fallback:** metadata and README now state
+   the exact fallback: compute `virtual_mm` from `origin_axis_mm` and screen
+   steps, locate the native slice index/weight from `slice_positions_mm`, then
+   convert to acquired raw indices with
+   `(virtual_mm[I] - slice_drift_mm[k][0]) / pixel_axis_spacing_mm.x` and
+   `(virtual_mm[J] - slice_drift_mm[k][1]) / pixel_axis_spacing_mm.y` before
+   blending. `image_mapping.voxel_formula` and `shear_fallback_formula` carry
+   this formula for shear-corrected views. Regression test:
+   `review2_shear_corrected_mapping_documents_per_slice_drift_fallback`.
+8. **Codestream precision above BitsStored:** JPEG Lossless and JPEG-LS now
+   decode using `max(BitsStored, codestream precision)` for sample masking and
+   sign extension, so precision-12 values in a BitsStored-8 image are preserved
+   instead of silently truncated. Existing real-world P=16/BitsStored=12
+   behavior remains compatible. Regression tests:
+   `lossless_precision_above_bits_stored_is_refused_or_preserves_values`,
+   `jpegls_precision_above_bits_stored_is_refused_or_preserves_values`.
+9. **JPEG-LS non-power-of-two MAXVAL:** lossless reconstruction now reduces
+   modulo `MAXVAL + 1` per T.87, and near-lossless reconstruction no longer
+   uses a bitwise AND with a non-all-ones MAXVAL. Regression test with LSE
+   MAXVAL=200 and extended synthetic encoder:
+   `jpegls_lossless_non_power_of_two_maxval_reduces_modulo_maxval_plus_one`.
+10. **MCP cache eviction:** cached volumes track a monotonic `last_used`
+    counter; each hit updates it and a new volume evicts the least recently
+    used entries until it fits the total cache budget. Oversized individual
+    volumes still return a clear per-volume or cache budget error.
+    Regression tests: updated cache-budget test and
+    `review2_mcp_cache_evicts_least_recently_used_volume`.
+11. **CLI total memory bound:** assembled volumes are checked against the
+    configured decode-memory budget (`VOXEL_DECODE_MEMORY_MB` and aliases) using
+    compact sample bytes plus slice metadata in `assemble_series_groups`, so
+    `series`/`slice`/`mip`/`probe` reject a multi-file series whose total
+    exceeds the budget even when each file is individually under it. Regression
+    test: `review2_cli_applies_total_volume_memory_budget`.
+12. **PS3.6 tag audit:** corrected `DimensionDescriptionLabel` to `(0020,9421)`
+    (was `(0020,9438)`) and `CardiacCyclePosition` to `(0018,9236)` (was
+    `(0018,9116)`), and updated the dimension-label fixture constant. Every tag
+    constant in `src/dicom/parser.rs` was rechecked against PS3.6 (file meta
+    TransferSyntaxUID, modality/series/instance/position/orientation/pixel
+    modules, window/rescale/spacing/slice tags, frame/echo/inversion/trigger/
+    diffusion/effective-echo descriptors, acquisition/temporal/stack/in-stack/
+    dimension tags, PET FrameReferenceTime, functional-group sequence tags and
+    inner pointer/VR expectations); no other mismatches were found. Regression
+    tests: `review2_cardiac_cycle_position_uses_ps36_tag_0018_9236`,
+    `dimension_description_label_uses_ps36_tag_0020_9421`.
+
+## D46 — Verification record after second independent-review fixes (2026-12-24)
+
+- `cargo test --offline` passed: 173 integration tests across CLI (19),
+  JPEG Lossless (12), JPEG DCT (7), JPEG-LS (10), parser (18), RLE (6),
+  sequences (7), enhanced (21), lossy labels (2), MCP (15), rendering (25),
+  render pinning (2), review2 (6), and volume assembly (23); 0 failed, 2
+  ignored (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.
