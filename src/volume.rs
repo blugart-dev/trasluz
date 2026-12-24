@@ -2312,12 +2312,13 @@ where
 struct ParsedDirectoryFiles {
     files: Vec<ScannedFile>,
     file_skips: Vec<SkippedEntry>,
-    skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
-    non_image_reasons_by_uid: BTreeMap<String, Vec<String>>,
-    unreadable_files: Vec<String>,
+    skip_reasons_by_key: BTreeMap<(String, PathBuf), Vec<String>>,
+    non_image_reasons_by_key: BTreeMap<(String, PathBuf), Vec<String>>,
+    unreadable_files: Vec<(PathBuf, String)>,
 }
 
 struct FileOutcome {
+    directory: PathBuf,
     scanned: Option<ScannedFile>,
     skip: Option<(String, String)>,
     uid_problem: Option<(String, String)>,
@@ -2381,10 +2382,12 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
 }
 
 fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool) -> FileOutcome {
+    let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let bytes = match read_dicom_file_bounded(path) {
         BoundedFileRead::Bytes(bytes) => bytes,
         BoundedFileRead::NotDicom => {
             return FileOutcome {
+                directory,
                 scanned: None,
                 skip: Some((
                     file_name,
@@ -2397,6 +2400,7 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
         }
         BoundedFileRead::TooLarge(size) => {
             return FileOutcome {
+                directory,
                 scanned: None,
                 skip: Some((
                     file_name,
@@ -2412,6 +2416,7 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
         BoundedFileRead::Io(reason) => {
             let reason = format!("I/O error reading file: {reason}");
             return FileOutcome {
+                directory,
                 scanned: None,
                 skip: Some((file_name.clone(), reason)),
                 uid_problem: None,
@@ -2427,6 +2432,7 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
     };
     match parsed {
         Ok(image) => FileOutcome {
+            directory,
             scanned: Some(ScannedFile {
                 path: path.to_path_buf(),
                 image,
@@ -2447,6 +2453,7 @@ fn process_directory_file_as(path: &Path, file_name: String, metadata_only: bool
                 (uid_reason, None)
             };
             FileOutcome {
+                directory,
                 scanned: None,
                 skip: Some((file_name, reason)),
                 uid_problem,
@@ -2577,19 +2584,23 @@ fn finish_directory_files(
     let capacity = outcomes.len();
     let mut files = Vec::with_capacity(capacity);
     let mut file_skips = non_file_skips;
-    let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut non_image_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut skip_reasons_by_key: BTreeMap<(String, PathBuf), Vec<String>> = BTreeMap::new();
+    let mut non_image_reasons_by_key: BTreeMap<(String, PathBuf), Vec<String>> = BTreeMap::new();
     let mut unreadable_files = Vec::new();
     for outcome in outcomes {
+        let directory = outcome.directory;
         if let Some(scanned) = outcome.scanned {
             files.push(scanned);
         }
         if let Some((uid, problem)) = outcome.uid_problem {
-            skip_reasons_by_uid.entry(uid).or_default().push(problem);
+            skip_reasons_by_key
+                .entry((uid, directory.clone()))
+                .or_default()
+                .push(problem);
         }
         if let Some((uid, problem)) = outcome.non_image_problem {
-            non_image_reasons_by_uid
-                .entry(uid)
+            non_image_reasons_by_key
+                .entry((uid, directory.clone()))
                 .or_default()
                 .push(problem);
         }
@@ -2597,7 +2608,7 @@ fn finish_directory_files(
             file_skips.push(skip);
         }
         if let Some(file) = outcome.unreadable {
-            unreadable_files.push(file);
+            unreadable_files.push((directory, file));
         }
     }
     file_skips.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -2608,8 +2619,8 @@ fn finish_directory_files(
     Ok(ParsedDirectoryFiles {
         files,
         file_skips,
-        skip_reasons_by_uid,
-        non_image_reasons_by_uid,
+        skip_reasons_by_key,
+        non_image_reasons_by_key,
         unreadable_files,
     })
 }
@@ -2670,21 +2681,35 @@ fn scan_directory_with_mode_options(
             .push(file);
     }
     let image_uids: BTreeSet<String> = grouped.keys().map(|(uid, _)| uid.clone()).collect();
-    let non_image_reasons = parsed.non_image_reasons_by_uid;
+    let non_image_reasons = parsed.non_image_reasons_by_key;
     let mut volumes = Vec::new();
     let mut series_skips = Vec::new();
-    let mut skipped_reasons = parsed.skip_reasons_by_uid;
-    for ((uid, _directory), files) in grouped {
-        if !parsed.unreadable_files.is_empty() {
+    let skipped_reasons_by_key = parsed.skip_reasons_by_key;
+    let mut output_skipped_reasons: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut assembled_uids = BTreeSet::new();
+    for ((uid, directory), files) in grouped {
+        let unreadable_in_directory: Vec<&str> = parsed
+            .unreadable_files
+            .iter()
+            .filter(|(unreadable_dir, _)| unreadable_dir == &directory)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        if !unreadable_in_directory.is_empty() {
             let reason = format!(
                 "directory contains unreadable file(s) ({}) that could belong to this series; refusing to assemble a possibly partial series",
-                parsed.unreadable_files.join(", ")
+                unreadable_in_directory.join(", ")
             );
             series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-            skipped_reasons.insert(uid, vec![reason]);
+            output_skipped_reasons
+                .entry(uid.clone())
+                .or_default()
+                .push(reason);
             continue;
         }
-        let file_problems = skipped_reasons.get(&uid).cloned().unwrap_or_default();
+        let file_problems = skipped_reasons_by_key
+            .get(&(uid.clone(), directory.clone()))
+            .cloned()
+            .unwrap_or_default();
         if !file_problems.is_empty() {
             // Never assemble a partial series whose other member files were
             // unusable: that could silently distort geometry.
@@ -2693,7 +2718,10 @@ fn scan_directory_with_mode_options(
                 file_problems.join("; ")
             );
             series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-            skipped_reasons.insert(uid, vec![reason]);
+            output_skipped_reasons
+                .entry(uid.clone())
+                .or_default()
+                .push(reason);
             continue;
         }
         let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
@@ -2707,6 +2735,7 @@ fn scan_directory_with_mode_options(
                         let mut volume = group.volume;
                         volume.source_directory = source_directory;
                         volumes.push(volume);
+                        assembled_uids.insert(uid.clone());
                     }
                 } else {
                     let mut loaded_volumes = Vec::with_capacity(assembled.len());
@@ -2736,22 +2765,35 @@ fn scan_directory_with_mode_options(
                     }
                     if let Some(reason) = load_error {
                         series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                        skipped_reasons.insert(uid, vec![reason]);
+                        output_skipped_reasons
+                            .entry(uid.clone())
+                            .or_default()
+                            .push(reason);
                     } else {
                         volumes.extend(loaded_volumes);
+                        assembled_uids.insert(uid.clone());
                     }
                 }
             }
             Err(err) => {
                 let reason = err.to_string();
                 series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                skipped_reasons.insert(uid, vec![reason]);
+                output_skipped_reasons
+                    .entry(uid.clone())
+                    .or_default()
+                    .push(reason);
             }
         }
     }
-    for (uid, reasons) in non_image_reasons {
+    for uid in &assembled_uids {
+        output_skipped_reasons.remove(uid);
+    }
+    for ((uid, _), reasons) in non_image_reasons {
         if !image_uids.contains(&uid) {
-            skipped_reasons.entry(uid).or_default().extend(reasons);
+            output_skipped_reasons
+                .entry(uid)
+                .or_default()
+                .extend(reasons);
         }
     }
     let mut skipped = parsed.file_skips;
@@ -2759,7 +2801,7 @@ fn scan_directory_with_mode_options(
     Ok(DirectoryScan {
         volumes,
         skipped,
-        skipped_reasons,
+        skipped_reasons: output_skipped_reasons,
     })
 }
 
@@ -2987,23 +3029,69 @@ fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOut
     }
 }
 
+/// Whether any *other* folder under `root` contains a file whose recoverable
+/// SeriesInstanceUID matches `series_uid` (ignoring a derived `#hash` suffix).
+/// Does not traverse symbolic links or reparse points.
+pub(crate) fn series_uid_appears_in_other_directory(
+    root: &Path,
+    source_directory: &Path,
+    series_uid: &str,
+) -> bool {
+    let base_uid = series_uid.split('#').next().unwrap_or(series_uid);
+    let root_canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let source =
+        fs::canonicalize(source_directory).unwrap_or_else(|_| source_directory.to_path_buf());
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let canonical = fs::canonicalize(&current).unwrap_or_else(|_| current.clone());
+        if !canonical.starts_with(&root_canonical) {
+            continue;
+        }
+        let in_source = canonical == source;
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_link_like_metadata(&metadata) {
+                continue;
+            }
+            if metadata.is_dir() {
+                stack.push(path);
+            } else if metadata.is_file()
+                && !in_source
+                && let BoundedFileRead::Bytes(bytes) = read_dicom_file_bounded(&path)
+                && extract_series_uid(&bytes).as_deref() == Some(base_uid)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn load_selected_series_metadata(
     dir: &Path,
     series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
-    load_selected_series_metadata_impl(dir, series_uid, false)
+    load_selected_series_metadata_impl(dir, series_uid, series_uid, false)
 }
 
 pub(crate) fn load_selected_series_metadata_private(
     dir: &Path,
     series_uid: &str,
+    reported_series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
-    load_selected_series_metadata_impl(dir, series_uid, true)
+    load_selected_series_metadata_impl(dir, series_uid, reported_series_uid, true)
 }
 
 fn load_selected_series_metadata_impl(
     dir: &Path,
     series_uid: &str,
+    reported_series_uid: &str,
     private_details: bool,
 ) -> Result<SelectedSeries, Error> {
     let original_series_uid = series_uid
@@ -3070,11 +3158,11 @@ fn load_selected_series_metadata_impl(
     if let Some((file_name, reason)) = unreadable {
         let message = if private_details {
             format!(
-                "cannot select series '{series_uid}': a file could not be read; refusing to assemble a possibly partial series"
+                "cannot select series '{reported_series_uid}': a file could not be read; refusing to assemble a possibly partial series"
             )
         } else {
             format!(
-                "cannot select series '{series_uid}': file '{file_name}' could not be read ({reason}); refusing to assemble a possibly partial series"
+                "cannot select series '{reported_series_uid}': file '{file_name}' could not be read ({reason}); refusing to assemble a possibly partial series"
             )
         };
         return Err(Error::Usage(message));
@@ -3089,21 +3177,21 @@ fn load_selected_series_metadata_impl(
             )
         };
         return Err(Error::Usage(format!(
-            "series '{series_uid}' was skipped: {reason}"
+            "series '{reported_series_uid}' was skipped: {reason}"
         )));
     }
     if !non_image_problems.is_empty() && paths_and_images.is_empty() {
         return Err(Error::Usage(format!(
-            "series '{series_uid}' was skipped: {}",
+            "series '{reported_series_uid}' was skipped: {}",
             non_image_problems.join("; ")
         )));
     }
     if paths_and_images.is_empty() {
         let message = if private_details {
-            format!("series '{series_uid}' was not found")
+            format!("series '{reported_series_uid}' was not found")
         } else {
             format!(
-                "series '{series_uid}' was not found in directory {}",
+                "series '{reported_series_uid}' was not found in directory {}",
                 dir.display()
             )
         };
@@ -3123,7 +3211,9 @@ fn load_selected_series_metadata_impl(
         } else {
             err.to_string()
         };
-        Error::Usage(format!("series '{series_uid}' was skipped: {reason}"))
+        Error::Usage(format!(
+            "series '{reported_series_uid}' was skipped: {reason}"
+        ))
     })?;
     if let Some(position) = groups
         .iter()
@@ -3146,21 +3236,28 @@ fn load_selected_series_metadata_impl(
             slice_sources,
         })
     } else if groups.len() > 1 && series_uid == original_series_uid {
-        let uids: Vec<String> = groups
-            .iter()
-            .map(|group| group.volume.series_uid.clone())
-            .collect();
-        Err(Error::Usage(format!(
-            "series '{series_uid}' was split into {} volumes; select one of: {}",
-            groups.len(),
-            uids.join(", ")
-        )))
+        if private_details {
+            Err(Error::Usage(format!(
+                "series '{reported_series_uid}' was split into {} volumes; select a derived volume from list_series",
+                groups.len()
+            )))
+        } else {
+            let uids: Vec<String> = groups
+                .iter()
+                .map(|group| group.volume.series_uid.clone())
+                .collect();
+            Err(Error::Usage(format!(
+                "series '{reported_series_uid}' was split into {} volumes; select one of: {}",
+                groups.len(),
+                uids.join(", ")
+            )))
+        }
     } else {
         let message = if private_details {
-            format!("series '{series_uid}' was not found")
+            format!("series '{reported_series_uid}' was not found")
         } else {
             format!(
-                "series '{series_uid}' was not found in directory {}",
+                "series '{reported_series_uid}' was not found in directory {}",
                 dir.display()
             )
         };

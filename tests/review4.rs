@@ -384,14 +384,20 @@ fn default_mcp_output_is_allow_listed_and_folder_ids_work_everywhere() {
 
     let mut again = Session::start(root.path(), &[]);
     again.initialize();
-    let reopened = again.call_tool(
+    let old_id = again.call_tool(
         "list_series",
         json!({"directory": directory_id, "recursive": true}),
     );
-    assert_ok(&reopened, "opaque id in new session");
-    let reopened_payload = content_json(&reopened);
-    assert_eq!(reopened_payload["directory"], json!(directory_id));
     assert_eq!(
+        old_id["isError"],
+        json!(true),
+        "folder ids are salted per server run: {old_id:?}"
+    );
+    let reopened = again.call_tool("list_series", json!({"directory": ".", "recursive": true}));
+    assert_ok(&reopened, "fresh opaque ids in new session");
+    let reopened_payload = content_json(&reopened);
+    assert_ne!(reopened_payload["directory"], json!(directory_id));
+    assert_ne!(
         reopened_payload["series"][0]["directory"],
         json!(series_dir)
     );

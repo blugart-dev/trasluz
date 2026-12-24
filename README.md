@@ -162,37 +162,55 @@ server.
 ### Privacy and directory handling
 
 Default MCP responses emit **no string taken from DICOM file contents or the
-file system**, except an allow-list: UIDs, modality, and fixed
-enumerated/numeric attributes (dimensions, spacing, b-values, diffusion
-gradient components, allow-listed DICOM body parts, window/preset/source names,
-planes, shapes, patient directions, fixed formulas, and numeric values).
-Specifically:
+file system**, except an allow-list: valid DICOM UIDs, valid DICOM modality
+codes, and fixed enumerated/numeric attributes (dimensions, spacing, b-values,
+diffusion gradient components, allow-listed standard BodyPartExamined terms
+such as `CSPINE`, `LSPINE`, `TSPINE`, `HEADNECK`, `BRAIN`, `CHEST`, `HEART`,
+`LIVER`, `SPINE`, `KNEE`, and the rest of the standard list; window/preset/
+source names, planes, shapes, patient directions, fixed formulas, and numeric
+values). Specifically:
 
 - Study, series, and split `description` fields are omitted by default.
+- A UID is emitted as-is only when it has DICOM UID syntax (non-empty digits
+  and dots, at most 64 characters); a modality is emitted as-is only when it is
+  a known DICOM modality code. Otherwise a stable per-run hash-based
+  replacement is emitted: UID replacements use valid numeric UID syntax and
+  modality replacements use a known modality code form. Every tool accepts the
+  UID replacements as `series_uid` (including for skipped-series selection
+  errors); replacements are stable for the server run.
 - File names are omitted from skipped entries, warnings, and errors.
 - Folder names and host paths never appear in default responses, including
   errors, warnings, and skipped entries.
 - Skipped entries in default mode carry a fixed safe reason category (and UID
-  when applicable), not the raw parser message.
+  when applicable, sanitized by the same rule), not the raw parser message.
 - The parser does not expose PatientName, PatientID, PatientBirthDate, or
   AccessionNumber as response fields or identifiers; they are not emitted even
   when the flag below is on.
 - Images can still contain burned-in pixel text (see warning below).
 
-Folders are identified by opaque stable ids of the form `dir-<16 hex>` (a
-deterministic hash of the root-relative folder path, including the root). The
+Folders are identified by opaque ids of the form `dir-<16 hex>`: a salted hash
+of the root-relative folder path (including the root) using a random
+per-server-run salt. Ids are stable within one server run, change on the next run (so a
+guessed folder name cannot be confirmed), and are not portable across runs. The
 default `directory` fields in `list_series`/`list_studies` responses are these
 ids, and **every tool accepts them as `directory`**. Explicit relative paths
-provided by the caller are also accepted. Path confinement is unchanged:
-absolute paths, `..`, NUL bytes, and symbolic links/reparse points are
-rejected; resolution must stay under `<root-dir>`.
+provided by the caller are also accepted. Path confinement is enforced on
+every use, including cached ids: absolute paths, `..`, NUL bytes, and symbolic
+links/reparse points (including a junction created at a cached folder path
+after it was listed) are rejected; resolution must stay under `<root-dir>`.
 
 Recursive discovery (`list_series` with `recursive=true`, and `list_studies`
 which is recursive by default) groups and assembles series **per folder**.
 Each listing entry therefore corresponds to one folder whose `directory` id
 opens with the same slice count it announced; a series split across folders is
 reported as separate per-folder entries instead of an unopenable combined
-count. Discovery does not follow links; `list_series` is flat by default.
+count. Such a per-folder partial volume carries a warning that the series is
+split across multiple folders (also included in render metadata and in
+probe/region/extrema/line results when warnings are non-empty). Truncated,
+malformed, or unreadable files only affect assembly of series in their own
+folder, so a bad file in one folder never hides the same series in another
+folder that opens cleanly. Discovery does not follow links; `list_series` is
+flat by default.
 
 > **Privacy warning — what the agent sees goes to the model provider.**
 > Returned images are renderings of DICOM pixels and **may contain burned-in
@@ -205,10 +223,11 @@ count. Discovery does not follow links; `list_series` is flat by default.
 > `--expose-free-text`, `--allow-free-text`, `--include-free-text`,
 > `--free-text`, `--show-real-text`, `--show-private-text`, `--show-paths`).
 > It exposes real DICOM descriptions, split descriptions, file names, folder
-> paths, and raw skipped/error/warning details as-is, **with no name/identifier
-> rewriting or redaction**. Descriptions, paths, file names, and malformed
-> field details may contain patient identifiers or other sensitive text. Only
-> enable it when returning such text is permitted.
+> paths, raw UIDs/modality values, and raw skipped/error/warning details as-is,
+> **with no name/identifier rewriting or redaction**. Descriptions, paths, file
+> names, invalid UID/modality values, and malformed field details may contain
+> patient identifiers or other sensitive text. Only enable it when returning
+> such text is permitted.
 
 ### Tools
 
@@ -224,10 +243,10 @@ rest.
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas) |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (`index` is `null`) |
-| `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm; image coordinates map through render geometry to nearest native voxel |
-| `region_statistics` | `directory?`, `series_uid`, native `slice` **or** rendered-image `plane`,`index`,`size`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` + `radius` or `radius_mm`, `detail?` | JSON with `min`, `max`, `mean`, population `standard_deviation`/`std_dev`, `count`, `area_mm2`, `pixel_spacing_mm`, mapped `voxel` region. Circles leaving slice/image bounds are rejected, never clipped |
-| `volume_extrema` | `directory?`, `series_uid`, optional `box` (`{x0,y0,z0,x1,y1,z1}` exclusive, `{x,y,z,width,height,depth}`, array, or comma string), `detail?` | JSON `{min:{value,voxel,patient_mm}, max:{...}, count, box}` |
-| `line_profile` | `directory?`, `series_uid`, `start`/`end` (voxel `{x,y,z}`, `[x,y,z]`, `{patient_mm:[...]}`, or string) or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON with endpoints, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel, value}]` sampled in patient millimetres. Out-of-volume points on any axis are rejected, not clamped |
+| `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel |
+| `region_statistics` | `directory?`, `series_uid`, native `slice` **or** rendered-image `plane`,`index`,`size`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` + `radius` or `radius_mm`, `detail?` | JSON with `min`, `max`, `mean`, population `standard_deviation`/`std_dev`, `count`, `area_mm2`, `pixel_spacing_mm`, mapped `voxel` region (plus `warnings` when non-empty). Circles leaving slice/image bounds are rejected, never clipped |
+| `volume_extrema` | `directory?`, `series_uid`, optional `box` (`{x0,y0,z0,x1,y1,z1}` exclusive, `{x,y,z,width,height,depth}`, array, or comma string), `detail?` | JSON `{min:{value,voxel,patient_mm}, max:{...}, count, box}` (plus `warnings` when non-empty) |
+| `line_profile` | `directory?`, `series_uid`, `start`/`end` (voxel `{x,y,z}`, `[x,y,z]`, `{patient_mm:[...]}`, or string) or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON with endpoints, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel, value}]` sampled in patient millimetres (plus `warnings` when non-empty). Out-of-volume points on any axis are rejected, not clamped |
 
 Render JSON text (compact by default) includes `plane`, `index`, `width`,
 `height`, `size`, `mm_per_pixel`, `window` (`center`, `width`, `source` =
@@ -431,10 +450,12 @@ See `docs/decisions.md` D23–D26 for measurements and optimization details.
   functional groups, and memory limits, but there is no exhaustive fuzzing,
   formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
   Memory limits are caps, not streaming. Default MCP mode avoids file-content
-  and file-system strings by allow-list (not by text rewriting); the
-  `--show-free-text` flag exposes real descriptions/paths/file names and raw
-  error/warning details with no redaction, and burned-in pixel text is never
-  redacted.
+  and file-system strings by allow-list (not by text rewriting): invalid UIDs
+  and modality values are replaced by stable per-run hash tokens, folder ids
+  are salted per run, and cached folder ids are re-confined on every use. The
+  `--show-free-text` flag exposes real descriptions/paths/file names, raw
+  UIDs/modality, and raw error/warning details with no redaction; burned-in
+  pixel text is never redacted.
 
 ## Licence
 

@@ -2097,3 +2097,78 @@ single-source-directory wording for recursive listings.
 - `cargo fmt --check` passed.
 - No new dependencies, no network, and no git commands were used. All tests
   generate synthetic DICOM bytes and temporary directories only.
+
+## D57 — Last small review round: identifier validation, folder warnings,
+## folder-scoped failures, confinement recheck, salted ids, body parts
+## (2026-12-25)
+
+Tests were added first in `tests/review5.rs` and all six were observed failing
+before the fixes (invalid UIDs/modality leaked verbatim, split-folder entries
+had empty warnings, a truncated file in one folder hid the same series in
+another folder, a cached folder id followed a newly created junction and read
+outside the root, folder ids were identical across server runs, and standard
+body-part terms such as `COCHLEA`/`CSPINE` were omitted). No crates, network,
+or git commands were used.
+
+1. **UID and modality validation:** default MCP output now emits a UID only if
+   it has valid DICOM UID syntax (non-empty digits/dots components, no empty
+   components, length <=64) and a modality only if it is a known DICOM modality
+   code. Invalid values (including skipped-series `uid`s and split-derived UIDs
+   containing `#`) are replaced by a stable per-server-run hash token: UID
+   replacements use valid numeric UID syntax (`2.25.<hash>`) and modality
+   replacements use a known modality code from a deterministic hash-selected
+   pool. Replacements are cached in per-server maps and every MCP tool accepts
+   a replacement `series_uid` (including skipped-series selection errors and
+   derived/split volumes) by resolving back to the raw value internally; private
+   loader errors report the replacement rather than raw free text. With
+   `--show-free-text`, raw real values are emitted as before.
+2. **Split-folder partial warning:** MCP scans and selected-series loads share
+   a warning helper that checks whether any other folder under the root
+   contains a file with the same base SeriesInstanceUID (ignoring a `#hash`
+   suffix). When true, a fixed warning is added: `series is split across
+   multiple folders: this volume contains only the files in one folder and may
+   be partial`. It appears in recursive/flat `list_series`/`list_studies`
+   warnings and render metadata, and non-empty warnings are also included in
+   `probe_voxel`, `region_statistics`, `volume_extrema`, and `line_profile`
+   JSON results.
+3. **Folder-scoped truncation/unusable files:** recursive scanning keys
+   per-file skip reasons, non-image reasons, and unreadable-file poisoning by
+   `(SeriesInstanceUID, source directory)` instead of global UID. A truncated or
+   unreadable file in one folder now only makes series incomplete in that
+   folder; the same series in another folder remains listed and opens with the
+   same slice count. File-level skipped entries are still reported, and the
+   DirectoryScan skip-reason map drops UIDs that did produce a usable volume.
+4. **Confinement recheck for cached folder ids:** every resolution of a cached
+   folder id now re-walks the relative components from the canonical root,
+   rejects any symbolic link/reparse point/junction (including one created at
+   the cached path after listing), verifies canonical containment under the root,
+   and invalidates the cached id on failure. Explicit paths retain the same
+   per-use checks.
+5. **Salted folder ids:** each MCP server run generates a random salt (time,
+   PID, atomic counter, stack address mixed with `mix64`). Folder ids are now
+   `dir-<16 hex>` hashes of `(salt, root-relative path)`, stable within a run
+   and different across runs, so a guessed folder name cannot confirm an id.
+   Ids from another run are rejected while explicit caller paths still work.
+6. **BodyPartExamined allow-list:** expanded the default canonical uppercase
+   allow-list to cover the standard DICOM defined terms, including the missing
+   `CSPINE`, `LSPINE`, `TSPINE`, `HEADNECK`, `COCHLEA`, `CORNEA`, `ILIAC`,
+   `JAW`, `MANDIBLE`, `MASTOID`, `MAXILLA`, `NOSE`, `ORBIT`, `OVARY`,
+   `PANCREAS`, `PAROTID`, `PENIS`, `PITUITARY`, `RADIUS`, `RIB`, `SPLEEN`,
+   `STERNUM`, `TIBIA`, `ULNA`, `VAGINA`, and `WHOLEBODY` alongside existing
+   terms. Unknown/free-text body parts remain omitted unless
+   `--show-free-text` is set.
+
+README was updated for identifier replacements, salted per-run folder ids,
+per-use confinement rechecks, split-folder partial warnings, folder-scoped
+file failures, expanded body-part terms, and warning fields on selected tools.
+
+## D58 — Verification record after last small review round (2026-12-25)
+
+- `cargo test --offline` passed: 208 integration tests across all test files
+  (including 6 new `review5` tests); 0 failed, 2 ignored (opt-in release
+  performance/profile tests in `tests/perf.rs`). Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies, no network, and no git commands were used. All tests
+  generate synthetic DICOM bytes and temporary directories only.
