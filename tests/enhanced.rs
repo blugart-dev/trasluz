@@ -41,6 +41,7 @@ const TAG_MR_DIFFUSION: Tag = (0x0018, 0x9117);
 const TAG_MR_IMAGE_FRAME_TYPE: Tag = (0x0018, 0x9226);
 const TAG_DIMENSION_INDEX_SEQUENCE: Tag = (0x0020, 0x9222);
 const TAG_DIMENSION_ORGANIZATION_SEQUENCE: Tag = (0x0020, 0x9221);
+const TAG_FRAME_REFERENCE_TIME: Tag = (0x0054, 0x1300);
 
 const TAG_WINDOW_CENTER: Tag = (0x0028, 0x1050);
 const TAG_WINDOW_WIDTH: Tag = (0x0028, 0x1051);
@@ -190,11 +191,11 @@ fn frame_content(
 }
 
 fn mr_echo(syntax: TestSyntax, effective_echo_time: f64) -> Vec<u8> {
-    let parts = vec![text(
+    let parts = vec![elem(
         syntax,
         TAG_EFFECTIVE_ECHO_TIME,
-        "DS",
-        &effective_echo_time.to_string(),
+        "FD",
+        &effective_echo_time.to_le_bytes(),
     )];
     one_item_seq(syntax, TAG_MR_ECHO, &parts)
 }
@@ -767,6 +768,186 @@ fn classic_interleaved_diffusion_and_dynamic_volumes_are_split() {
             "description: {description}"
         );
     }
+}
+
+#[test]
+fn classic_unique_positions_keep_one_volume_despite_slice_varying_attributes() {
+    let dir = TempDir::new("classic_pet_unique_positions");
+    let uid = "1.2.3.classic.pet.unique";
+    for slice in 0..6usize {
+        let mut spec = ImageSpec::new(uid, 1, 1, vec![(slice * 10) as i32]);
+        spec.ipp = [0.0, 0.0, slice as f64 * 4.0];
+        spec.slice_spacing_hint = Some(4.0);
+        spec.extra_elements = vec![
+            explicit_elem(
+                TAG_ACQUISITION_NUMBER,
+                "IS",
+                (slice + 1).to_string().as_bytes(),
+            ),
+            explicit_elem(
+                TAG_FRAME_REFERENCE_TIME,
+                "DS",
+                (slice * 100).to_string().as_bytes(),
+            ),
+        ];
+        dir.write(&format!("pet_{slice}.dcm"), &image_bytes(&spec));
+    }
+    let series = series_json(&dir);
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(
+        volumes.len(),
+        1,
+        "slice-varying attributes must not split unique positions: {series}"
+    );
+    assert_eq!(volumes[0]["uid"], json!(uid));
+    assert_eq!(volumes[0]["slices"], json!(6));
+    assert!(volumes[0].get("description").is_none());
+    assert_eq!(probe_json(&dir, uid, "0,0,5")["value"], json!(50.0));
+}
+
+#[test]
+fn classic_tilted_unique_positions_keep_one_volume() {
+    let dir = TempDir::new("classic_tilted_unique");
+    let uid = "1.2.3.classic.tilt.unique";
+    for slice in 0..8usize {
+        let z = slice as f64 * 2.0;
+        let mut spec = ImageSpec::new(uid, 1, 1, vec![slice as i32]);
+        spec.ipp = [0.3 * z, 0.0, z];
+        spec.slice_spacing_hint = Some(2.0);
+        spec.extra_elements = vec![explicit_elem(
+            TAG_ACQUISITION_NUMBER,
+            "IS",
+            (slice + 1).to_string().as_bytes(),
+        )];
+        dir.write(&format!("tilt_{slice}.dcm"), &image_bytes(&spec));
+    }
+    let series = series_json(&dir);
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(
+        volumes.len(),
+        1,
+        "tilted slices with unique positions must stay one volume: {series}"
+    );
+    assert_eq!(volumes[0]["uid"], json!(uid));
+    assert_eq!(volumes[0]["slices"], json!(8));
+    let warnings = volumes[0]["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("gantry tilt")),
+        "expected gantry tilt warning: {series}"
+    );
+}
+
+#[test]
+fn classic_split_prefers_coarse_volume_attributes_over_slice_varying_ones() {
+    let dir = TempDir::new("classic_coarse_split");
+    let uid = "1.2.3.classic.coarse";
+    let mut counter = 0usize;
+    for echo_index in 0..2usize {
+        for slice in 0..3usize {
+            let value = (echo_index * 100 + slice * 10) as i32;
+            let mut spec = ImageSpec::new(uid, 1, 1, vec![value]);
+            spec.ipp = [0.0, 0.0, slice as f64 * 2.0];
+            spec.slice_spacing_hint = Some(2.0);
+            spec.extra_elements = vec![
+                explicit_elem(
+                    TAG_ECHO_TIME,
+                    "DS",
+                    (10.0 * (echo_index + 1) as f64).to_string().as_bytes(),
+                ),
+                explicit_elem(
+                    TAG_ECHO_NUMBERS,
+                    "IS",
+                    (echo_index + 1).to_string().as_bytes(),
+                ),
+                explicit_elem(
+                    TAG_ACQUISITION_NUMBER,
+                    "IS",
+                    (counter + 1).to_string().as_bytes(),
+                ),
+                explicit_elem(
+                    TAG_FRAME_REFERENCE_TIME,
+                    "DS",
+                    (1000 + counter * 10).to_string().as_bytes(),
+                ),
+            ];
+            counter += 1;
+            dir.write(&format!("e{echo_index}_s{slice}.dcm"), &image_bytes(&spec));
+        }
+    }
+    let series = series_json(&dir);
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(
+        volumes.len(),
+        2,
+        "slice-varying attributes must not shatter echo volumes: {series}"
+    );
+    for volume in volumes {
+        assert_eq!(volume["slices"], json!(3));
+        let description = volume["description"].as_str().unwrap().to_lowercase();
+        assert!(
+            description.contains("echo")
+                && (description.contains("10") || description.contains("20")),
+            "description: {description}"
+        );
+    }
+}
+
+#[test]
+fn enhanced_mr_effective_echo_time_fd_parses_in_supported_syntaxes() {
+    for syntax in [TestSyntax::Explicit, TestSyntax::Implicit, TestSyntax::Rle] {
+        let mut spec = EnhancedSpec::new(syntax, "MR", 1, 1);
+        spec.frames = vec![vec![5]];
+        spec.shared_parts = vec![
+            pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+            plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            pixel_value_transformation(syntax, 1.0, 0.0),
+        ];
+        spec.per_frame_parts = vec![vec![
+            plane_position(syntax, [0.0, 0.0, 0.0]),
+            mr_echo(syntax, 15.5),
+        ]];
+        let image = parse_dicom(&spec.build())
+            .unwrap_or_else(|err| panic!("{syntax:?} enhanced MR FD: {err}"));
+        assert_eq!(image.frame_metadata.len(), 1);
+        assert_eq!(image.frame_metadata[0].effective_echo_time, Some(15.5));
+    }
+}
+
+#[test]
+fn enhanced_slice_varying_attributes_do_not_split_unique_positions() {
+    let syntax = TestSyntax::Explicit;
+    let mut spec = EnhancedSpec::new(syntax, "MR", 1, 1);
+    spec.series_uid = "1.2.3.enhanced.unique".to_string();
+    spec.frames = (0..3).map(|index| vec![index]).collect();
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(2.0), Some(2.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = (0..3)
+        .map(|index| {
+            vec![
+                plane_position(syntax, [0.0, 0.0, index as f64 * 2.0]),
+                mr_echo(syntax, 10.0 + index as f64 * 5.0),
+            ]
+        })
+        .collect();
+    let dir = TempDir::new("enhanced_unique_positions");
+    dir.write("mr.dcm", &spec.build());
+    let series = series_json(&dir);
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(
+        volumes.len(),
+        1,
+        "slice-varying attributes must not split unique positions: {series}"
+    );
+    assert_eq!(volumes[0]["uid"], json!(spec.series_uid));
+    assert_eq!(volumes[0]["slices"], json!(3));
+    assert!(volumes[0].get("description").is_none());
 }
 
 #[test]

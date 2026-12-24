@@ -1250,3 +1250,82 @@ RED before implementation.
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D37 — Classic/enhanced splitting by geometry first; functional-group VR audit (2026-12-24)
+
+- **Defect 1 — classic splitting regression:** D35 grouped every classic series
+  by all descriptor attributes, so ordinary single volumes whose attributes
+  vary per slice (whole-body PET `AcquisitionNumber`/`FrameReferenceTime`, a
+  gantry-tilted head CT acquisition counter) were shattered into one-slice
+  pieces. The new rule checks geometry first: if all candidates share one
+  orientation (within the existing tolerance) and have unique positions along
+  the oriented slice normal (spacing > `1e-4 mm`), the series stays one volume
+  with its original `SeriesInstanceUID`, regardless of any other attributes.
+  Splitting is attempted only when the candidates cannot be one volume
+  (duplicate positions or inconsistent orientations). Attributes that merely
+  vary from slice to slice therefore never split a volume. The enhanced path
+  uses the same geometry-first check, with orientation included as an enhanced
+  geometry descriptor so enhanced files with mixed orientations still split
+  when valid unique-position volumes result; classic mixed-orientation
+  localizers remain refused as before.
+- **Choosing split attributes:** when splitting is required, all varying
+  descriptor labels are partitioned first and labels are greedily removed while
+  every resulting group remains a valid single volume (consistent orientation
+  and unique positions). Each removal chooses the partition with the fewest
+  groups, then prefers removing the lower-priority label, yielding the coarsest
+  irredundant attribute set instead of all varying attributes. Thus a
+  multi-echo series with a per-slice acquisition counter or frame reference
+  time splits into its echo volumes, not one volume per slice; a series with
+  two independently varying volume dimensions keeps the combined attributes
+  needed to separate them. Descriptions and derived UIDs are computed from the
+  selected labels only, so they stay stable and descriptive.
+- **Defect 2 — functional-group VR audit:** `EffectiveEchoTime` `(0018,9082)`
+  is PS3.6 VR `FD` (binary double), not `DS` text; standard-library enhanced
+  MR files were rejected with `EffectiveEchoTime contains invalid decimal
+  string`. The parser now uses VR-specific decoders and checks explicit VR for
+  every functional-group/top-level descriptor it reads:
+  - `EffectiveEchoTime` `(0018,9082)`: `FD` 8-byte little-endian f64.
+  - `DiffusionBValue` `(0018,9087)`: `FD` 8-byte f64.
+  - `DiffusionGradientOrientation` `(0018,9089)`: `FD` three 8-byte f64.
+  - `FrameReferenceTime` `(0054,1300)`, `EchoTime` `(0018,0081)`,
+    `InversionTime` `(0018,0082)`, `TriggerTime` `(0018,1060)`,
+    `RescaleSlope`/`RescaleIntercept`, `WindowCenter`/`WindowWidth`, pixel
+    spacing/position/orientation, slice thickness/spacing: `DS` text.
+  - `DimensionIndexValues` `(0020,9157)`, `InStackPositionNumber`
+    `(0020,9057)`, `TemporalPositionIndex` `(0020,9128)`: `UL` 4-byte values.
+  - `AcquisitionNumber` `(0020,0012)`, `TemporalPositionIdentifier`
+    `(0020,0100)`, `EchoNumbers` `(0018,0086)`: `IS` text.
+  - `StackID` `(0020,9056)`: `SH`; `FrameType` `(0008,9007)` / `ImageType`
+    `(0008,0008)` / `CardiacCyclePosition` `(0018,9116)`: `CS`;
+    `SeriesDescription` `(0008,103E)` / `DimensionDescriptionLabel`
+    `(0020,9438)`: `LO`; dimension pointers `(0020,9165)`/`(0020,9167)`: `AT`;
+    dimension organization UID `(0020,9164)`: `UI`.
+  The earlier generic `decode_f64_value` also misinterpreted any 4-byte `DS`
+  string (such as `"100 "`) as an `FL` float; VR-specific decoding removes
+  that class of error. Empty optional `FD` values decode as absent; wrong
+  lengths and wrong explicit VRs are parse errors.
+- **Fixtures:** `tests/enhanced.rs` now writes `EffectiveEchoTime` as `FD`
+  (8-byte little-endian f64) in `mr_echo`, matching DICOM PS3.6; all other
+  enhanced functional-group fixtures already used standard VRs (`DS`, `UL`,
+  `IS`, `SH`, `CS`, `LO`, `AT`, `UI`, `FD`, `SQ`).
+- **Tests written first and observed RED:** new regression tests cover classic
+  PET-like unique positions with varying `AcquisitionNumber`/
+  `FrameReferenceTime` staying one original-UID volume; a tilted classic stack
+  with varying acquisition numbers staying one volume; classic multi-echo
+  splitting choosing echo over per-slice acquisition/frame-reference
+  attributes; enhanced MR `EffectiveEchoTime` `FD` parsing in
+  Explicit/Implicit/RLE; and enhanced frames with unique positions and
+  slice-varying echo time staying one volume.
+- **Documentation:** README updated with the geometry-first, coarsest-attribute
+  splitting rule and the PS3.6 functional-group VR table.
+
+## D38 — Verification record after splitting/VR fixes (2026-12-24)
+
+- `cargo test --offline` passed: 136 integration tests across CLI (19), JPEG
+  Lossless (11), parser (18), RLE (6), sequences (7), enhanced (14), MCP (12),
+  rendering (24), render pinning (2), and volume assembly (23); 0 failed, 2
+  ignored (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

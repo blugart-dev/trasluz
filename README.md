@@ -59,7 +59,10 @@ Writes compact JSON to stdout:
   multiple echoes/b-values/dimensions, or classic series that interleave
   multi-echo, diffusion, or dynamic phases at the same slice positions) is
   split into separately selectable volumes instead of being mixed or refused as
-  duplicate slices. Each split volume gets a stable derived UID
+  duplicate slices. A series whose slices already have one consistent
+  orientation and unique positions is kept as one volume with its original
+  SeriesInstanceUID regardless of slice-varying attributes. Each split volume
+  gets a stable derived UID
   `<original-uid>#<16-hex-hash>` and an optional JSON `description` field
   naming the distinguishing fields (echo, b-value, phase/acquisition,
   orientation, frame type, non-spatial dimension values, and so on). A series
@@ -376,23 +379,34 @@ clients; there is no authentication, TLS, or write tool.
   - `FrameContentSequence` `(0020,9111)` (dimension index values, stack ID,
     in-stack position, temporal position), MR echo/diffusion/frame-type
     sequences, and the corresponding top-level classic descriptors.
+- Functional-group attributes are decoded using their DICOM PS3.6 VRs: for
+  example `EffectiveEchoTime` `(0018,9082)`, `DiffusionBValue` `(0018,9087)`,
+  and `DiffusionGradientOrientation` `(0018,9089)` are binary `FD` doubles;
+  `FrameReferenceTime` is `DS`; stack/temporal/position counters are `UL`;
+  acquisition/temporal identifiers are `IS`. Explicit VR is checked against
+  the expected VR (legal `UN` remains accepted).
 - Per-frame geometry, rescale, and window are used for each frame independently:
   probing, reslicing, and MIP apply the correct frame's slope/intercept and
   position. The parser exposes one `FrameMetadata` entry per frame and
   validates the `PerFrameFunctionalGroupsSequence` item count against
   `NumberOfFrames`; a mismatch is a clear parse/unsupported error.
-- A series is split into separate selectable volumes by its distinguishing
-  fields: non-spatial dimension index values (excluding slice/in-stack
-  dimensions), orientation (for enhanced frames), frame/image type, echo,
-  b-value and diffusion gradient, inversion/trigger/frame-reference times,
-  acquisition/temporal/phase identifiers, and stack ID. Slice position is not
-  a split key. Split UIDs are stable `<original-uid>#<16-hex-hash>` and each
-  split volume carries a `description` of the fields that vary between
-  volumes. Classic series that interleave multi-echo, diffusion, or
-  dynamic/phase volumes at the same slice positions are split by the same
-  descriptors (orientation differences in classic files remain refused as
-  mixed orientations). True duplicate slices with no distinguishing
-  descriptor are still refused.
+- A series is split only when it cannot be one volume: several slices share the
+  same position (duplicate slice locations) or orientations differ. If every
+  slice has a unique position and consistent orientation, slice-varying
+  attributes (`AcquisitionNumber`, `FrameReferenceTime`, etc.) never split the
+  volume. When splitting is required, the coarsest distinguishing attribute
+  set is chosen from non-spatial dimension index values (excluding
+  slice/in-stack dimensions), orientation (for enhanced frames), frame/image
+  type, echo, b-value and diffusion gradient, inversion/trigger/frame-reference
+  times, acquisition/temporal/phase identifiers, and stack ID, preferring
+  attributes that yield unique positions with fewer volumes (so a per-slice
+  acquisition counter does not shatter multi-echo volumes). Split UIDs are
+  stable `<original-uid>#<16-hex-hash>` and each split volume carries a
+  `description` of the selected distinguishing fields. Classic series that
+  interleave multi-echo, diffusion, or dynamic/phase volumes at the same slice
+  positions are split the same way (orientation differences in classic files
+  remain refused as mixed orientations). True duplicate slices with no
+  distinguishing attribute are still refused.
 - Legacy multi-frame files without per-frame positions (for example
   multi-frame ultrasound or XA) are rejected/skipped with a clear
   multi-frame-without-positions unsupported reason instead of being guessed

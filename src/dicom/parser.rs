@@ -383,12 +383,11 @@ fn decode_optional_ds(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
     Ok(Some(values[0]))
 }
 
-fn decode_optional_text(value: &[u8], name: &str) -> Result<Option<String>, Error> {
+fn decode_optional_text(value: &[u8], _name: &str) -> Result<Option<String>, Error> {
     let text = decode_text(value)?;
     if text.is_empty() {
         return Ok(None);
     }
-    let _ = name;
     Ok(Some(text))
 }
 
@@ -437,56 +436,56 @@ fn decode_u32_list(value: &[u8], name: &str) -> Result<Vec<u32>, Error> {
 }
 
 fn decode_single_u32(value: &[u8], name: &str) -> Result<u32, Error> {
-    if value.len() == 4 {
-        return Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
+    if value.len() != 4 {
+        return Err(parse_error(format!(
+            "{name} has VR UL and must contain 4 bytes, found {}",
+            value.len()
+        )));
     }
-    let text = decode_text(value)?;
-    text.parse::<u32>()
-        .map_err(|_| parse_error(format!("invalid {name} '{text}'")))
+    Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
 }
 
-fn decode_f64_value(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
-    let parsed = if value.len() == 8 {
+fn decode_optional_fd(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() != 8 {
+        return Err(parse_error(format!(
+            "{name} has VR FD and must contain 8 bytes, found {}",
+            value.len()
+        )));
+    }
+    let number = f64::from_le_bytes([
+        value[0], value[1], value[2], value[3], value[4], value[5], value[6], value[7],
+    ]);
+    if !number.is_finite() {
+        return Err(parse_error(format!("{name} contains a non-finite number")));
+    }
+    Ok(Some(number))
+}
+
+fn decode_optional_fd_vec3(value: &[u8], name: &str) -> Result<Option<[f64; 3]>, Error> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() != 24 {
+        return Err(parse_error(format!(
+            "{name} has VR FD (VM 3) and must contain 24 bytes, found {}",
+            value.len()
+        )));
+    }
+    let mut out = [0.0_f64; 3];
+    let (chunks, _) = value.as_chunks::<8>();
+    for (index, chunk) in chunks.iter().enumerate() {
         let number = f64::from_le_bytes([
-            value[0], value[1], value[2], value[3], value[4], value[5], value[6], value[7],
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
         ]);
         if !number.is_finite() {
             return Err(parse_error(format!("{name} contains a non-finite number")));
         }
-        Some(number)
-    } else if value.len() == 4 {
-        let number = f32::from_le_bytes([value[0], value[1], value[2], value[3]]);
-        if !number.is_finite() {
-            return Err(parse_error(format!("{name} contains a non-finite number")));
-        }
-        Some(f64::from(number))
-    } else {
-        decode_optional_ds(value, name)?
-    };
-    Ok(parsed)
-}
-
-fn decode_vec3_f64(value: &[u8], name: &str) -> Result<Option<[f64; 3]>, Error> {
-    if value.len() == 24 {
-        let mut out = [0.0_f64; 3];
-        let (chunks, _) = value.as_chunks::<8>();
-        for (index, chunk) in chunks.iter().enumerate() {
-            let number = f64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
-            if !number.is_finite() {
-                return Err(parse_error(format!("{name} contains a non-finite number")));
-            }
-            out[index] = number;
-        }
-        return Ok(Some(out));
+        out[index] = number;
     }
-    let text = decode_text(value)?;
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let values = decode_ds_list(value, 3, name)?;
-    Ok(Some([values[0], values[1], values[2]]))
+    Ok(Some(out))
 }
 
 fn decode_us(value: &[u8], name: &str) -> Result<u16, Error> {
@@ -911,74 +910,95 @@ fn parse_defined_element(
             )?;
         }
         TAG_SERIES_DESCRIPTION => {
+            expect_vr(header, &[*b"LO"])?;
             let text = decode_text(value)?;
             if !text.is_empty() {
                 fields.series_description = Some(text);
             }
         }
         TAG_WINDOW_CENTER => {
+            expect_vr(header, &[*b"DS"])?;
             fields.top_descriptors.window_center = decode_optional_ds(value, "WindowCenter")?;
         }
         TAG_WINDOW_WIDTH => {
+            expect_vr(header, &[*b"DS"])?;
             fields.top_descriptors.window_width = decode_optional_ds(value, "WindowWidth")?;
         }
         TAG_IMAGE_TYPE => {
+            expect_vr(header, &[*b"CS"])?;
             fields.top_descriptors.image_type = Some(decode_multi_text(value, "ImageType")?);
         }
         TAG_FRAME_TYPE => {
+            expect_vr(header, &[*b"CS"])?;
             fields.top_descriptors.frame_type = Some(decode_multi_text(value, "FrameType")?);
         }
         TAG_ECHO_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fields.top_descriptors.echo_time = decode_optional_ds(value, "EchoTime")?;
         }
         TAG_EFFECTIVE_ECHO_TIME => {
+            expect_vr(header, &[*b"FD"])?;
             fields.top_descriptors.effective_echo_time =
-                decode_optional_ds(value, "EffectiveEchoTime")?;
+                decode_optional_fd(value, "EffectiveEchoTime")?;
         }
         TAG_ECHO_NUMBERS => {
+            expect_vr(header, &[*b"IS"])?;
             fields.top_descriptors.echo_numbers = decode_optional_text(value, "EchoNumbers")?;
         }
         TAG_INVERSION_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fields.top_descriptors.inversion_time = decode_optional_ds(value, "InversionTime")?;
         }
         TAG_DIFFUSION_B_VALUE => {
-            fields.top_descriptors.diffusion_b_value = decode_f64_value(value, "DiffusionBValue")?;
+            expect_vr(header, &[*b"FD"])?;
+            fields.top_descriptors.diffusion_b_value =
+                decode_optional_fd(value, "DiffusionBValue")?;
         }
         TAG_DIFFUSION_GRADIENT_ORIENTATION => {
+            expect_vr(header, &[*b"FD"])?;
             fields.top_descriptors.diffusion_gradient_orientation =
-                decode_vec3_f64(value, "DiffusionGradientOrientation")?;
+                decode_optional_fd_vec3(value, "DiffusionGradientOrientation")?;
         }
         TAG_ACQUISITION_NUMBER => {
+            expect_vr(header, &[*b"IS"])?;
             fields.top_descriptors.acquisition_number =
                 decode_optional_text(value, "AcquisitionNumber")?;
         }
         TAG_TEMPORAL_POSITION_IDENTIFIER => {
+            expect_vr(header, &[*b"IS"])?;
             fields.top_descriptors.temporal_position_identifier =
                 decode_optional_text(value, "TemporalPositionIdentifier")?;
         }
         TAG_TEMPORAL_POSITION_INDEX => {
+            expect_vr(header, &[*b"UL"])?;
             fields.top_descriptors.temporal_position_index =
                 Some(decode_single_u32(value, "TemporalPositionIndex")?);
         }
         TAG_STACK_ID => {
+            expect_vr(header, &[*b"SH"])?;
             fields.top_descriptors.stack_id = decode_optional_text(value, "StackID")?;
         }
         TAG_IN_STACK_POSITION_NUMBER => {
+            expect_vr(header, &[*b"UL"])?;
             fields.top_descriptors.in_stack_position =
                 Some(decode_single_u32(value, "InStackPositionNumber")?);
         }
         TAG_DIMENSION_INDEX_VALUES => {
+            expect_vr(header, &[*b"UL"])?;
             fields.top_descriptors.dimension_index_values =
                 Some(decode_u32_list(value, "DimensionIndexValues")?);
         }
         TAG_FRAME_REFERENCE_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fields.top_descriptors.frame_reference_time =
-                decode_f64_value(value, "FrameReferenceTime")?;
+                decode_optional_ds(value, "FrameReferenceTime")?;
         }
         TAG_TRIGGER_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fields.top_descriptors.trigger_time = decode_optional_ds(value, "TriggerTime")?;
         }
         TAG_CARDIAC_CYCLE_POSITION => {
+            expect_vr(header, &[*b"CS"])?;
             fields.top_descriptors.cardiac_cycle_position =
                 decode_optional_text(value, "CardiacCyclePosition")?;
         }
@@ -1455,90 +1475,116 @@ fn next_item_header(
 fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> Result<(), Error> {
     match header.tag {
         TAG_PIXEL_SPACING => {
+            expect_vr(header, &[*b"DS"])?;
             let values = decode_ds_list(value, 2, "Frame PixelSpacing")?;
             fg.pixel_spacing = Some([values[0], values[1]]);
         }
         TAG_IPP => {
+            expect_vr(header, &[*b"DS"])?;
             let values = decode_ds_list(value, 3, "Frame ImagePositionPatient")?;
             fg.image_position = Some([values[0], values[1], values[2]]);
         }
         TAG_IOP => {
+            expect_vr(header, &[*b"DS"])?;
             let values = decode_ds_list(value, 6, "Frame ImageOrientationPatient")?;
             fg.image_orientation = Some([
                 values[0], values[1], values[2], values[3], values[4], values[5],
             ]);
         }
         TAG_RESCALE_SLOPE => {
+            expect_vr(header, &[*b"DS"])?;
             fg.rescale_slope = decode_optional_ds(value, "Frame RescaleSlope")?;
         }
         TAG_RESCALE_INTERCEPT => {
+            expect_vr(header, &[*b"DS"])?;
             fg.rescale_intercept = decode_optional_ds(value, "Frame RescaleIntercept")?;
         }
         TAG_SPACING_BETWEEN_SLICES => {
+            expect_vr(header, &[*b"DS"])?;
             fg.spacing_between_slices = decode_optional_ds(value, "Frame SpacingBetweenSlices")?;
         }
         TAG_SLICE_THICKNESS => {
+            expect_vr(header, &[*b"DS"])?;
             fg.slice_thickness = decode_optional_ds(value, "Frame SliceThickness")?;
         }
         TAG_WINDOW_CENTER => {
+            expect_vr(header, &[*b"DS"])?;
             fg.window_center = decode_optional_ds(value, "Frame WindowCenter")?;
         }
         TAG_WINDOW_WIDTH => {
+            expect_vr(header, &[*b"DS"])?;
             fg.window_width = decode_optional_ds(value, "Frame WindowWidth")?;
         }
         TAG_DIMENSION_INDEX_VALUES => {
+            expect_vr(header, &[*b"UL"])?;
             fg.dimension_index_values = Some(decode_u32_list(value, "DimensionIndexValues")?);
         }
         TAG_STACK_ID => {
+            expect_vr(header, &[*b"SH"])?;
             fg.stack_id = decode_optional_text(value, "StackID")?;
         }
         TAG_IN_STACK_POSITION_NUMBER => {
+            expect_vr(header, &[*b"UL"])?;
             let position = decode_single_u32(value, "InStackPositionNumber")?;
             fg.in_stack_position = Some(position);
         }
         TAG_TEMPORAL_POSITION_INDEX => {
+            expect_vr(header, &[*b"UL"])?;
             let index = decode_single_u32(value, "TemporalPositionIndex")?;
             fg.temporal_position_index = Some(index);
         }
         TAG_TEMPORAL_POSITION_IDENTIFIER => {
+            expect_vr(header, &[*b"IS"])?;
             fg.temporal_position_identifier =
                 decode_optional_text(value, "TemporalPositionIdentifier")?;
         }
         TAG_ACQUISITION_NUMBER => {
+            expect_vr(header, &[*b"IS"])?;
             fg.acquisition_number = decode_optional_text(value, "AcquisitionNumber")?;
         }
         TAG_EFFECTIVE_ECHO_TIME => {
-            fg.effective_echo_time = decode_optional_ds(value, "EffectiveEchoTime")?;
+            expect_vr(header, &[*b"FD"])?;
+            fg.effective_echo_time = decode_optional_fd(value, "EffectiveEchoTime")?;
         }
         TAG_ECHO_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fg.echo_time = decode_optional_ds(value, "EchoTime")?;
         }
         TAG_ECHO_NUMBERS => {
+            expect_vr(header, &[*b"IS"])?;
             fg.echo_numbers = decode_optional_text(value, "EchoNumbers")?;
         }
         TAG_INVERSION_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fg.inversion_time = decode_optional_ds(value, "InversionTime")?;
         }
         TAG_DIFFUSION_B_VALUE => {
-            fg.diffusion_b_value = decode_f64_value(value, "DiffusionBValue")?;
+            expect_vr(header, &[*b"FD"])?;
+            fg.diffusion_b_value = decode_optional_fd(value, "DiffusionBValue")?;
         }
         TAG_DIFFUSION_GRADIENT_ORIENTATION => {
+            expect_vr(header, &[*b"FD"])?;
             fg.diffusion_gradient_orientation =
-                decode_vec3_f64(value, "DiffusionGradientOrientation")?;
+                decode_optional_fd_vec3(value, "DiffusionGradientOrientation")?;
         }
         TAG_FRAME_REFERENCE_TIME => {
-            fg.frame_reference_time = decode_f64_value(value, "FrameReferenceTime")?;
+            expect_vr(header, &[*b"DS"])?;
+            fg.frame_reference_time = decode_optional_ds(value, "FrameReferenceTime")?;
         }
         TAG_TRIGGER_TIME => {
+            expect_vr(header, &[*b"DS"])?;
             fg.trigger_time = decode_optional_ds(value, "TriggerTime")?;
         }
         TAG_CARDIAC_CYCLE_POSITION => {
+            expect_vr(header, &[*b"CS"])?;
             fg.cardiac_cycle_position = decode_optional_text(value, "CardiacCyclePosition")?;
         }
         TAG_FRAME_TYPE => {
+            expect_vr(header, &[*b"CS"])?;
             fg.frame_type = Some(decode_multi_text(value, "FrameType")?);
         }
         TAG_IMAGE_TYPE => {
+            expect_vr(header, &[*b"CS"])?;
             fg.image_type = Some(decode_multi_text(value, "ImageType")?);
         }
         _ => {}
@@ -1607,13 +1653,16 @@ fn parse_dimension_index_item(
         let value = read_bytes(data, pos, len, ctx.bound)?;
         match header.tag {
             TAG_DIMENSION_DESCRIPTION_LABEL => {
+                expect_vr(&header, &[*b"LO"])?;
                 definition.label = decode_optional_text(value, "DimensionDescriptionLabel")?;
             }
             TAG_DIMENSION_INDEX_POINTER => {
+                expect_vr(&header, &[*b"AT"])?;
                 definition.dimension_index_pointer =
                     Some(decode_at(value, "DimensionIndexPointer")?);
             }
             TAG_FUNCTIONAL_GROUP_POINTER => {
+                expect_vr(&header, &[*b"AT"])?;
                 definition.functional_group_pointer =
                     Some(decode_at(value, "FunctionalGroupPointer")?);
             }
@@ -1640,6 +1689,7 @@ fn parse_dimension_organization_item(
         let len = checked_item_len(header.length, "dimension organization element")?;
         let value = read_bytes(data, pos, len, ctx.bound)?;
         if header.tag == TAG_DIMENSION_ORGANIZATION_UID {
+            expect_vr(&header, &[*b"UI"])?;
             organization_uid = decode_text(value)?;
         }
     }
