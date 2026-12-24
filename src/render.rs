@@ -1028,7 +1028,7 @@ fn rescaled_at_direct(volume: &Volume, i: usize, j: usize, k: usize, all_loaded:
         return volume.rescaled_at(i, j, k);
     }
     let slice = &volume.data[k];
-    let value = slice.raw[j * volume.cols + i] as f64 * slice.slope + slice.intercept;
+    let value = f64::from(slice.raw_value_at(j * volume.cols + i)) * slice.slope + slice.intercept;
     if value == 0.0 { 0.0 } else { value }
 }
 

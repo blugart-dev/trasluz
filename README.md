@@ -415,9 +415,30 @@ clients; there is no authentication, TLS, or write tool.
 - Hostile functional group input is bounded and never panics: sequence
   nesting is capped at 64 levels, per-frame count at 65,535, functional-group
   items at 2,048 elements / 256 sequences, nested functional-group sequence
-  items at 16, dimension indices at 256, and decoded samples at 16,777,216.
-  Metadata-only directory scans validate functional-group structure and
-  frame metadata without decoding pixels.
+  items at 16, dimension indices at 256, and single-frame samples at
+  16,777,216 (a tight per-frame limit). Decoded output is bounded by a
+  configurable memory budget: default 2 GiB, set via
+  `VOXEL_DECODE_MEMORY_MB` (MiB; also accepted aliases `VOXEL_MAX_DECODE_MB`,
+  `VOXEL_DECODE_MEMORY_BUDGET_MB`, `VOXEL_DECODE_BUDGET_MB`,
+  `VOXEL_MAX_MEMORY_MB`). The budget accounts for the declared decoded raw
+  samples at 2 bytes each plus per-frame metadata and is checked before
+  allocating sample/frame buffers; the public full-image parser also checks the
+  larger `Vec<i32>` output requirement. The library exposes
+  `parse_dicom_with_memory_limit(data, bytes)` for an explicit per-call budget.
+  Uncompressed PixelData is validated against its actual byte length in the
+  input (without copying or allocating the pixel payload).
+- Memory per decoded sample is kept low: assembled `Volume` slices store raw
+  values compactly in 16 bits per sample (2 bytes, with a signed flag) instead
+  of 32-bit integers. Metadata-only directory scans and `series` never decode
+  pixel samples. Selected-series `slice`/`probe`/region work decodes only the
+  requested frame(s): uncompressed frames are extracted directly, RLE/JPEG
+  decoders support selected-frame decoding without reconstructing unrequested
+  frames (for JPEG without a BOT, unrequested streams are only structurally
+  scanned), and MIP decodes only the frames belonging to the selected volume.
+  Corrupt/unneeded frames in an enhanced file therefore do not block another
+  requested frame, and full library directory scans also assemble volumes from
+  compact selected-frame loading rather than holding all decoded images in
+  32-bit form simultaneously.
 
 ## Geometry and rendering conventions
 
@@ -611,7 +632,12 @@ the CLI PNG pin test.
   multi-frame objects without per-frame positions (ultrasound/XA) are skipped
   with a clear reason, and classic multi-frame files with only top-level
   geometry are refused by volume assembly. The parser exposes at most 65,535
-  frames and 16,777,216 decoded samples per file.
+  frames, at most 16,777,216 samples per individual frame, and a
+  configurable total decoded-memory budget (default 2 GiB at 2 bytes per
+  compact raw sample plus per-frame metadata; see the limits above). A file
+  whose declared decoded size exceeds the configured budget is rejected with a
+  clear budget/limit error before sample allocation; increase
+  `VOXEL_DECODE_MEMORY_MB` if a legitimate very large study needs more.
 - **DICOM structure:** `DICOMDIR` is not interpreted (it is reported as a
   skipped file), there is no recursive directory traversal (subdirectories are
   reported as skipped file entries), no network services, no grouping across

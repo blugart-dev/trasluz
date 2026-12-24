@@ -9,8 +9,8 @@ use std::thread;
 use serde::Serialize;
 
 use crate::dicom::{
-    DicomImage, DimensionIndexDefinition, FrameMetadata, extract_series_uid, parse_dicom,
-    parse_dicom_metadata,
+    DicomImage, DimensionIndexDefinition, FrameMetadata, extract_series_uid, pack_raw_sample,
+    parse_dicom, parse_dicom_metadata, parse_dicom_selected_frames,
 };
 use crate::error::Error;
 
@@ -155,9 +155,35 @@ impl DirectoryScan {
 /// Raw samples and rescale parameters for one sorted slice.
 #[derive(Debug, Clone)]
 pub struct SliceData {
-    pub raw: Vec<i32>,
+    /// Compact 16-bit raw samples: signed values are stored as two's-complement
+    /// `i16` bit patterns and unsigned values as `u16` bit patterns.
+    pub raw: Vec<u16>,
+    pub signed: bool,
     pub slope: f64,
     pub intercept: f64,
+}
+
+impl SliceData {
+    #[inline]
+    pub(crate) fn raw_value_at(&self, index: usize) -> i32 {
+        let bits = self.raw[index];
+        if self.signed {
+            i32::from(bits as i16)
+        } else {
+            i32::from(bits)
+        }
+    }
+
+    /// Decoded raw sample value at a native index, if present.
+    pub fn raw_value(&self, index: usize) -> Option<i32> {
+        self.raw.get(index).map(|&bits| {
+            if self.signed {
+                i32::from(bits as i16)
+            } else {
+                i32::from(bits)
+            }
+        })
+    }
 }
 
 /// Linear in-plane drift of slice origins (gantry tilt) that can be corrected
@@ -394,10 +420,9 @@ impl Volume {
             .get(z)
             .ok_or_else(|| geometry_error("slice index is out of bounds"))?;
         let raw = slice
-            .raw
-            .get(index)
+            .raw_value(index)
             .ok_or_else(|| geometry_error("voxel data is shorter than declared dimensions"))?;
-        let value = *raw as f64 * slice.slope + slice.intercept;
+        let value = f64::from(raw) * slice.slope + slice.intercept;
         if !value.is_finite() {
             return Err(geometry_error(
                 "rescaled voxel value is not finite; check RescaleSlope/RescaleIntercept",
@@ -460,10 +485,10 @@ impl Volume {
         else {
             return 0.0;
         };
-        let Some(&raw) = slice.raw.get(index) else {
+        let Some(raw) = slice.raw_value(index) else {
             return 0.0;
         };
-        clean_zero(raw as f64 * slice.slope + slice.intercept)
+        clean_zero(f64::from(raw) * slice.slope + slice.intercept)
     }
 }
 
@@ -779,12 +804,20 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
         .iter()
         .map(|&index| {
             let image = &images[index];
+            let signed = image.pixel_representation == 1;
             SliceData {
                 raw: image
                     .frames
                     .first()
-                    .map(|frame| frame.samples.clone())
+                    .map(|frame| {
+                        frame
+                            .samples
+                            .iter()
+                            .map(|&value| pack_raw_sample(value, signed))
+                            .collect()
+                    })
                     .unwrap_or_default(),
+                signed,
                 slope: image.rescale_slope,
                 intercept: image.rescale_intercept,
             }
@@ -1376,6 +1409,7 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
 }
 
 struct ScannedFile {
+    path: PathBuf,
     image: DicomImage,
 }
 
@@ -1482,7 +1516,10 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
     };
     match parsed {
         Ok(image) => FileOutcome {
-            scanned: Some(ScannedFile { image }),
+            scanned: Some(ScannedFile {
+                path: path.to_path_buf(),
+                image,
+            }),
             skip: None,
             uid_problem: None,
             unreadable: None,
@@ -1581,7 +1618,7 @@ pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomIma
 }
 
 fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<DirectoryScan, Error> {
-    let parsed = collect_directory_files(dir, metadata_only)?;
+    let parsed = collect_directory_files(dir, true)?;
     let mut grouped: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
     for file in parsed.files {
         grouped
@@ -1614,11 +1651,43 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<Directory
             skipped_reasons.insert(uid, vec![reason]);
             continue;
         }
+        let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
         let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
         match assemble_series_groups(&images) {
             Ok(assembled) => {
-                for group in assembled {
-                    volumes.push(group.volume);
+                if metadata_only {
+                    for group in assembled {
+                        volumes.push(group.volume);
+                    }
+                } else {
+                    let mut loaded_volumes = Vec::with_capacity(assembled.len());
+                    let mut load_error = None;
+                    for group in assembled {
+                        let slice_sources = group
+                            .slice_sources
+                            .into_iter()
+                            .map(|(image_index, frame_index)| SliceSource {
+                                path: paths[image_index].clone(),
+                                frame_index,
+                            })
+                            .collect();
+                        let mut selected = SelectedSeries {
+                            volume: group.volume,
+                            slice_sources,
+                        };
+                        let all: Vec<usize> = (0..selected.volume.slices).collect();
+                        if let Err(err) = selected.load_native_slices(&all) {
+                            load_error = Some(err.to_string());
+                            break;
+                        }
+                        loaded_volumes.push(selected.volume);
+                    }
+                    if let Some(reason) = load_error {
+                        series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                        skipped_reasons.insert(uid, vec![reason]);
+                    } else {
+                        volumes.extend(loaded_volumes);
+                    }
                 }
             }
             Err(err) => {
@@ -1727,6 +1796,7 @@ impl SelectedSeries {
                     geometry_error("internal error: selected slice table is too short")
                 })?;
                 slice.raw = loaded.raw;
+                slice.signed = loaded.signed;
                 slice.slope = loaded.slope;
                 slice.intercept = loaded.intercept;
             }
@@ -1736,7 +1806,8 @@ impl SelectedSeries {
 }
 
 struct LoadedSlice {
-    raw: Vec<i32>,
+    raw: Vec<u16>,
+    signed: bool,
     slope: f64,
     intercept: f64,
 }
@@ -1746,7 +1817,14 @@ fn load_slices_from_file(
     requests: &[(usize, usize)],
 ) -> Result<Vec<(usize, LoadedSlice)>, Error> {
     let bytes = fs::read(path).map_err(|err| Error::Io(err).with_path(path))?;
-    let mut image = parse_dicom(&bytes).map_err(|err| err.with_path(path))?;
+    let frame_indices: Vec<usize> = requests
+        .iter()
+        .map(|&(_, frame_index)| frame_index)
+        .collect();
+    let (image, decoded) =
+        parse_dicom_selected_frames(&bytes, &frame_indices).map_err(|err| err.with_path(path))?;
+    let signed = image.pixel_representation == 1;
+    let mut by_frame: BTreeMap<usize, Vec<u16>> = decoded.into_iter().collect();
     let mut loaded = Vec::with_capacity(requests.len());
     for &(slice_index, frame_index) in requests {
         let (slope, intercept) = image
@@ -1754,8 +1832,8 @@ fn load_slices_from_file(
             .get(frame_index)
             .map(|metadata| (metadata.rescale_slope, metadata.rescale_intercept))
             .unwrap_or((image.rescale_slope, image.rescale_intercept));
-        let raw = match image.frames.get_mut(frame_index) {
-            Some(frame) => std::mem::take(&mut frame.samples),
+        let raw = match by_frame.remove(&frame_index) {
+            Some(samples) => samples,
             None => {
                 return Err(Error::Parse(format!(
                     "{}: decoded image has no frame {frame_index}",
@@ -1767,6 +1845,7 @@ fn load_slices_from_file(
             slice_index,
             LoadedSlice {
                 raw,
+                signed,
                 slope,
                 intercept,
             },

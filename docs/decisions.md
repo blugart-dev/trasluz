@@ -1329,3 +1329,87 @@ RED before implementation.
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D39 — Decode memory budget, per-frame bound, compact samples, selective frame decoding (2026-12-24)
+
+- **Defect:** the old fixed total limit of 16,777,216 decoded samples per file
+  rejected ordinary enhanced multi-frame studies such as a 133-frame 512x512
+  CT (`34,865,152` samples). The limit combined hostile-input protection with
+  a value too small for real enhanced multi-frame objects.
+- **New decode limits:** the fixed hard limit is now **per frame**
+  (`MAX_SAMPLES_PER_FRAME = 16_777_216`, i.e. 4096x4096), alongside
+  `MAX_FRAMES = 65_535`. Total decoded output is bounded by a configurable
+  memory budget with default `DEFAULT_DECODE_MEMORY_BUDGET_BYTES = 2 GiB`
+  (`2,147,483,648` bytes). Configuration is via environment variable
+  `VOXEL_DECODE_MEMORY_MB` (MiB; aliases `VOXEL_MAX_DECODE_MB`,
+  `VOXEL_DECODE_MEMORY_BUDGET_MB`, `VOXEL_DECODE_BUDGET_MB`,
+  `VOXEL_MAX_MEMORY_MB` are also accepted). The library exposes
+  `parse_dicom_with_memory_limit(data, bytes)` for an explicit per-call budget,
+  and `DEFAULT_DECODE_MEMORY_BUDGET_BYTES` as a public constant. Budget/limit
+  errors are `Error::Parse` messages containing `memory budget limit` /
+  `per-frame safety limit` so directory scans report them as skipped entries.
+- **Budget checked before allocation against actual file content:** during
+  validation the declared sample requirement is computed at 2 bytes per
+  compact raw sample plus `size_of::<FrameMetadata>()` per declared frame and
+  checked against the budget before resolving per-frame metadata or allocating
+  sample vectors. `parse_dicom` additionally checks the 4-byte-per-sample
+  public `Vec<i32>` output requirement against the same budget before
+  allocating frames. Defined-length uncompressed PixelData is no longer copied
+  into `RawFields`: the parser records its `(offset, len)` range, validates its
+  actual byte length directly against the input slice (`validate_uncompressed_pixel_data`),
+  and decodes directly from that range; hostile declarations therefore fail
+  against the bytes the file actually contains before any sample allocation.
+  Encapsulated RLE/JPEG payloads are likewise bounded by the same declared
+  budget and per-frame bound before decoding samples.
+- **Avoid decoding unneeded frames:** new internal
+  `parse_dicom_selected_frames(data, requested_frame_indices)` returns metadata
+  plus only the requested frames in compact form. It decodes only requested
+  indices:
+  - uncompressed frames are read directly from their slice of PixelData;
+  - RLE selected decoding groups/validates fragments/BOT once and PackBits
+    decodes only requested frames;
+  - JPEG Lossless selected decoding uses BOT ranges directly, or for an empty
+    BOT scans unrequested streams structurally without reconstructing samples
+    and Huffman-decodes only requested streams.
+  The selected-series loader now maps each native slice to `(path, frame_index)`
+  and decodes only the requested native frame(s): `slice`/`probe`/region work
+  decodes one frame, MIP decodes only frames belonging to the selected volume,
+  and corrupt/unneeded frames in an enhanced file do not block another
+  requested frame (regression test corrupts an unrequested RLE frame and still
+  probes frame 0). Metadata-only `series` scans still never reconstruct
+  samples. Full `scan_directory`/`load_volumes` now also uses metadata grouping
+  followed by compact selected-frame loading for all slices instead of holding
+  every decoded image in 32-bit sample form at once.
+- **Lower memory per decoded sample:** assembled `Volume` `SliceData.raw` now
+  stores compact 16-bit raw samples (2 bytes/sample) plus a `signed` flag
+  instead of 4-byte `i32` values (8-bit/16-bit signed and unsigned values are
+  preserved exactly by packing signed values as `i16` bits and unsigned values
+  as `u16` bits). Rendering, probing, MCP auto-window and region statistics
+  decode through `SliceData` helpers; all render/CLI PNG pins stayed
+  byte-identical. The public parser `Frame.samples` remains `Vec<i32>` for API
+  compatibility; full public parsing is budget-checked at 4 bytes/sample, while
+  the CLI/MCP selected pipeline and assembled volumes use the 2-byte compact
+  representation. MCP's separate volume/cache budget estimate remains a
+  conservative 4-byte-per-sample estimate (existing configurable budgets and
+  tests unchanged).
+- **Tests:** first, a RED regression test built a 65-frame 512x512 enhanced CT
+  (`17,039,360` samples, above the old 16,777,216 cap) and asserted `series`
+  lists it, `probe` succeeds on a frame, and a separate RED test verified
+  `VOXEL_DECODE_MEMORY_MB=1` rejects a 3-frame 512x512 file with a memory
+  budget/limit skip reason. An additional regression test covers selective RLE
+  frame decoding with a corrupt unrequested frame. All were GREEN after the
+  implementation.
+- **Documentation:** README updated with the per-frame limit, default and
+  configurable total memory budget, compact storage, frame-selective decoding,
+  and explicit-budget API.
+
+## D40 — Verification record after decode memory/selective-frame fixes (2026-12-24)
+
+- `cargo test --offline` passed: 139 integration tests across CLI (19), JPEG
+  Lossless (11), parser (18), RLE (6), sequences (7), enhanced (17), MCP (12),
+  rendering (24), render pinning (2), and volume assembly (23); 0 failed, 2
+  ignored (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

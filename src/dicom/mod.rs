@@ -5,7 +5,9 @@ mod parser;
 mod rle;
 
 pub use parser::{
-    DicomImage, DimensionIndexDefinition, Frame, FrameMetadata, TransferSyntax, parse_dicom,
-    read_dicom,
+    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DimensionIndexDefinition, Frame, FrameMetadata,
+    TransferSyntax, parse_dicom, parse_dicom_with_memory_limit, read_dicom,
 };
-pub(crate) use parser::{extract_series_uid, parse_dicom_metadata};
+pub(crate) use parser::{
+    extract_series_uid, pack_raw_sample, parse_dicom_metadata, parse_dicom_selected_frames,
+};

@@ -372,6 +372,14 @@ fn cli_voxel(args: &[String]) -> std::process::Output {
         .expect("spawn voxel")
 }
 
+fn cli_voxel_with_env(args: &[String], key: &str, value: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_voxel"))
+        .args(args)
+        .env(key, value)
+        .output()
+        .expect("spawn voxel")
+}
+
 fn dir_arg(path: &Path) -> String {
     path.to_str().expect("utf8 path").to_string()
 }
@@ -948,6 +956,127 @@ fn enhanced_slice_varying_attributes_do_not_split_unique_positions() {
     assert_eq!(volumes[0]["uid"], json!(spec.series_uid));
     assert_eq!(volumes[0]["slices"], json!(3));
     assert!(volumes[0].get("description").is_none());
+}
+
+#[test]
+fn enhanced_large_multiframe_over_old_limit_is_listed_and_probed() {
+    let rows = 512usize;
+    let cols = 512usize;
+    let frames = 65usize;
+    assert!(rows * cols * frames > 16_777_216);
+    let syntax = TestSyntax::Explicit;
+    let mut spec = EnhancedSpec::new(syntax, "CT", rows as u16, cols as u16);
+    spec.series_uid = "1.2.3.enhanced.large".to_string();
+    spec.frames = (0..frames)
+        .map(|index| vec![(index % 60000) as i32; rows * cols])
+        .collect();
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(2.0), Some(2.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = (0..frames)
+        .map(|index| vec![plane_position(syntax, [0.0, 0.0, index as f64 * 2.0])])
+        .collect();
+    let dir = TempDir::new("enhanced_large_multiframe");
+    dir.write("large.dcm", &spec.build());
+
+    let series = series_json(&dir);
+    let volumes = series["series"].as_array().expect("series");
+    assert_eq!(
+        volumes.len(),
+        1,
+        "large enhanced file must be listed: {series}"
+    );
+    assert_eq!(volumes[0]["uid"], json!(spec.series_uid));
+    assert_eq!(volumes[0]["slices"], json!(frames));
+    assert!(volumes[0].get("description").is_none());
+
+    let probe = probe_json(&dir, &spec.series_uid, "0,0,64");
+    assert_eq!(probe["value"], json!(64.0));
+}
+
+#[test]
+fn enhanced_decode_memory_budget_is_configurable_and_rejects_oversized_files() {
+    let syntax = TestSyntax::Explicit;
+    let mut spec = EnhancedSpec::new(syntax, "CT", 512, 512);
+    spec.series_uid = "1.2.3.enhanced.budget".to_string();
+    spec.frames = vec![vec![1; 512 * 512]; 3];
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = (0..3)
+        .map(|index| vec![plane_position(syntax, [0.0, 0.0, index as f64])])
+        .collect();
+    let dir = TempDir::new("enhanced_budget");
+    dir.write("budget.dcm", &spec.build());
+    let output = cli_voxel_with_env(
+        &["series".to_string(), dir_arg(dir.path())],
+        "VOXEL_DECODE_MEMORY_MB",
+        "1",
+    );
+    assert!(
+        output.status.success(),
+        "series failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("series JSON");
+    assert_eq!(parsed["series"], json!([]));
+    let skipped = parsed["skipped"].as_array().expect("skipped");
+    assert_eq!(skipped.len(), 1);
+    let reason = skipped[0]["reason"].as_str().unwrap().to_lowercase();
+    assert!(
+        reason.contains("memory") && reason.contains("limit"),
+        "budget skip reason: {reason}"
+    );
+}
+
+#[test]
+fn enhanced_selected_frame_does_not_decode_corrupt_unrequested_rle_frames() {
+    let syntax = TestSyntax::Rle;
+    let mut spec = EnhancedSpec::new(syntax, "CT", 1, 1);
+    spec.series_uid = "1.2.3.enhanced.selective".to_string();
+    spec.frames = vec![vec![7], vec![8], vec![9]];
+    spec.shared_parts = vec![
+        pixel_measures(syntax, [1.0, 1.0], Some(1.0), Some(1.0)),
+        plane_orientation(syntax, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+        pixel_value_transformation(syntax, 1.0, 0.0),
+    ];
+    spec.per_frame_parts = (0..3)
+        .map(|index| vec![plane_position(syntax, [0.0, 0.0, index as f64])])
+        .collect();
+    let mut bytes = spec.build();
+    let pixel_tag = tag_bytes(TAG_PIXEL_DATA);
+    let pixel_pos = bytes
+        .windows(pixel_tag.len())
+        .rposition(|window| window == pixel_tag)
+        .expect("PixelData tag");
+    let mut item_pos = pixel_pos + 12;
+    let bot_len = u32::from_le_bytes([
+        bytes[item_pos + 4],
+        bytes[item_pos + 5],
+        bytes[item_pos + 6],
+        bytes[item_pos + 7],
+    ]) as usize;
+    item_pos += 8 + bot_len;
+    let first_len = u32::from_le_bytes([
+        bytes[item_pos + 4],
+        bytes[item_pos + 5],
+        bytes[item_pos + 6],
+        bytes[item_pos + 7],
+    ]) as usize;
+    item_pos += 8 + first_len;
+    // Corrupt the second frame's RLE header (declared segment count = 0).
+    bytes[item_pos + 8..item_pos + 12].copy_from_slice(&0u32.to_le_bytes());
+
+    let dir = TempDir::new("enhanced_selective_rle");
+    dir.write("selective.dcm", &bytes);
+    let series = series_json(&dir);
+    assert_eq!(series["series"][0]["slices"], json!(3));
+    let probe = probe_json(&dir, &spec.series_uid, "0,0,0");
+    assert_eq!(probe["value"], json!(7.0));
 }
 
 #[test]

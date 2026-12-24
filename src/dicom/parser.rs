@@ -2,9 +2,12 @@ use std::fs;
 use std::path::Path;
 
 use crate::dicom::jpeg_lossless::{
-    JpegLosslessInfo, decode_jpeg_lossless_frames, validate_jpeg_lossless_frames,
+    JpegLosslessInfo, decode_jpeg_lossless_frames, decode_jpeg_lossless_frames_selected,
+    validate_jpeg_lossless_frames,
 };
-use crate::dicom::rle::{EncapsulatedFragment, decode_rle_frames, decode_sample};
+use crate::dicom::rle::{
+    EncapsulatedFragment, decode_rle_frames, decode_rle_frames_selected, decode_sample,
+};
 use crate::error::Error;
 
 /// Transfer syntaxes supported by this engine.
@@ -191,12 +194,23 @@ const TAG_ITEM: Tag = (0xFFFE, 0xE000);
 const TAG_ITEM_DELIM: Tag = (0xFFFE, 0xE00D);
 const TAG_SEQ_DELIM: Tag = (0xFFFE, 0xE0DD);
 const MAX_SEQUENCE_DEPTH: usize = 64;
-const MAX_DECODED_SAMPLES: usize = 16 * 1024 * 1024;
+const MAX_SAMPLES_PER_FRAME: usize = 16 * 1024 * 1024;
 const MAX_FRAMES: usize = 65_535;
 const MAX_RLE_FRAGMENTS: usize = 65_536;
 const MAX_FG_ELEMENTS_PER_ITEM: usize = 2048;
 const MAX_FG_SEQUENCES_PER_ITEM: usize = 256;
 const MAX_DIMENSION_INDICES: usize = 256;
+const BYTES_PER_COMPACT_SAMPLE: usize = 2;
+const BYTES_PER_PUBLIC_SAMPLE: usize = 4;
+/// Default per-decode memory budget for decoded raw samples (2 GiB).
+pub const DEFAULT_DECODE_MEMORY_BUDGET_BYTES: usize = 2 * 1024 * 1024 * 1024;
+const DECODE_MEMORY_ENV_VARS: [&str; 5] = [
+    "VOXEL_DECODE_MEMORY_MB",
+    "VOXEL_MAX_DECODE_MB",
+    "VOXEL_DECODE_MEMORY_BUDGET_MB",
+    "VOXEL_DECODE_BUDGET_MB",
+    "VOXEL_MAX_MEMORY_MB",
+];
 
 #[derive(Debug)]
 struct Header {
@@ -207,6 +221,60 @@ struct Header {
 
 fn parse_error(message: impl Into<String>) -> Error {
     Error::Parse(message.into())
+}
+
+fn configured_decode_memory_budget() -> Result<usize, Error> {
+    for name in DECODE_MEMORY_ENV_VARS {
+        let Ok(text) = std::env::var(name) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let megabytes: u64 = trimmed.parse().map_err(|_| {
+            parse_error(format!(
+                "invalid {name} value '{trimmed}'; expected a positive integer number of MiB"
+            ))
+        })?;
+        if megabytes == 0 {
+            return Err(parse_error(format!(
+                "invalid {name} value '{trimmed}'; decode memory budget must be positive"
+            )));
+        }
+        let bytes = megabytes
+            .checked_mul(1024 * 1024)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| parse_error(format!("{name} value '{trimmed}' is too large")))?;
+        return Ok(bytes);
+    }
+    Ok(DEFAULT_DECODE_MEMORY_BUDGET_BYTES)
+}
+
+fn ensure_decode_memory_budget(
+    decoded_samples: usize,
+    bytes_per_sample: usize,
+    budget_bytes: usize,
+    what: &str,
+) -> Result<(), Error> {
+    let required = decoded_samples
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(|| parse_error("decoded pixel memory requirement overflow"))?;
+    if required > budget_bytes {
+        return Err(parse_error(format!(
+            "decoded pixel memory requirement {required} bytes for {what} exceeds the configured memory budget limit of {budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+        )));
+    }
+    Ok(())
+}
+
+#[inline]
+pub(crate) fn pack_raw_sample(value: i32, signed: bool) -> u16 {
+    if signed {
+        (value as i16) as u16
+    } else {
+        value as u16
+    }
 }
 
 fn is_long_vr(vr: &[u8; 2]) -> bool {
@@ -654,11 +722,29 @@ impl FunctionalGroup {
 
 #[derive(Debug, Clone)]
 enum PixelDataRaw {
-    Defined(Vec<u8>),
+    Defined {
+        offset: usize,
+        len: usize,
+    },
     Encapsulated {
         bot: Vec<u8>,
         fragments: Vec<EncapsulatedFragment>,
     },
+}
+
+fn defined_pixel_bytes<'a>(pixel_data: &PixelDataRaw, data: &'a [u8]) -> Result<&'a [u8], Error> {
+    match pixel_data {
+        PixelDataRaw::Defined { offset, len } => {
+            let end = offset
+                .checked_add(*len)
+                .ok_or_else(|| parse_error("PixelData range overflow"))?;
+            data.get(*offset..end)
+                .ok_or_else(|| parse_error("PixelData range is outside the input file"))
+        }
+        PixelDataRaw::Encapsulated { .. } => Err(parse_error(
+            "internal error: compressed pixel data requested as uncompressed",
+        )),
+    }
 }
 
 impl RawFields {
@@ -898,15 +984,6 @@ fn parse_defined_element(
                 number,
                 header.tag,
                 "InstanceNumber",
-            )?;
-        }
-        TAG_PIXEL_DATA => {
-            expect_vr(header, &[*b"OB", *b"OW"])?;
-            RawFields::set(
-                &mut fields.pixel_data,
-                PixelDataRaw::Defined(value.to_vec()),
-                header.tag,
-                "PixelData",
             )?;
         }
         TAG_SERIES_DESCRIPTION => {
@@ -1796,10 +1873,11 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
                 continue;
             }
             let len = checked_item_len(header.length, "PixelData")?;
-            let value = read_bytes(data, &mut pos, len, data.len())?;
+            let offset = pos;
+            let _ = read_bytes(data, &mut pos, len, data.len())?;
             RawFields::set(
                 &mut fields.pixel_data,
-                PixelDataRaw::Defined(value.to_vec()),
+                PixelDataRaw::Defined { offset, len },
                 header.tag,
                 "PixelData",
             )?;
@@ -2129,6 +2207,8 @@ fn validate_image_fields(
     transfer_syntax: TransferSyntax,
     fields: RawFields,
     validate_payload_structure: bool,
+    memory_budget_bytes: usize,
+    data: &[u8],
 ) -> Result<ValidatedImage, Error> {
     if fields.has_modality_lut_sequence {
         return Err(Error::Unsupported(
@@ -2213,48 +2293,6 @@ fn validate_image_fields(
             )));
         }
     };
-    if number_of_frames > MAX_FRAMES {
-        return Err(parse_error(format!(
-            "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
-        )));
-    }
-    let samples_per_frame = rows
-        .checked_mul(cols)
-        .ok_or_else(|| parse_error("Rows*Columns overflow"))?;
-    let total_samples = samples_per_frame
-        .checked_mul(number_of_frames)
-        .ok_or_else(|| parse_error("pixel sample count overflow"))?;
-    if total_samples > MAX_DECODED_SAMPLES {
-        return Err(parse_error(format!(
-            "decoded pixel count {total_samples} exceeds the safety limit of {MAX_DECODED_SAMPLES} samples"
-        )));
-    }
-    let frame_metadata = if has_functional_groups {
-        resolve_enhanced_frames(&fields, number_of_frames)?
-    } else {
-        let template = frame_metadata_from_group(&top_level_functional_group(&fields), None)?;
-        vec![template; number_of_frames]
-    };
-    let first_metadata = frame_metadata
-        .first()
-        .ok_or_else(|| parse_error("image has no frames"))?;
-    let pixel_spacing_mm = first_metadata.pixel_spacing_mm;
-    let image_position = first_metadata.image_position;
-    let image_orientation = first_metadata.image_orientation;
-    let rescale_slope = first_metadata.rescale_slope;
-    let rescale_intercept = first_metadata.rescale_intercept;
-    let spacing_between_slices_mm = first_metadata.spacing_between_slices_mm;
-    let slice_thickness_mm = first_metadata.slice_thickness_mm;
-    let window_center = first_metadata.window_center;
-    let window_width = first_metadata.window_width;
-    let mut dimension_indices = fields.dimension_indices.clone();
-    let organization_uid = fields.dimension_organization_uids.first().cloned();
-    for definition in &mut dimension_indices {
-        if definition.organization_uid.is_none() {
-            definition.organization_uid = organization_uid.clone();
-        }
-    }
-    let series_description = fields.series_description.clone();
     let pixel_representation = fields.pixel_representation.unwrap_or(0);
     if pixel_representation > 1 {
         return Err(parse_error(format!(
@@ -2274,20 +2312,50 @@ fn validate_image_fields(
             bits_stored - 1
         )));
     }
-    let pixel_data = fields
-        .pixel_data
-        .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
+    if number_of_frames > MAX_FRAMES {
+        return Err(parse_error(format!(
+            "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
+        )));
+    }
+    let samples_per_frame = rows
+        .checked_mul(cols)
+        .ok_or_else(|| parse_error("Rows*Columns overflow"))?;
+    if samples_per_frame > MAX_SAMPLES_PER_FRAME {
+        return Err(parse_error(format!(
+            "frame sample count {samples_per_frame} exceeds the per-frame safety limit of {MAX_SAMPLES_PER_FRAME} samples"
+        )));
+    }
+    let total_samples = samples_per_frame
+        .checked_mul(number_of_frames)
+        .ok_or_else(|| parse_error("pixel sample count overflow"))?;
+    let sample_bytes = total_samples
+        .checked_mul(BYTES_PER_COMPACT_SAMPLE)
+        .ok_or_else(|| parse_error("decoded pixel memory requirement overflow"))?;
+    let metadata_bytes = number_of_frames
+        .checked_mul(std::mem::size_of::<FrameMetadata>())
+        .ok_or_else(|| parse_error("frame metadata memory requirement overflow"))?;
+    let required_bytes = sample_bytes
+        .checked_add(metadata_bytes)
+        .ok_or_else(|| parse_error("decoded memory requirement overflow"))?;
+    if required_bytes > memory_budget_bytes {
+        return Err(parse_error(format!(
+            "decoded pixel memory requirement {required_bytes} bytes for the declared frames exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+        )));
+    }
     let signed = pixel_representation == 1;
-
-    match (transfer_syntax, &pixel_data) {
-        (TransferSyntax::RleLossless, PixelDataRaw::Defined(_)) => {
+    let pixel_data_ref = fields
+        .pixel_data
+        .as_ref()
+        .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
+    match (transfer_syntax, pixel_data_ref) {
+        (TransferSyntax::RleLossless, PixelDataRaw::Defined { .. }) => {
             return Err(parse_error(
                 "RLE Lossless requires encapsulated Pixel Data with undefined length",
             ));
         }
         (
             TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
-            PixelDataRaw::Defined(_),
+            PixelDataRaw::Defined { .. },
         ) => {
             return Err(parse_error(
                 "JPEG Lossless requires encapsulated Pixel Data with undefined length",
@@ -2304,8 +2372,9 @@ fn validate_image_fields(
         }
         (
             TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
-            PixelDataRaw::Defined(bytes),
+            PixelDataRaw::Defined { .. },
         ) => {
+            let bytes = defined_pixel_bytes(pixel_data_ref, data)?;
             validate_uncompressed_pixel_data(
                 bytes,
                 bits_allocated,
@@ -2339,6 +2408,35 @@ fn validate_image_fields(
             }
         }
     }
+    let frame_metadata = if has_functional_groups {
+        resolve_enhanced_frames(&fields, number_of_frames)?
+    } else {
+        let template = frame_metadata_from_group(&top_level_functional_group(&fields), None)?;
+        vec![template; number_of_frames]
+    };
+    let first_metadata = frame_metadata
+        .first()
+        .ok_or_else(|| parse_error("image has no frames"))?;
+    let pixel_spacing_mm = first_metadata.pixel_spacing_mm;
+    let image_position = first_metadata.image_position;
+    let image_orientation = first_metadata.image_orientation;
+    let rescale_slope = first_metadata.rescale_slope;
+    let rescale_intercept = first_metadata.rescale_intercept;
+    let spacing_between_slices_mm = first_metadata.spacing_between_slices_mm;
+    let slice_thickness_mm = first_metadata.slice_thickness_mm;
+    let window_center = first_metadata.window_center;
+    let window_width = first_metadata.window_width;
+    let mut dimension_indices = fields.dimension_indices.clone();
+    let organization_uid = fields.dimension_organization_uids.first().cloned();
+    for definition in &mut dimension_indices {
+        if definition.organization_uid.is_none() {
+            definition.organization_uid = organization_uid.clone();
+        }
+    }
+    let series_description = fields.series_description.clone();
+    let pixel_data = fields
+        .pixel_data
+        .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
 
     Ok(ValidatedImage {
         transfer_syntax,
@@ -2372,7 +2470,7 @@ fn validate_image_fields(
     })
 }
 
-fn decode_frames(validated: &ValidatedImage) -> Result<Vec<Frame>, Error> {
+fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<Vec<Frame>, Error> {
     let signed = validated.pixel_representation == 1;
     let frames: Vec<Frame> = match (validated.transfer_syntax, &validated.pixel_data) {
         (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
@@ -2410,8 +2508,9 @@ fn decode_frames(validated: &ValidatedImage) -> Result<Vec<Frame>, Error> {
         }
         (
             TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
-            PixelDataRaw::Defined(bytes),
+            PixelDataRaw::Defined { .. },
         ) => {
+            let bytes = defined_pixel_bytes(&validated.pixel_data, data)?;
             let bytes_per_sample = usize::from(validated.bits_allocated / 8);
             let mut frames = Vec::with_capacity(validated.number_of_frames);
             for frame_index in 0..validated.number_of_frames {
@@ -2442,6 +2541,145 @@ fn decode_frames(validated: &ValidatedImage) -> Result<Vec<Frame>, Error> {
     Ok(frames)
 }
 
+fn decode_uncompressed_frame_compact(
+    validated: &ValidatedImage,
+    data: &[u8],
+    frame_index: usize,
+) -> Result<Vec<u16>, Error> {
+    let bytes = defined_pixel_bytes(&validated.pixel_data, data)?;
+    let bytes_per_sample = usize::from(validated.bits_allocated / 8);
+    let frame_bytes = validated
+        .samples_per_frame
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(|| parse_error("frame byte count overflow"))?;
+    let base = frame_index
+        .checked_mul(frame_bytes)
+        .ok_or_else(|| parse_error("frame byte offset overflow"))?;
+    let end = base
+        .checked_add(frame_bytes)
+        .ok_or_else(|| parse_error("frame byte end overflow"))?;
+    let frame = bytes.get(base..end).ok_or_else(|| {
+        parse_error(format!(
+            "uncompressed frame {frame_index} is outside PixelData bounds"
+        ))
+    })?;
+    let signed = validated.pixel_representation == 1;
+    let mut samples = Vec::with_capacity(validated.samples_per_frame);
+    match validated.bits_allocated {
+        8 => {
+            for &byte in frame {
+                let value = decode_sample(u32::from(byte), validated.bits_stored, signed);
+                samples.push(pack_raw_sample(value, signed));
+            }
+        }
+        16 => {
+            let (words, _) = frame.as_chunks::<2>();
+            for word in words {
+                let raw = u32::from(u16::from_le_bytes(*word));
+                let value = decode_sample(raw, validated.bits_stored, signed);
+                samples.push(pack_raw_sample(value, signed));
+            }
+        }
+        _ => return Err(parse_error("BitsAllocated must be 8 or 16")),
+    }
+    Ok(samples)
+}
+
+fn decode_selected_compact_frames(
+    validated: &ValidatedImage,
+    data: &[u8],
+    requested: &[usize],
+) -> Result<CompactDecodedFrames, Error> {
+    let signed = validated.pixel_representation == 1;
+    let mut results: Vec<Option<Vec<u16>>> = vec![None; requested.len()];
+    match (validated.transfer_syntax, &validated.pixel_data) {
+        (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
+            decode_rle_frames_selected(
+                validated.number_of_frames,
+                validated.samples_per_frame,
+                validated.bits_allocated,
+                validated.bits_stored,
+                signed,
+                bot,
+                fragments,
+                requested,
+                |frame_index, samples| {
+                    let position = requested.binary_search(&frame_index).map_err(|_| {
+                        parse_error("internal error: decoded RLE frame was not requested")
+                    })?;
+                    results[position] = Some(
+                        samples
+                            .into_iter()
+                            .map(|value| pack_raw_sample(value, signed))
+                            .collect(),
+                    );
+                    Ok(())
+                },
+            )?;
+        }
+        (
+            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = JpegLosslessInfo {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                bits_allocated: validated.bits_allocated,
+                bits_stored: validated.bits_stored,
+                signed,
+            };
+            decode_jpeg_lossless_frames_selected(
+                &info,
+                bot,
+                fragments,
+                requested,
+                |frame_index, samples| {
+                    let position = requested.binary_search(&frame_index).map_err(|_| {
+                        parse_error("internal error: decoded JPEG frame was not requested")
+                    })?;
+                    results[position] = Some(
+                        samples
+                            .into_iter()
+                            .map(|value| pack_raw_sample(value, signed))
+                            .collect(),
+                    );
+                    Ok(())
+                },
+            )?;
+        }
+        (
+            TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
+            PixelDataRaw::Defined { .. },
+        ) => {
+            for (position, &frame_index) in requested.iter().enumerate() {
+                results[position] = Some(decode_uncompressed_frame_compact(
+                    validated,
+                    data,
+                    frame_index,
+                )?);
+            }
+        }
+        _ => {
+            return Err(parse_error(
+                "invalid PixelData / transfer syntax combination",
+            ));
+        }
+    }
+    requested
+        .iter()
+        .enumerate()
+        .map(|(position, &frame_index)| {
+            let samples = results[position].take().ok_or_else(|| {
+                parse_error(format!(
+                    "internal error: requested frame {frame_index} was not decoded"
+                ))
+            })?;
+            Ok((frame_index, samples))
+        })
+        .collect()
+}
+
 fn parse_part10_fields(data: &[u8]) -> Result<(TransferSyntax, RawFields), Error> {
     if data.len() < 132 {
         return Err(parse_error(
@@ -2464,20 +2702,81 @@ fn parse_part10_fields(data: &[u8]) -> Result<(TransferSyntax, RawFields), Error
     Ok((transfer_syntax, fields))
 }
 
+/// Parse a DICOM Part 10 file from memory using an explicit decoded-sample
+/// memory budget in bytes.
+pub fn parse_dicom_with_memory_limit(
+    data: &[u8],
+    memory_budget_bytes: usize,
+) -> Result<DicomImage, Error> {
+    let (transfer_syntax, fields) = parse_part10_fields(data)?;
+    let validated =
+        validate_image_fields(transfer_syntax, fields, false, memory_budget_bytes, data)?;
+    let total_samples = validated
+        .samples_per_frame
+        .checked_mul(validated.number_of_frames)
+        .ok_or_else(|| parse_error("pixel sample count overflow"))?;
+    ensure_decode_memory_budget(
+        total_samples,
+        BYTES_PER_PUBLIC_SAMPLE,
+        memory_budget_bytes,
+        "the fully decoded image",
+    )?;
+    let mut image = validated.metadata_image();
+    image.frames = decode_frames(&validated, data)?;
+    Ok(image)
+}
+
 /// Parse a DICOM Part 10 file from memory.
 pub fn parse_dicom(data: &[u8]) -> Result<DicomImage, Error> {
+    parse_dicom_with_memory_limit(data, configured_decode_memory_budget()?)
+}
+
+/// Decode only the selected frames from a DICOM file into compact 16-bit raw
+/// sample storage. Metadata and frame geometry are returned with an empty
+/// public `frames` vector; decoded compact frames are keyed by frame index.
+pub(crate) type CompactDecodedFrames = Vec<(usize, Vec<u16>)>;
+
+pub(crate) fn parse_dicom_selected_frames(
+    data: &[u8],
+    requested: &[usize],
+) -> Result<(DicomImage, CompactDecodedFrames), Error> {
+    let memory_budget_bytes = configured_decode_memory_budget()?;
     let (transfer_syntax, fields) = parse_part10_fields(data)?;
-    let validated = validate_image_fields(transfer_syntax, fields, false)?;
-    let mut image = validated.metadata_image();
-    image.frames = decode_frames(&validated)?;
-    Ok(image)
+    let validated =
+        validate_image_fields(transfer_syntax, fields, false, memory_budget_bytes, data)?;
+    let mut sorted = requested.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    for &frame_index in &sorted {
+        if frame_index >= validated.number_of_frames {
+            return Err(parse_error(format!(
+                "frame index {frame_index} is out of range 0..{}",
+                validated.number_of_frames
+            )));
+        }
+    }
+    let decode_samples = validated
+        .samples_per_frame
+        .checked_mul(sorted.len())
+        .ok_or_else(|| parse_error("selected frame sample count overflow"))?;
+    ensure_decode_memory_budget(
+        decode_samples,
+        BYTES_PER_COMPACT_SAMPLE,
+        memory_budget_bytes,
+        "selected frames",
+    )?;
+    let image = validated.metadata_image();
+    let frames = decode_selected_compact_frames(&validated, data, &sorted)?;
+    Ok((image, frames))
 }
 
 /// Parse and validate DICOM metadata and pixel-payload structure without
 /// decoding pixel samples. The returned image has an empty `frames` vector.
 pub(crate) fn parse_dicom_metadata(data: &[u8]) -> Result<DicomImage, Error> {
+    let memory_budget_bytes = configured_decode_memory_budget()?;
     let (transfer_syntax, fields) = parse_part10_fields(data)?;
-    let validated = validate_image_fields(transfer_syntax, fields, true)?;
+    let validated =
+        validate_image_fields(transfer_syntax, fields, true, memory_budget_bytes, data)?;
     Ok(validated.metadata_image())
 }
 

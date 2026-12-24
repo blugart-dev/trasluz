@@ -169,9 +169,14 @@ fn compute_auto_window(volume: &Volume) -> Result<(Window, WindowInfo), String> 
                 "cannot compute automatic window: slice pixel data is not loaded".to_string(),
             );
         }
-        for &raw in &slice.raw {
+        for &bits in &slice.raw {
             if global_index == next_sample {
-                let value = raw as f64 * slice.slope + slice.intercept;
+                let raw = if slice.signed {
+                    i32::from(bits as i16)
+                } else {
+                    i32::from(bits)
+                };
+                let value = f64::from(raw) * slice.slope + slice.intercept;
                 if value.is_finite() {
                     values.push(value);
                 }
@@ -1855,7 +1860,7 @@ fn region_statistics_json(
             if !inside {
                 continue;
             }
-            let raw = slice_data.raw[y * volume.cols + x] as f64;
+            let raw = f64::from(slice_data.raw_value_at(y * volume.cols + x));
             let value = raw * slice_data.slope + slice_data.intercept;
             if !value.is_finite() {
                 return Err(

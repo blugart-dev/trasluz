@@ -977,3 +977,118 @@ fn decode_jpeg_lossless_frames_mode(
         decode_bot_frames(info, bot, fragments, decode_samples)
     }
 }
+
+pub(crate) fn decode_jpeg_lossless_frames_selected<F>(
+    info: &JpegLosslessInfo,
+    bot: &[u8],
+    fragments: &[EncapsulatedFragment],
+    requested: &[usize],
+    mut emit: F,
+) -> Result<(), Error>
+where
+    F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
+{
+    if let Some(&bad) = requested.iter().find(|&&index| index >= info.frames) {
+        return Err(jpeg_parse_error(format!(
+            "JPEG frame index {bad} is out of range 0..{}",
+            info.frames
+        )));
+    }
+    if bot.is_empty() {
+        if fragments.is_empty() {
+            return Err(jpeg_parse_error(
+                "encapsulated JPEG Pixel Data contains no fragments",
+            ));
+        }
+        let data = concat_fragments(fragments)?;
+        let mut pos = 0usize;
+        let mut slot = 0usize;
+        for frame_index in 0..info.frames {
+            while data.get(pos) == Some(&0x00) {
+                pos += 1;
+            }
+            let wanted = requested.get(slot) == Some(&frame_index);
+            let (samples, end) = decode_one_stream(&data, pos, info, wanted)
+                .map_err(|err| with_frame_context(frame_index, err))?;
+            if wanted {
+                emit(frame_index, samples)?;
+                slot += 1;
+            }
+            pos = end;
+        }
+        if !trailing_padding_ok(&data[pos..]) {
+            return Err(jpeg_parse_error(format!(
+                "trailing data or more JPEG frames than NumberOfFrames={}",
+                info.frames
+            )));
+        }
+        return Ok(());
+    }
+    if !bot.len().is_multiple_of(4) {
+        return Err(jpeg_parse_error(format!(
+            "JPEG Basic Offset Table length {} is not a multiple of 4",
+            bot.len()
+        )));
+    }
+    if fragments.is_empty() {
+        return Err(jpeg_parse_error(
+            "encapsulated JPEG Pixel Data contains no fragments",
+        ));
+    }
+    let (chunks, _) = bot.as_chunks::<4>();
+    let entries: Vec<u32> = chunks
+        .iter()
+        .map(|chunk| u32::from_le_bytes(*chunk))
+        .collect();
+    if entries.len() != info.frames {
+        return Err(jpeg_parse_error(format!(
+            "JPEG Basic Offset Table has {} entries, expected {} for NumberOfFrames",
+            entries.len(),
+            info.frames
+        )));
+    }
+    if entries[0] != 0 {
+        return Err(jpeg_parse_error(format!(
+            "first JPEG Basic Offset Table entry must be 0, found {}",
+            entries[0]
+        )));
+    }
+    let mut starts = Vec::with_capacity(info.frames);
+    for (frame_index, &entry) in entries.iter().enumerate() {
+        let wanted = usize::try_from(entry)
+            .map_err(|_| jpeg_parse_error("JPEG Basic Offset Table offset overflow"))?;
+        let Some(fragment_index) = fragments
+            .iter()
+            .position(|fragment| fragment.offset == wanted)
+        else {
+            return Err(jpeg_parse_error(format!(
+                "JPEG Basic Offset Table entry {entry} for frame {frame_index} does not point to a fragment item start"
+            )));
+        };
+        if let Some(&previous) = starts.last()
+            && fragment_index <= previous
+        {
+            return Err(jpeg_parse_error(
+                "JPEG Basic Offset Table entries must point to strictly increasing fragments",
+            ));
+        }
+        starts.push(fragment_index);
+    }
+    for &frame_index in requested {
+        let start = starts[frame_index];
+        let end = starts
+            .get(frame_index + 1)
+            .copied()
+            .unwrap_or(fragments.len());
+        if start >= end {
+            return Err(jpeg_parse_error(format!(
+                "JPEG frame {frame_index} has no fragments"
+            )));
+        }
+        let data = concat_fragments(&fragments[start..end])
+            .map_err(|err| with_frame_context(frame_index, err))?;
+        let samples = decode_bot_grouped_stream(&data, frame_index, info, true)?;
+        emit(frame_index, samples)?;
+    }
+    Ok(())
+}
