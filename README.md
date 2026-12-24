@@ -85,10 +85,12 @@ Writes compact JSON to stdout:
      MONOCHROME2 (e.g. `PALETTE COLOR`) and images with a Modality LUT Sequence
      are skipped with clear unsupported reasons.
      Non-image DICOM objects (for example Grayscale Softcopy Presentation
-     State, Raw Data Storage, or structured reports) that share a
-     `SeriesInstanceUID` with real images are skipped individually as
-     file-level entries and never poison the image series. Malformed or
-     truncated image files are still treated as incomplete-series members.
+     State, Raw Data Storage, structured reports, or objects with a private
+     SOP Class UID) that share a `SeriesInstanceUID` with real images are
+     skipped individually as file-level entries and never poison the image
+     series. Any fully parsed object without PixelData that is not a standard
+     image SOP class is classified this way, whatever its SOP class; malformed
+     or truncated image files are still treated as incomplete-series members.
    - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
      parsed series refused during assembly for geometry/format reasons
      (irregular in-plane offsets that do not fit a single gantry-tilt shear,
@@ -505,13 +507,21 @@ clients; there is no authentication, TLS, or write tool.
   both counts are present they must agree.
 - Tile geometry uses `grid = ceil(sqrt(NumberOfImagesInMosaic))`, requires the
   stored rows/columns to divide evenly into square tiles, and extracts tiles
-  in Siemens row-major order. Each tile becomes a logical frame with
-  `ImagePositionPatient = first_ipp + slice_index * slice_spacing * slice_normal`
-  (the CSA normal sign is honoured when aligned with the DICOM orientation
-  normal); the original in-plane `PixelSpacing` and `ImageOrientationPatient`
-  are preserved. Slice spacing comes from `SpacingBetweenSlices`, CSA spacing,
-  `SliceThickness`, or CSA thickness, in that order. Unpacking adds one
-  `Siemens mosaic image unpacked into N slices...` volume warning.
+  in Siemens row-major order. Siemens writes the mosaic
+  `ImagePositionPatient` at the corner of the whole stored mosaic interpreted
+  as one huge slice, so the true in-plane origin of every tile is offset from
+  it by `((mosaic_cols - tile_cols)/2, (mosaic_rows - tile_rows)/2)` pixels
+  along the row/column directions (using `PixelSpacing[1]` for columns/row
+  direction and `PixelSpacing[0]` for rows/column direction). Each tile then
+  becomes a logical frame with
+  `ImagePositionPatient = true_tile_origin + slice_index * slice_spacing * slice_normal`.
+  A CSA `SliceNormalVector` determines the slice progression sign and must be
+  aligned with the DICOM orientation normal; an inconsistent vector is refused
+  rather than silently reordered. The original in-plane `PixelSpacing` and
+  `ImageOrientationPatient` are preserved. Slice spacing comes from
+  `SpacingBetweenSlices`, CSA spacing, `SliceThickness`, or CSA thickness, in
+  that order. Unpacking adds one `Siemens mosaic image unpacked into N
+  slices...` volume warning.
 - A mosaic that cannot be unpacked correctly is skipped with a clear reason
   naming `Siemens mosaic` and the missing/invalid CSA or geometry field (for
   example missing `NumberOfImagesInMosaic`, a non-divisible tile grid, missing

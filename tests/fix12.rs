@@ -108,6 +108,71 @@ fn non_image_object(uid: &str, sop_class: &str, modality: &str) -> Vec<u8> {
 }
 
 #[test]
+fn private_sop_class_object_without_pixel_data_is_skipped_on_its_own() {
+    let dir = TempDir::new("fix13_private_sop");
+    for (index, z) in [0.0, 2.0].into_iter().enumerate() {
+        let spec = slice_spec(UID, 2, 2, vec![index as i32 + 1; 4], [0.0, 0.0, z]);
+        dir.write(&format!("image_{index}.dcm"), &image_bytes(&spec));
+    }
+    let mut private_spec = slice_spec(UID, 2, 2, Vec::new(), [0.0, 0.0, 0.0]);
+    private_spec.modality = "MR".to_string();
+    let mut private = file_meta(TS_EXPLICIT_LE);
+    private.extend_from_slice(&metadata_dataset_bytes(&private_spec));
+    private.extend_from_slice(&explicit_elem(
+        TAG_SOP_CLASS_UID,
+        "UI",
+        b"1.3.46.670589.11.0.0.12.2",
+    ));
+    dir.write("private_object.dcm", &private);
+
+    let parsed = series_json(dir.path());
+    let series = parsed["series"].as_array().expect("series");
+    assert_eq!(
+        series.len(),
+        1,
+        "private non-image object must not poison the image series: {parsed}"
+    );
+    assert_eq!(series[0]["uid"], UID);
+    assert_eq!(series[0]["slices"], 2);
+    let skipped = parsed["skipped"].as_array().expect("skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0]["file"], "private_object.dcm");
+    assert!(skipped[0].get("uid").is_none(), "{skipped:?}");
+    assert!(
+        skipped[0]["reason"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("imagedata")
+            || skipped[0]["reason"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("pixeldata")
+            || skipped[0]["reason"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("image")
+    );
+    let output = voxel(&[
+        OsStr::new("probe"),
+        out_arg(dir.path()),
+        OsStr::new("--series"),
+        OsStr::new(UID),
+        OsStr::new("--voxel"),
+        OsStr::new("0,0,1"),
+    ]);
+    assert!(
+        output.status.success(),
+        "probe after skipping private object failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let probe: Value = serde_json::from_slice(&output.stdout).expect("probe JSON");
+    assert_eq!(probe["value"], 2.0);
+}
+
+#[test]
 fn non_image_object_sharing_series_uid_is_skipped_individually() {
     let dir = TempDir::new("fix12_non_image");
     for (index, z) in [0.0, 2.0].into_iter().enumerate() {
@@ -309,26 +374,40 @@ fn mixed_4mm_and_7mm_slice_intervals_assemble_at_true_positions_with_warning() {
     }
 }
 
-fn csa2_with_layout() -> Vec<u8> {
+fn csa2_header(tags: &[(&str, &str, &[u8])]) -> Vec<u8> {
     let mut data = Vec::new();
     data.extend_from_slice(b"SV10");
     data.extend_from_slice(&[4, 3, 2, 1]);
-    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&(tags.len() as u32).to_le_bytes());
     data.extend_from_slice(&0x77u32.to_le_bytes());
-    let mut name = [0u8; 64];
-    name[..22].copy_from_slice(b"NumberOfImagesInMosaic");
-    data.extend_from_slice(&name);
-    data.extend_from_slice(&1i32.to_le_bytes());
-    data.extend_from_slice(b"IS\0\0");
-    data.extend_from_slice(&0i32.to_le_bytes());
-    data.extend_from_slice(&1i32.to_le_bytes());
-    data.extend_from_slice(&0i32.to_le_bytes());
-    data.extend_from_slice(&4u32.to_le_bytes());
-    data.extend_from_slice(&0u32.to_le_bytes());
-    data.extend_from_slice(&0u32.to_le_bytes());
-    data.extend_from_slice(&0u32.to_le_bytes());
-    data.extend_from_slice(b"4\0\0\0");
+    for (name_text, vr_text, payload) in tags {
+        let mut name = [0u8; 64];
+        let name_len = name_text.len().min(64);
+        name[..name_len].copy_from_slice(&name_text.as_bytes()[..name_len]);
+        data.extend_from_slice(&name);
+        data.extend_from_slice(&1i32.to_le_bytes());
+        let mut vr = [0u8; 4];
+        let vr_len = vr_text.len().min(4);
+        vr[..vr_len].copy_from_slice(&vr_text.as_bytes()[..vr_len]);
+        data.extend_from_slice(&vr);
+        data.extend_from_slice(&0i32.to_le_bytes());
+        data.extend_from_slice(&1i32.to_le_bytes());
+        data.extend_from_slice(&0i32.to_le_bytes());
+        let mut item = payload.to_vec();
+        while item.len() % 4 != 0 {
+            item.push(0);
+        }
+        data.extend_from_slice(&(item.len() as u32).to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&item);
+    }
     data
+}
+
+fn csa2_with_layout() -> Vec<u8> {
+    csa2_header(&[("NumberOfImagesInMosaic", "IS", b"4")])
 }
 
 fn mosaic_4_slices_spec() -> ImageSpec {
@@ -400,7 +479,104 @@ fn siemens_mosaic_unpacks_into_volume_with_geometry() {
     assert!(output.status.success());
     let probe: Value = serde_json::from_slice(&output.stdout).expect("probe JSON");
     assert_eq!(probe["value"], 23.0);
-    assert_eq!(probe["patient_mm"], serde_json::json!([11.0, 21.0, 34.0]));
+    assert_eq!(probe["patient_mm"], serde_json::json!([12.0, 22.0, 34.0]));
+    let output = voxel(&[
+        OsStr::new("probe"),
+        out_arg(dir.path()),
+        OsStr::new("--series"),
+        OsStr::new(UID),
+        OsStr::new("--voxel"),
+        OsStr::new("0,0,0"),
+    ]);
+    assert!(output.status.success());
+    let probe: Value = serde_json::from_slice(&output.stdout).expect("probe JSON");
+    assert_eq!(
+        probe["patient_mm"],
+        serde_json::json!([11.0, 21.0, 30.0]),
+        "Siemens mosaic IPP is the whole-mosaic corner; tile origin is shifted"
+    );
+}
+
+fn mosaic_anisotropic_csa_normal_spec() -> ImageSpec {
+    // Stored 4x6 mosaic of four 2x3 tiles in row-major tile order.
+    let samples = vec![
+        0, 1, 2, 100, 101, 102, 3, 4, 5, 103, 104, 105, 200, 201, 202, 300, 301, 302, 203, 204,
+        205, 303, 304, 305,
+    ];
+    let mut spec = slice_spec(UID, 4, 6, samples, [10.0, 20.0, 30.0]);
+    spec.spacing = [0.5, 1.0];
+    spec.slice_thickness = Some(2.0);
+    spec.slice_spacing_hint = Some(2.0);
+    extra_text(&mut spec, TAG_IMAGE_TYPE, "CS", "ORIGINAL\\PRIMARY\\MOSAIC");
+    spec.extra_elements.push(explicit_elem(
+        TAG_CSA_IMAGE_HEADER,
+        "OB",
+        &csa2_header(&[
+            ("NumberOfImagesInMosaic", "IS", b"4"),
+            ("SliceNormalVector", "FD", b"0\\0\\-1"),
+        ]),
+    ));
+    spec
+}
+
+#[test]
+fn siemens_mosaic_origin_shift_and_csa_slice_normal_order() {
+    let dir = TempDir::new("fix13_mosaic_geometry");
+    dir.write(
+        "mosaic.dcm",
+        &image_bytes(&mosaic_anisotropic_csa_normal_spec()),
+    );
+    let parsed = series_json(dir.path());
+    let series = parsed["series"].as_array().expect("series");
+    assert_eq!(series.len(), 1, "{parsed}");
+    assert_eq!(series[0]["rows"], 2);
+    assert_eq!(series[0]["cols"], 3);
+    assert_eq!(series[0]["slices"], 4);
+    assert_eq!(series[0]["spacing_mm"], serde_json::json!([2.0, 0.5, 1.0]));
+    // IPP [10,20,30] is the whole-mosaic corner. Shift is
+    // ((cols-tile_cols)/2, (rows-tile_rows)/2) = (1.5, 1.0) pixels along
+    // row/column directions at spacing [row=0.5, col=1.0]: +[1.5, 0.5] mm.
+    // CSA SliceNormalVector [0,0,-1] means tile 0 is at z=30 and tile 3 at
+    // z=24; canonical axial order is therefore tile3, tile2, tile1, tile0.
+    for (z, expected_value, expected_z) in [
+        (0, 300.0, 24.0),
+        (1, 200.0, 26.0),
+        (2, 100.0, 28.0),
+        (3, 0.0, 30.0),
+    ] {
+        let output = voxel(&[
+            OsStr::new("probe"),
+            out_arg(dir.path()),
+            OsStr::new("--series"),
+            OsStr::new(UID),
+            OsStr::new("--voxel"),
+            OsStr::new(&format!("0,0,{z}")),
+        ]);
+        assert!(
+            output.status.success(),
+            "probe z={z} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let probe: Value = serde_json::from_slice(&output.stdout).expect("probe JSON");
+        assert_eq!(probe["value"], expected_value, "probe z={z}: {probe}");
+        assert_eq!(
+            probe["patient_mm"],
+            serde_json::json!([11.5, 20.5, expected_z]),
+            "probe z={z}"
+        );
+    }
+    let output = voxel(&[
+        OsStr::new("probe"),
+        out_arg(dir.path()),
+        OsStr::new("--series"),
+        OsStr::new(UID),
+        OsStr::new("--voxel"),
+        OsStr::new("1,1,1"),
+    ]);
+    assert!(output.status.success());
+    let probe: Value = serde_json::from_slice(&output.stdout).expect("probe JSON");
+    assert_eq!(probe["value"], 204.0);
+    assert_eq!(probe["patient_mm"], serde_json::json!([12.5, 21.0, 26.0]));
 }
 
 #[test]

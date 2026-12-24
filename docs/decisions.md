@@ -1800,3 +1800,65 @@ commands were run.
   added to the repository. The Siemens mosaic implementation was not validated
   against clinical files in this repository, and CSA ASCCONV-only geometry
   remains out of scope (such mosaics are skipped with a clear reason).
+
+## D49 — dcm2niix/Philips checks: Siemens mosaic origin and private-SOP skips (2026-12-24)
+
+Tests were extended first in `tests/fix12.rs` and observed failing before the
+fixes (`private_sop_class_object_without_pixel_data_is_skipped_on_its_own`,
+`siemens_mosaic_origin_shift_and_csa_slice_normal_order`, and the updated
+Siemens-style expectations in
+`siemens_mosaic_unpacks_into_volume_with_geometry`). No crates, network, or git
+commands were used.
+
+1. **Siemens mosaic in-plane origin:** Siemens writes the mosaic
+   `ImagePositionPatient` for the corner of the whole stored mosaic as if it
+   were one huge slice, centered on the true slice field of view. The true
+   in-plane origin of every tile is therefore shifted from that IPP by
+   `((mosaic_cols - tile_cols)/2, (mosaic_rows - tile_rows)/2)` pixels along
+   the row/column directions: `(mosaic_cols - tile_cols)/2 * PixelSpacing[1]`
+   along `ImageOrientationPatient` row direction, and
+   `(mosaic_rows - tile_rows)/2 * PixelSpacing[0]` along column direction.
+   The real 896x896 mosaic of 128x128 tiles at 1.71875 mm/pixel gives
+   384 * 1.71875 = 660 mm offset on both in-plane axes. `MosaicSpec` now stores
+   this `first_tile_origin`, and every logical frame origin is
+   `first_tile_origin + slice_index * slice_spacing * slice_normal`.
+   Fixtures now encode IPP the Siemens way (whole-mosaic corner), including an
+   anisotropic PixelSpacing case that verifies row/column axis mapping.
+   **Slice order/normal against CSA:** CSA `SliceNormalVector` (when present)
+   must align with the DICOM `ImageOrientationPatient` slice normal within an
+   absolute dot product of 0.9; an inconsistent vector is refused with a clear
+   reason instead of silently reordering. Its sign determines the progression
+   direction from tile 0 (fixture with `SliceNormalVector = [0,0,-1]` verifies
+   reversed physical slice order and canonical axial sorting).
+2. **Private-SOP / missing-PixelData isolation:** any fully parsed object
+   without PixelData whose SOP Class UID is not a standard image SOP class
+   (including private UIDs such as Philips
+   `1.3.46.670589.11.0.0.12.2`), or with no SOP Class UID and no image
+   module/modality, now returns `Error::NotImage` and is skipped on its own as
+   a file-level entry. It no longer enters the series-poisoning UID map, even
+   if it carries image-like Rows/Columns/PixelSpacing attributes under the
+   shared SeriesInstanceUID. Standard image SOP classes missing PixelData and
+   structurally malformed/truncated image files still fail as before; selecting
+   a UID that contains only non-image objects still reports the skipped reason.
+   The missing-PixelData classification now runs before optional/format
+   validation so unrelated non-image attributes cannot turn it into a parse
+   failure.
+
+README documentation was updated for the Siemens origin shift, CSA normal
+validation, and private-SOP non-image skipping.
+
+## D50 — Verification record after dcm2niix/Philips fixes (2026-12-24)
+
+- `cargo test --offline` passed: 184 integration tests across CLI (19), fix12
+  (11), JPEG Lossless (12), JPEG DCT (7), JPEG-LS (10), parser (18), RLE (6),
+  sequences (7), enhanced (21), lossy labels (2), MCP (15), rendering (25),
+  render pinning (2), review2 (6), and volume assembly (23); 0 failed, 2
+  ignored (opt-in release performance/profile tests). Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies, no network, and no git commands were used. Tests use
+  synthetic DICOM fixtures; the 896x896/128 real-scale shift is verified by the
+  documented formula and anisotropic/smaller synthetic fixtures rather than a
+  checked-in clinical file. CSA `ASCCONV`/`MrPhoenixProtocol` text geometry
+  remains out of scope (mosaics requiring it are skipped clearly).

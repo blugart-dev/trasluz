@@ -2450,6 +2450,7 @@ struct MosaicSpec {
     slices: usize,
     spacing_mm: f64,
     slice_step: [f64; 3],
+    first_tile_origin: [f64; 3],
 }
 
 fn ceil_sqrt(value: usize) -> usize {
@@ -2649,15 +2650,33 @@ fn detect_mosaic(
         })
         .and_then(normalize_vector);
     let slice_step = match csa_normal {
-        Some(normal) if vector_dot(normal, dicom_normal).abs() >= 0.9 => {
-            if vector_dot(normal, dicom_normal) < 0.0 {
+        Some(normal) => {
+            let alignment = vector_dot(normal, dicom_normal);
+            if alignment.abs() < 0.9 {
+                return Err(Error::Unsupported(format!(
+                    "Siemens mosaic CSA SliceNormalVector is not aligned with the ImageOrientationPatient slice normal (dot product {alignment:.6}); refusing to guess slice order or geometry"
+                )));
+            }
+            if alignment < 0.0 {
                 [-dicom_normal[0], -dicom_normal[1], -dicom_normal[2]]
             } else {
                 dicom_normal
             }
         }
-        _ => dicom_normal,
+        None => dicom_normal,
     };
+    let row_shift_px = (stored_cols - tile_cols) as f64 / 2.0;
+    let col_shift_px = (stored_rows - tile_rows) as f64 / 2.0;
+    let shifted_row = offset_position(
+        template.image_position,
+        row,
+        row_shift_px * template.pixel_spacing_mm[1],
+    );
+    let first_tile_origin = offset_position(
+        shifted_row,
+        col,
+        col_shift_px * template.pixel_spacing_mm[0],
+    );
     Ok(Some(MosaicSpec {
         grid,
         tile_rows,
@@ -2665,6 +2684,7 @@ fn detect_mosaic(
         slices: count,
         spacing_mm,
         slice_step,
+        first_tile_origin,
     }))
 }
 
@@ -2751,6 +2771,10 @@ fn is_known_non_image_sop_class(uid: &str) -> bool {
         || uid.starts_with("1.2.840.10008.5.1.4.1.1.9.")
         || uid.starts_with("1.2.840.10008.5.1.4.1.1.481.")
         || uid == "1.2.840.10008.1.3.10"
+}
+
+fn is_standard_image_sop_class(uid: &str) -> bool {
+    uid.starts_with("1.2.840.10008.5.1.4.1.1.") && !is_known_non_image_sop_class(uid)
 }
 
 fn is_non_image_object(fields: &RawFields) -> bool {
@@ -3040,6 +3064,24 @@ fn validate_image_fields(
             "SOP Class UID {sop_class} identifies a non-image DICOM object (not a supported grayscale image)"
         )));
     }
+    if fields.pixel_data.is_none() {
+        let sop_class = fields.sop_class_uid.as_deref();
+        let non_image = match sop_class {
+            Some(uid) => !is_standard_image_sop_class(uid),
+            None => is_non_image_object(&fields),
+        };
+        if non_image {
+            let detail = sop_class
+                .map(|uid| format!(" (SOP Class UID {uid})"))
+                .unwrap_or_default();
+            return Err(Error::NotImage(format!(
+                "missing PixelData (7FE0,0010); file is not a supported DICOM image object{detail}"
+            )));
+        }
+        return Err(parse_error(
+            "missing PixelData (7FE0,0010); file is not a supported image object",
+        ));
+    }
     if fields.has_modality_lut_sequence {
         return Err(Error::Unsupported(
             "Modality LUT Sequence (0028,3000) is not supported; refusing to report un-LUTed values"
@@ -3068,17 +3110,6 @@ fn validate_image_fields(
             "enhanced multi-frame DICOM NumberOfFrames={number_of_frames} does not match the {} PerFrameFunctionalGroupsSequence item(s); not supported",
             fields.per_frame_functional_groups.len()
         )));
-    }
-    if fields.pixel_data.is_none() {
-        if is_non_image_object(&fields) {
-            return Err(Error::NotImage(
-                "missing PixelData (7FE0,0010); file is not a supported DICOM image object"
-                    .to_string(),
-            ));
-        }
-        return Err(parse_error(
-            "missing PixelData (7FE0,0010); file is not a supported image object",
-        ));
     }
     let series_uid = fields
         .series_uid
@@ -3314,7 +3345,7 @@ fn validate_image_fields(
             for index in 0..spec.slices {
                 let mut metadata = template.clone();
                 metadata.image_position = offset_position(
-                    template.image_position,
+                    spec.first_tile_origin,
                     spec.slice_step,
                     index as f64 * spec.spacing_mm,
                 );
