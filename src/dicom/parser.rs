@@ -408,7 +408,7 @@ fn parse_defined_element(
 ) -> Result<(), Error> {
     match header.tag {
         TAG_SERIES_UID => {
-            expect_vr(header, &[*b"LO"])?;
+            expect_vr(header, &[*b"UI"])?;
             let text = decode_text(value)?;
             RawFields::set(
                 &mut fields.series_uid,
@@ -957,6 +957,11 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
 }
 
 fn build_image(transfer_syntax: TransferSyntax, fields: RawFields) -> Result<DicomImage, Error> {
+    if fields.pixel_data.is_none() {
+        return Err(parse_error(
+            "missing PixelData (7FE0,0010); file is not a supported image object",
+        ));
+    }
     let series_uid = fields
         .series_uid
         .ok_or_else(|| parse_error("missing SeriesInstanceUID (0020,000E)"))?;
@@ -986,7 +991,7 @@ fn build_image(transfer_syntax: TransferSyntax, fields: RawFields) -> Result<Dic
     let samples_per_pixel = fields.samples_per_pixel.unwrap_or(1);
     if samples_per_pixel != 1 {
         return Err(Error::Unsupported(format!(
-            "SamplesPerPixel={samples_per_pixel} is not supported; only grayscale single-sample data is supported"
+            "SamplesPerPixel={samples_per_pixel} is not supported; only grayscale single-sample data is supported (color/multi-sample pixel data is not supported)"
         )));
     }
     let pixel_data = fields
@@ -1157,6 +1162,78 @@ pub fn parse_dicom(data: &[u8]) -> Result<DicomImage, Error> {
     let implicit = transfer_syntax == TransferSyntax::ImplicitVrLittleEndian;
     let fields = parse_dataset(data, pos, implicit)?;
     build_image(transfer_syntax, fields)
+}
+
+/// Best-effort extraction of SeriesInstanceUID for reporting *why* a file was
+/// skipped when full image parsing fails. Only safe, bounds-checked reads are
+/// used; malformed input simply yields `None`.
+pub(crate) fn extract_series_uid(data: &[u8]) -> Option<String> {
+    if data.len() < 132 {
+        return None;
+    }
+    let magic = data.get(128..132)?;
+    if magic != b"DICM" {
+        return None;
+    }
+    let mut pos = 132usize;
+    let transfer_syntax_uid = parse_transfer_syntax_uid(data, &mut pos).ok()?;
+    let implicit = match TransferSyntax::from_uid(&transfer_syntax_uid) {
+        Ok(TransferSyntax::ImplicitVrLittleEndian) => true,
+        Ok(_) => false,
+        Err(_) => {
+            // Standard compressed transfer syntaxes use Explicit VR Little
+            // Endian datasets; Big Endian and Deflated need different byte
+            // handling and are left unmapped.
+            if transfer_syntax_uid == "1.2.840.10008.1.2.2"
+                || transfer_syntax_uid == "1.2.840.10008.1.2.1.99"
+            {
+                return None;
+            }
+            false
+        }
+    };
+    while pos < data.len() {
+        let header = read_header(data, &mut pos, data.len(), !implicit).ok()?;
+        if header.tag.0 == 0xFFFE {
+            return None;
+        }
+        if header.tag == TAG_SERIES_UID {
+            if header.length == UNDEFINED_LENGTH {
+                return None;
+            }
+            let len = checked_item_len(header.length, "SeriesInstanceUID").ok()?;
+            let value = read_bytes(data, &mut pos, len, data.len()).ok()?;
+            let uid = decode_text(value).ok()?;
+            return if uid.is_empty() { None } else { Some(uid) };
+        }
+        if header.length == UNDEFINED_LENGTH {
+            if header.tag == TAG_PIXEL_DATA {
+                return None;
+            }
+            let explicit_sq = !implicit && header.vr == Some(*b"SQ");
+            if !explicit_sq && !implicit {
+                return None;
+            }
+            skip_sequence(data, &mut pos, data.len(), implicit, 1, true).ok()?;
+            continue;
+        }
+        let explicit_sq = !implicit && header.vr == Some(*b"SQ");
+        if explicit_sq {
+            let len = checked_item_len(header.length, "sequence value").ok()?;
+            let value_end = pos.checked_add(len)?;
+            if value_end > data.len() {
+                return None;
+            }
+            skip_sequence(data, &mut pos, value_end, false, 1, false).ok()?;
+            if pos != value_end {
+                return None;
+            }
+            continue;
+        }
+        let len = checked_item_len(header.length, "element").ok()?;
+        let _ = read_bytes(data, &mut pos, len, data.len()).ok()?;
+    }
+    None
 }
 
 /// Read and parse a DICOM Part 10 file from disk.

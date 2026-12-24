@@ -98,23 +98,48 @@ consequence are stated explicitly.
   next byte `257-n` times, `128` is a no-op. Overrun, underrun, or truncation
   is an error. Trailing padding after the expected segment output is ignored.
 
-## D6 — Directory loading and grouping
+## D6 — Directory scanning, grouping, and skipped entries
 
-- `<dir>` is read non-recursively; regular files are processed in sorted file
-  name order only so that error reporting is deterministic. Ordering of slices
+Superseded and clarified by D18 after the independent check; current rules:
+
+- `<dir>` is read non-recursively. Regular files are read in sorted file name
+  order only so processing and reporting are deterministic. Ordering of slices
   never depends on file names.
-- Files carrying the Part 10 `DICM` signature are parsed strictly; malformed or
-  truncated candidates produce an error naming the file. Files without the
-  signature (for example PNG outputs written into the same directory) are
-  skipped so they can coexist with a series directory. If no DICOM images are
-  found but non-DICOM files exist, that is an error naming the skipped files.
-  A nonexistent/non-directory path is an error. An empty directory yields an
-  empty series list for the `series` command.
-- Parsed images are grouped by `SeriesInstanceUID`. Series listings are sorted
-  by UID for deterministic JSON.
-- A series must have consistent dimensions, modality, in-plane spacing,
-  orientation, and in-plane origin. Inconsistency is an error, not an
-  implicit distortion.
+- No file or series is allowed to hide usable ones. Every unusable regular file
+  or subdirectory is recorded as a file-level skipped entry
+  `{"file":"<base name>","reason":"..."}` and scanning continues. This covers
+  unreadable/non-DICOM files, malformed/truncated DICOM files, non-image DICOM
+  objects (`DICOMDIR`, structured reports, etc.), colour/multi-sample
+  secondary captures, unsupported transfer syntaxes, and non-regular
+  directory entries (subdirectories are not traversed).
+- Parsed images are grouped by `SeriesInstanceUID` in ascending UID order.
+  Each group is assembled independently. If assembly refuses a group
+  (inconsistent orientation such as a mixed localizer, gantry tilt,
+  duplicates, inconsistent spacing/dimensions/modality, multi-frame, etc.),
+  that group is recorded as a series-level skipped entry
+  `{"uid":"...","reason":"..."}` and the remaining groups still load. The
+  geometry refusal rules are unchanged: skipped series are never distorted to
+  make them fit.
+- If a skipped file's SeriesInstanceUID can be recovered and it matches a
+  parsed image group, the whole group is skipped as incomplete (the file
+  entry plus a series-level UID entry are reported). Partial series are never
+  assembled.
+- `voxel series` always emits top-level `{"series":[...],"skipped":[...]}`.
+  File-level entries come first sorted by file name, then series-level entries
+  sorted by UID. An empty directory succeeds with `{"series":[],"skipped":[]}`;
+  a readable directory containing only unusable files also succeeds with
+  `"series":[]` and the skipped entries. A missing/unreadable directory is an
+  error.
+- Selecting a skipped UID with `slice`/`mip`/`probe` exits non-zero with stderr
+  saying the series was skipped and including its reason. Selecting a usable
+  series works even when other files/series in the directory were skipped.
+  Selecting an unknown UID reports not found.
+- Best-effort SeriesInstanceUID extraction for skipped files scans the top
+  level of Explicit VR Little Endian (including compressed syntaxes, whose
+  datasets use Explicit VR LE) or Implicit VR Little Endian datasets. It is
+  bounds-checked like the main parser. Big Endian and Deflated datasets are
+  not UID-scanned, so those skipped files are still listed by file name but
+  cannot be mapped to a selectable UID.
 
 ## D7 — Geometry, ordering, duplicates, missing slices, tilt
 
@@ -282,23 +307,22 @@ consequence are stated explicitly.
 
 ## D15 — Final implementation rulings during execution
 
-- `DICM`-signature files are parsed strictly; non-`DICM` files are skipped when
-  at least one valid DICOM image exists in the directory, allowing PNG output
-  files to be written into the same directory without poisoning later runs.
-  If no DICOM image exists but non-DICOM files do, the command errors naming
-  the skipped files (see D6).
+- Directory files that are not valid grayscale image objects are reported as
+  skipped entries instead of aborted or silently ignored; good series remain
+  available. See D6/D18 for the superseding policy.
 - Reslicing supports axis-aligned axial stacks including sign flips and
   90-degree in-plane row/column axis swaps, plus the normal `-Z` case
   (reoriented to `+Z` for ordering). Arbitrary oblique or non-axial
   acquisitions are refused by `render` with a clear error.
 - A single-slice series has no inferable gap; nominal z spacing falls back in
   order to `SpacingBetweenSlices`, `SliceThickness`, then `1.0 mm` (D7).
-- `series` on an empty directory succeeds with `{"series":[]}`; a directory
-  containing only non-DICOM files is an error per D6.
+- `series` on an empty directory succeeds with `{"series":[],"skipped":[]}`; a
+  directory containing only non-DICOM/unusable files also succeeds with an
+  empty series list and populated `skipped` entries.
 - No git commands were run. Plan checkboxes and this decision log are the
   process record instead of commits.
 
-## D16 — Final verification record (2026-12-24)
+## D16 — Initial verification record (2026-12-24; superseded by D19)
 
 - `cargo test --offline` passed: 57 integration tests across CLI (7), parser
   (12), RLE (6), sequences (7), rendering (12), and volume assembly (13);
@@ -308,3 +332,93 @@ consequence are stated explicitly.
 - `cargo fmt --check` passed.
 - Tests were run after the final documentation/formatting changes; no git
   commands were executed at any point.
+
+## D17 — DICOM PS3.6 VR audit and fixture correction
+
+The independent check rejected conformant Explicit VR/RLE files because
+`(0020,000E) SeriesInstanceUID` is `UI` in DICOM PS3.6, while the parser
+expected `LO` and the synthetic test helper emitted `LO`. The fixture helper
+was changed to emit `UI`; the parser was changed to require `UI`; a regression
+test now confirms `LO` for `(0020,000E)` is rejected. Every explicit VR
+expectation in `src/dicom/parser.rs` was then audited against PS3.6:
+
+| Tag | Name | PS3.6 VR | Parser / fixture |
+|---|---|---|---|
+| (0002,0010) | Transfer Syntax UID | UI | requires/accepted UI |
+| (0008,0060) | Modality | CS | requires/accepted CS |
+| (0020,000E) | Series Instance UID | UI | **corrected from LO to UI**; fixture now UI |
+| (0020,0013) | Instance Number | IS | requires/accepted IS |
+| (0020,0032) | Image Position (Patient) | DS | requires/accepted DS |
+| (0020,0037) | Image Orientation (Patient) | DS | requires/accepted DS |
+| (0028,0002) | Samples per Pixel | US | requires/accepted US |
+| (0028,0008) | Number of Frames | IS | requires/accepted IS |
+| (0028,0010) | Rows | US | requires/accepted US |
+| (0028,0011) | Columns | US | requires/accepted US |
+| (0028,0030) | Pixel Spacing | DS | requires/accepted DS |
+| (0028,0100) | Bits Allocated | US | requires/accepted US |
+| (0028,0101) | Bits Stored | US | requires/accepted US |
+| (0028,0102) | High Bit | US | requires/accepted US |
+| (0028,0103) | Pixel Representation | US | requires/accepted US |
+| (0028,1052) | Rescale Intercept | DS | requires/accepted DS |
+| (0028,1053) | Rescale Slope | DS | requires/accepted DS |
+| (0018,0050) | Slice Thickness | DS | requires/accepted DS |
+| (0018,0088) | Spacing Between Slices | DS | requires/accepted DS |
+| (7FE0,0010) | Pixel Data | OB or OW | accepts both OB and OW |
+
+- All other explicit-VR tags in fixtures now use standard PS3.6 VRs as well
+  (for example the `DICOMDIR`-like fixture uses SOP Class UID/SOP Instance UID
+  `UI` and File Set ID `CS`).
+- The valid explicit VR set covers PS3.6's full list, including `OB`, `OD`,
+  `OF`, `OL`, `OV`, `OW`, `SQ`, `SV`, `UC`, `UN`, `UR`, `UT`, `UV`; unknown
+  tags with any valid standard VR are skipped.
+
+## D18 — Skipped entries, real hospital-CD folders, and selection errors
+
+- Discovery of findings 2 and 3: directory loading previously aborted the whole
+  scan on the first parse or assembly error. The directory scanner now treats
+  per-file and per-series failures as data to report, not as a reason to hide
+  usable series.
+- File-level failures become `{"file": "<base name>", "reason": "..."}`:
+  - non-`DICM` files (including PNG output files written beside DICOM files),
+  - unreadable files and subdirectories/non-regular entries,
+  - truncated/malformed Part 10 files,
+  - non-image DICOM objects such as structured reports and `DICOMDIR` (missing
+    `PixelData` is reported specifically as not a supported image object),
+  - colour/multi-sample secondary captures (reason names `SamplesPerPixel` and
+    color/grayscale),
+  - unsupported transfer syntaxes such as JPEG (reason names "transfer syntax"
+    and the UID).
+- Series-level failures (a parsed group that cannot be assembled without
+  distorting geometry) become `{"uid": "...", "reason": "..."}`; e.g. a
+  two-file localizer with two orientations in one series, duplicate slices,
+  gantry tilt, spacing/dimension/modality inconsistency, or multi-frame.
+- Ordering is deterministic: file-level skipped entries sorted by file name,
+  then series-level skipped entries sorted by UID. `skipped` is always
+  present as a top-level member alongside `series`.
+- `slice`/`mip`/`probe` select a good series even when other files/series were
+  skipped. Selecting a skipped UID fails with non-zero exit and stderr
+  `series '<uid>' was skipped: <reason>`; for file-level skips whose UID was
+  recovered, the reason is prefixed with the file name and the original
+  reason. Selecting an unknown UID still reports not found. No JSON or PNG is
+  written on failure.
+- If a skipped file's recovered UID matches parsed image files, the group is
+  skipped as incomplete rather than assembling geometry from a potentially
+  missing slice.
+- What real hospital CD folders can contain is covered by this policy:
+  `DICOMDIR` is not interpreted and is reported skipped; subdirectories are
+  not traversed and are reported skipped; structured reports, colour secondary
+  captures, and unsupported compressed syntaxes are reported skipped; the good
+  CT/MR grayscale series still list and render by UID.
+
+## D19 — Verification record after independent-check fixes (2026-12-24)
+
+- `cargo test --offline` passed: 63 integration tests across CLI (12), parser
+  (13), RLE (6), sequences (7), rendering (12), and volume assembly (13);
+  0 failed, 0 ignored.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used. The parser-level VR
+  regression was observed RED (`unexpected VR UI for tag (0020,000E)`) before
+  the fix; the skip-reporting/selection tests were observed RED against the old
+  strict directory loader before the new behavior was implemented.

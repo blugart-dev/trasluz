@@ -44,16 +44,35 @@ voxel probe <dir> --series UID --voxel x,y,z
 Writes compact JSON to stdout:
 
 ```json
-{"series":[{"uid":"...","modality":"CT","rows":512,"cols":512,"slices":100,"spacing_mm":[2.0,0.7,0.7],"warnings":[]}]}
+{"series":[{"uid":"...","modality":"CT","rows":512,"cols":512,"slices":100,"spacing_mm":[2.0,0.7,0.7],"warnings":[]}],"skipped":[]}
 ```
 
 - `spacing_mm` is `[z, y, x]` in millimetres: nominal slice spacing, row
   spacing (`PixelSpacing[0]`), column spacing (`PixelSpacing[1]`).
 - Series are grouped by `SeriesInstanceUID` and listed in ascending UID order.
-- Files without the Part 10 `DICM` signature are skipped (so PNG outputs may
-  live beside DICOM files); files with the signature are parsed strictly and
-  malformed ones are errors. If no DICOM image is found but non-DICOM files
-  exist, the command fails. An empty directory prints `{"series":[]}`.
+- `skipped` is always present and nothing is silently dropped. Every unusable
+  file or series is reported while all usable series are still listed:
+  - File-level entries have the form `{"file":"name","reason":"..."}` and cover
+    non-DICOM files (including PNG outputs written beside the DICOM files),
+    unreadable files, malformed/truncated DICOM files, non-image DICOM objects
+    such as structured reports or `DICOMDIR`, colour/multi-sample secondary
+    captures, and unsupported transfer syntaxes (for example JPEG).
+  - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
+    parsed series refused during assembly for geometry/format reasons
+    (inconsistent orientation such as a mixed localizer, gantry tilt,
+    duplicates, inconsistent spacing/dimensions/modality, multi-frame, etc.).
+  - `file` is the base file name inside `<dir>`. File-level entries are ordered
+    by file name, followed by series-level entries ordered by UID. Directory
+    entries (subdirectories) are reported as skipped files because scanning is
+    non-recursive.
+- A skipped file whose `SeriesInstanceUID` can be read is still associated with
+  that UID, so selecting it with `slice`/`mip`/`probe` fails with its skip
+  reason. If a skipped file claims the same UID as parsed image files, the
+  whole series is skipped as incomplete (reported as both the file entry and a
+  UID entry) rather than assembling partial geometry.
+- A nonexistent or non-directory `<dir>` is an error. An empty directory prints
+  `{"series":[],"skipped":[]}`. A readable directory containing only unusable
+  files still succeeds and reports `"series":[]` plus the skipped entries.
 - Missing slices are reported in `warnings`; actual slice positions are kept
   for geometry, so gaps are not compressed.
 
@@ -103,14 +122,25 @@ Every failure exits non-zero and writes a diagnostic to stderr; errors do not
 write partial JSON or a PNG. Flags may be given in any order after `<dir>`,
 and both `--flag value` and `--flag=value` are accepted. Missing, duplicate,
 unknown, or invalid options are errors. `slice`/`mip` do not create missing
-parent directories for `--out`.
+parent directories for `--out`. `series` failures are directory-level errors
+(missing/unreadable `<dir>`, invalid options); unusable content inside a
+readable directory is reported in `skipped` instead. Selecting a skipped
+series with `slice`/`mip`/`probe` exits non-zero with stderr containing
+`skipped` and that series' reason; selecting an unknown UID reports that it
+was not found. Unusable files or series never prevent a good series in the
+same directory from being selected or rendered.
 
 ## Geometry and rendering conventions
 
 - **Part 10 formats:** Explicit VR Little Endian
   (`1.2.840.10008.1.2.1`), Implicit VR Little Endian (`1.2.840.10008.1.2`),
   and RLE Lossless (`1.2.840.10008.1.2.5`). Any other transfer syntax is
-  rejected with an error naming the UID.
+  rejected with an error naming the UID (and reported in `skipped` when
+  scanning a directory).
+- **VR validation:** Explicit VR expectations are audited against DICOM
+  PS3.6 (for example `SeriesInstanceUID` is `UI`, not `LO`; see
+  `docs/decisions.md` D17 for the full tag/VR table). Synthetic test fixtures
+  write standard VRs. Unknown tags with any valid standard VR are skipped.
 - **Sequences:** Explicit VR sequences with defined and undefined length,
   nested sequences, and defined/undefined-length items are validated and
   skipped. Implicit VR undefined-length sequences are validated; defined-length
@@ -158,10 +188,15 @@ parent directories for `--out`.
 
 - **No clinical validation and no regulatory clearance.** This is not a
   medical device. No real clinical DICOM files, scanners, or patient data were
-  tested; all tests use generated synthetic files.
+  included or tested here; all repository tests use generated synthetic files
+  written with standard DICOM VRs.
 - **Other transfer syntaxes:** no JPEG, JPEG-LS, JPEG 2000, Deflated Explicit
   VR, Big Endian, or other compressed syntaxes. RLE Lossless is the only
-  encapsulation supported.
+  encapsulation supported. In directory scans unsupported files are reported
+  as skipped file entries with a reason naming the transfer syntax; a skipped
+  file's `SeriesInstanceUID` is recovered for selection-error reporting when
+  its dataset uses Explicit VR Little Endian (the norm for compressed
+  syntaxes), but Big Endian and Deflated datasets are not UID-scanned.
 - **Pixel formats:** no color/multi-sample data, no ultrasound, no 1-bit or
   32-bit pixels, no 32-bit float pixels, and no `PhotometricInterpretation`
   handling (for example `MONOCHROME1` is not inverted; raw stored values are
@@ -170,21 +205,27 @@ parent directories for `--out`.
 - **Multi-frame:** the parser decodes multi-frame uncompressed and RLE pixel
   data, but volume assembly refuses files with more than one frame. Enhanced
   multi-frame objects with per-frame functional groups are not supported.
-- **DICOM structure:** no DICOMDIR, no recursive directory traversal, no
-  network services, no grouping across studies/patients, no deflated data
-  sets, no private-tag dictionaries, and no support for Implicit VR sequences
-  with defined length that require dictionary-based interpretation (they are
-  skipped opaquely, which is sufficient for the tags needed here).
+- **DICOM structure:** `DICOMDIR` is not interpreted (it is reported as a
+  skipped file), there is no recursive directory traversal (subdirectories are
+  reported as skipped file entries), no network services, no grouping across
+  studies/patients, no deflated data sets, no private-tag dictionaries, and no
+  support for Implicit VR sequences with defined length that require
+  dictionary-based interpretation (they are skipped opaquely, which is
+  sufficient for the tags needed here). Structured reports, colour secondary
+  captures, and other non-grayscale-image objects are skipped and reported,
+  not converted.
 - **Geometry:** only axial slice stacks with axis-aligned patient X/Y row and
   column directions can be rendered. Oblique orientations and non-axial
   acquisitions can be listed/assembled/probed but reslicing refuses them
   explicitly. Gantry tilt is refused, not corrected. Duplicate slices are
-  refused, not resolved. Missing slices are warned about and interpolated
-  across, not reconstructed; a uniformly sparse or single-slice stack cannot
-  reveal missing slices without a spacing hint, and missing leading or
-  trailing slices outside the present slice positions are not detectable.
-  Slice thickness/overlap, irregular acquisition gaps beyond the
-  nominal-spacing heuristic, and slice-to-slice motion are not modeled.
+  refused, not resolved. In directory scans these series-level refusals appear
+  in `skipped` with the UID and reason, and selecting that UID fails with the
+  same reason. Missing slices are warned about and interpolated across, not
+  reconstructed; a uniformly sparse or single-slice stack cannot reveal
+  missing slices without a spacing hint, and missing leading or trailing
+  slices outside the present slice positions are not detectable. Slice
+  thickness/overlap, irregular acquisition gaps beyond the nominal-spacing
+  heuristic, and slice-to-slice motion are not modeled.
 - **Rendering:** no GPU, no multi-planar oblique reformatting, no curved
   reformatting, no volume rendering, no anti-aliasing, no alternative
   interpolation kernels (clamped trilinear only), no window presets, and no

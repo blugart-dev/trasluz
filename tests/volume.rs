@@ -1,12 +1,11 @@
 mod common;
 
-use std::fs;
-
 use common::*;
 use voxel::dicom::{DicomImage, parse_dicom};
 use voxel::error::Error;
 use voxel::volume::{
     ProbeResult, Volume, assemble_series, group_by_series, load_images_from_dir, load_volumes,
+    scan_directory,
 };
 
 fn base_spec(
@@ -418,19 +417,64 @@ fn single_slice_spacing_falls_back_in_order() {
 }
 
 #[test]
-fn non_dicom_file_in_directory_is_an_error() {
+fn directory_scan_reports_skipped_files_and_keeps_good_series() {
     let dir = TempDir::new("non_dicom");
     dir.write("not_dicom.txt", b"this is not a DICOM file");
-    let err = load_images_from_dir(dir.path()).expect_err("non-DICOM file must fail");
-    let message = err.to_string();
-    assert!(message.contains("not_dicom.txt"), "message: {message}");
+    let scan = scan_directory(dir.path()).expect("scan directory");
+    assert!(scan.volumes.is_empty());
+    assert_eq!(scan.skipped.len(), 1);
+    let entry = &scan.skipped[0];
+    assert_eq!(entry.file.as_deref(), Some("not_dicom.txt"));
+    assert_eq!(entry.uid, None);
+    let message = entry.reason.to_lowercase();
+    assert!(
+        message.contains("dicm") || message.contains("part 10"),
+        "reason: {}",
+        entry.reason
+    );
+    assert!(
+        load_images_from_dir(dir.path())
+            .expect("tolerant image load")
+            .is_empty()
+    );
 
     let empty = TempDir::new("empty_dir");
+    let scan = scan_directory(empty.path()).expect("scan empty directory");
+    assert!(scan.volumes.is_empty());
+    assert!(scan.skipped.is_empty());
     assert!(load_images_from_dir(empty.path()).unwrap().is_empty());
     assert!(load_volumes(empty.path()).unwrap().is_empty());
     let missing = empty.path().join("does_not_exist");
     assert!(load_images_from_dir(&missing).is_err());
+    assert!(scan_directory(&missing).is_err());
 
-    // Compile-time note: fs is used to double-check the temp dir exists.
-    assert!(fs::metadata(empty.path()).unwrap().is_dir());
+    let mixed = TempDir::new("mixed_scan");
+    mixed.write(
+        "g0.dcm",
+        &image_bytes(&base_spec(
+            SERIES_A,
+            1,
+            1,
+            vec![1],
+            [1.0, 1.0],
+            [0.0, 0.0, 0.0],
+        )),
+    );
+    mixed.write(
+        "g1.dcm",
+        &image_bytes(&base_spec(
+            SERIES_A,
+            1,
+            1,
+            vec![2],
+            [1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        )),
+    );
+    mixed.write("notes.txt", b"notes");
+    let scan = scan_directory(mixed.path()).expect("scan mixed directory");
+    assert_eq!(scan.volumes.len(), 1);
+    assert_eq!(scan.volumes[0].series_uid, SERIES_A);
+    assert_eq!(scan.skipped.len(), 1);
+    assert_eq!(scan.skipped[0].file.as_deref(), Some("notes.txt"));
 }

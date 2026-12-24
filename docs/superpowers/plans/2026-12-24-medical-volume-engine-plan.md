@@ -149,3 +149,22 @@
 - `cargo clippy --offline --all-targets -- -D warnings` — exit 0.
 - `cargo fmt --check` — exit 0.
 - Final implementation rulings are recorded in `docs/decisions.md` (D15/D16).
+
+## Independent-Check Fix Addendum (2026-12-24)
+
+- **VR audit fix (RED→GREEN):** fixtures changed to standard PS3.6 VRs
+  (`SeriesInstanceUID` `LO`→`UI`); RED reproduced the reported
+  `unexpected VR UI for tag (0020,000E)`; parser expectation corrected to `UI`;
+  regression test added for rejecting the nonstandard `LO`. Full tag/VR audit
+  is in `docs/decisions.md` D17.
+- **Directory skip policy (RED→GREEN):** tests were added first for a mixed
+  localizer series, structured report without PixelData, DICOMDIR, colour
+  secondary capture, JPEG Baseline, truncated DICOM, non-DICOM files, and
+  incomplete series; they failed against the old strict loader. The scanner
+  now reports file-level and series-level `skipped` entries without hiding
+  usable series, selecting skipped UIDs fails with the recorded reason, and
+  partial series sharing a skipped file's UID are refused as incomplete.
+  Policy is recorded in `docs/decisions.md` D18 and README updated.
+- **Current verification (D19):** `cargo test --offline` — exit 0, 63 passed,
+  0 failed; `cargo clippy --offline --all-targets -- -D warnings` — exit 0;
+  `cargo fmt --check` — exit 0. No git, no new crates.

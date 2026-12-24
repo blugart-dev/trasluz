@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::error::Error;
 use crate::render::{Plane, Window, render_mip, render_slice, write_png};
-use crate::volume::{SeriesSummary, Volume, load_volume, load_volumes};
+use crate::volume::{SeriesSummary, SkippedEntry, Volume, load_volume, scan_directory};
 
 const USAGE: &str = "usage:
   voxel series <dir>
@@ -22,6 +22,7 @@ type Options = BTreeMap<String, OsString>;
 #[derive(Serialize)]
 struct SeriesJson {
     series: Vec<SeriesSummary>,
+    skipped: Vec<SkippedEntry>,
 }
 
 fn usage(message: impl Into<String>) -> Error {
@@ -131,9 +132,11 @@ fn write_stdout_line(line: &str) -> Result<(), Error> {
 }
 
 fn command_series(dir: &Path) -> Result<(), Error> {
-    let volumes = load_volumes(dir)?;
+    let scan = scan_directory(dir)?;
+    let series = scan.volumes.iter().map(Volume::summary).collect();
     let payload = SeriesJson {
-        series: volumes.iter().map(Volume::summary).collect(),
+        series,
+        skipped: scan.skipped,
     };
     let json = serde_json::to_string(&payload)
         .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;

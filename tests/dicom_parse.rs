@@ -176,12 +176,13 @@ fn rejects_color_samples() {
         .windows(pattern.len())
         .position(|window| window == pattern)
         .expect("SamplesPerPixel element present");
-    bytes[index + 9] = 3;
+    bytes[index + 8] = 3;
     let err = parse_dicom(&bytes).expect_err("color samples must be rejected");
     assert!(matches!(err, Error::Unsupported(_)));
     assert!(
         err.to_string().to_lowercase().contains("grayscale")
-            || err.to_string().contains("SamplesPerPixel"),
+            && err.to_string().contains("SamplesPerPixel")
+            && err.to_string().to_lowercase().contains("color"),
         "message: {err}"
     );
 }
@@ -230,5 +231,26 @@ fn rejects_oversized_declared_pixel_count_without_allocating() {
     assert!(
         err.to_string().to_lowercase().contains("limit"),
         "message: {err}"
+    );
+}
+
+#[test]
+fn rejects_nonstandard_vr_for_series_instance_uid() {
+    let spec = ImageSpec::new("1.2.3.11", 1, 1, vec![1]);
+    let mut bytes = image_bytes(&spec);
+    let pattern = [0x20, 0x00, 0x0E, 0x00, b'U', b'I'];
+    let index = bytes
+        .windows(pattern.len())
+        .position(|window| window == pattern)
+        .expect("SeriesInstanceUID element present");
+    bytes[index + 4] = b'L';
+    bytes[index + 5] = b'O';
+
+    let err = parse_dicom(&bytes).expect_err("LO is not the standard VR for SeriesInstanceUID");
+    assert!(matches!(err, Error::Parse(_)));
+    let message = err.to_string();
+    assert!(
+        message.contains("unexpected VR LO") && message.contains("0020,000E"),
+        "message: {message}"
     );
 }

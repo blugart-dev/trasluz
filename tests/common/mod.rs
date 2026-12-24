@@ -214,6 +214,7 @@ pub struct ImageSpec {
     pub bits_stored: Option<u16>,
     pub high_bit: Option<u16>,
     pub pixel_representation: u16,
+    pub samples_per_pixel: u16,
     pub samples: Vec<i32>,
     pub spacing: [f64; 2],
     pub ipp: [f64; 3],
@@ -242,6 +243,7 @@ impl ImageSpec {
             bits_stored: None,
             high_bit: None,
             pixel_representation: 0,
+            samples_per_pixel: 1,
             samples,
             spacing: [1.0, 1.0],
             ipp: [0.0, 0.0, 0.0],
@@ -449,7 +451,7 @@ pub fn metadata_dataset_bytes(spec: &ImageSpec) -> Vec<u8> {
     let high_bit = spec.high_bit.unwrap_or(bits_stored.saturating_sub(1));
 
     let mut out = Vec::new();
-    out.extend_from_slice(&text_elem(syntax, TAG_SERIES_UID, "LO", &spec.series_uid));
+    out.extend_from_slice(&text_elem(syntax, TAG_SERIES_UID, "UI", &spec.series_uid));
     out.extend_from_slice(&text_elem(syntax, TAG_MODALITY, "CS", &spec.modality));
     out.extend_from_slice(&text_elem(
         syntax,
@@ -479,7 +481,11 @@ pub fn metadata_dataset_bytes(spec: &ImageSpec) -> Vec<u8> {
         TAG_PIXEL_REPRESENTATION,
         spec.pixel_representation,
     ));
-    out.extend_from_slice(&us_elem(syntax, TAG_SAMPLES_PER_PIXEL, 1));
+    out.extend_from_slice(&us_elem(
+        syntax,
+        TAG_SAMPLES_PER_PIXEL,
+        spec.samples_per_pixel,
+    ));
     if let Some(number_of_frames) = spec.number_of_frames {
         out.extend_from_slice(&text_elem(
             syntax,

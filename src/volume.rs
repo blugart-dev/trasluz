@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::dicom::{DicomImage, parse_dicom};
+use crate::dicom::{DicomImage, extract_series_uid, parse_dicom};
 use crate::error::Error;
 
 const ORIENTATION_EPS: f64 = 1e-4;
@@ -26,6 +26,55 @@ pub struct SeriesSummary {
     pub slices: usize,
     pub spacing_mm: [f64; 3],
     pub warnings: Vec<String>,
+}
+
+/// An unusable file or series skipped while scanning a directory.
+///
+/// File-level failures carry `file` (the file name inside the scanned
+/// directory); series-level failures carry `uid`. `reason` is always present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    pub reason: String,
+}
+
+impl SkippedEntry {
+    pub fn file(file: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            file: Some(file.into()),
+            uid: None,
+            reason: reason.into(),
+        }
+    }
+
+    pub fn series(uid: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            file: None,
+            uid: Some(uid.into()),
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Result of scanning a directory for usable series and skipped entries.
+#[derive(Debug, Clone)]
+pub struct DirectoryScan {
+    pub volumes: Vec<Volume>,
+    pub skipped: Vec<SkippedEntry>,
+    skipped_reasons: BTreeMap<String, Vec<String>>,
+}
+
+impl DirectoryScan {
+    /// Reason(s) a series UID cannot be selected, if it was skipped at either
+    /// file or series level.
+    pub fn skipped_reason(&self, uid: &str) -> Option<String> {
+        self.skipped_reasons
+            .get(uid)
+            .map(|reasons| reasons.join("; "))
+    }
 }
 
 /// Raw samples and rescale parameters for one sorted slice.
@@ -508,43 +557,91 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     })
 }
 
-/// Load and parse Part 10 DICOM files in `dir`, in sorted filename order.
-/// Files without the 128-byte-preamble `DICM` signature are skipped so that
-/// output images or unrelated files can coexist with a series directory. If
-/// no DICOM images are found but non-DICOM files exist, that is an error.
-pub fn load_images_from_dir(dir: &Path) -> Result<Vec<DicomImage>, Error> {
+struct ParsedDirectoryFiles {
+    images: Vec<DicomImage>,
+    file_skips: Vec<SkippedEntry>,
+    skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
+}
+
+fn collect_directory_files(dir: &Path) -> Result<ParsedDirectoryFiles, Error> {
     let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
     let mut paths = Vec::new();
+    let mut non_file_skips: Vec<(String, String)> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| Error::Io(err).with_path(dir))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|err| Error::Io(err).with_path(entry.path()))?;
-        if file_type.is_file() {
-            paths.push(entry.path());
+        let path = entry.path();
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        match entry.file_type() {
+            Ok(file_type) if file_type.is_file() => paths.push(path),
+            Ok(file_type) if file_type.is_dir() => non_file_skips.push((
+                file_name,
+                "directory entry was not scanned (voxel reads a flat directory only)".to_string(),
+            )),
+            Ok(_) => non_file_skips.push((file_name, "not a regular file; skipped".to_string())),
+            Err(err) => non_file_skips.push((
+                file_name,
+                format!("could not inspect directory entry: {err}"),
+            )),
         }
     }
     paths.sort();
     let mut images = Vec::with_capacity(paths.len());
-    let mut skipped_non_dicom: Vec<String> = Vec::new();
+    let mut file_skips = non_file_skips;
+    let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in paths {
-        let bytes = fs::read(&path).map_err(|err| Error::Io(err).with_path(&path))?;
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                file_skips.push((file_name, format!("I/O error reading file: {err}")));
+                continue;
+            }
+        };
         let looks_like_part10 =
             bytes.len() >= 132 && bytes.get(128..132).is_some_and(|magic| magic == b"DICM");
         if !looks_like_part10 {
-            skipped_non_dicom.push(path.display().to_string());
+            file_skips.push((
+                file_name,
+                "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
+            ));
             continue;
         }
-        images.push(parse_dicom(&bytes).map_err(|err| err.with_path(&path))?);
+        match parse_dicom(&bytes) {
+            Ok(image) => images.push(image),
+            Err(err) => {
+                let reason = err.to_string();
+                if let Some(uid) = extract_series_uid(&bytes) {
+                    skip_reasons_by_uid
+                        .entry(uid)
+                        .or_default()
+                        .push(format!("file '{file_name}': {reason}"));
+                }
+                file_skips.push((file_name, reason));
+            }
+        }
     }
-    if images.is_empty() && !skipped_non_dicom.is_empty() {
-        return Err(Error::Parse(format!(
-            "no DICOM Part 10 image files found in {}; skipped non-DICOM file(s): {}",
-            dir.display(),
-            skipped_non_dicom.join(", ")
-        )));
-    }
-    Ok(images)
+    file_skips.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let file_skips = file_skips
+        .into_iter()
+        .map(|(file, reason)| SkippedEntry::file(file, reason))
+        .collect();
+    Ok(ParsedDirectoryFiles {
+        images,
+        file_skips,
+        skip_reasons_by_uid,
+    })
+}
+
+/// Load valid image objects from `dir`, skipping unusable files. Use
+/// [`scan_directory`] when the skipped entries are needed too.
+pub fn load_images_from_dir(dir: &Path) -> Result<Vec<DicomImage>, Error> {
+    Ok(collect_directory_files(dir)?.images)
 }
 
 /// Group parsed images by SeriesInstanceUID in ascending UID order.
@@ -559,26 +656,69 @@ pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomIma
     grouped
 }
 
-/// Load and assemble every series in `dir`, sorted by UID.
-pub fn load_volumes(dir: &Path) -> Result<Vec<Volume>, Error> {
-    let images = load_images_from_dir(dir)?;
-    let grouped = group_by_series(images);
-    let mut volumes = Vec::with_capacity(grouped.len());
-    for images in grouped.values() {
-        volumes.push(assemble_series(images)?);
+/// Scan `dir` and assemble every usable series, reporting all skipped files
+/// and series instead of aborting on the first unusable object.
+pub fn scan_directory(dir: &Path) -> Result<DirectoryScan, Error> {
+    let parsed = collect_directory_files(dir)?;
+    let grouped = group_by_series(parsed.images);
+    let mut volumes = Vec::new();
+    let mut series_skips = Vec::new();
+    let mut skipped_reasons = parsed.skip_reasons_by_uid;
+    for (uid, images) in grouped {
+        let file_problems = skipped_reasons.get(&uid).cloned().unwrap_or_default();
+        if !file_problems.is_empty() {
+            // Never assemble a partial series whose other member files were
+            // unusable: that could silently distort geometry.
+            let reason = format!(
+                "series contains one or more unusable files: {}",
+                file_problems.join("; ")
+            );
+            series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+            skipped_reasons.insert(uid, vec![reason]);
+            continue;
+        }
+        match assemble_series(&images) {
+            Ok(volume) => volumes.push(volume),
+            Err(err) => {
+                let reason = err.to_string();
+                series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                skipped_reasons.insert(uid, vec![reason]);
+            }
+        }
     }
-    Ok(volumes)
+    let mut skipped = parsed.file_skips;
+    skipped.extend(series_skips);
+    Ok(DirectoryScan {
+        volumes,
+        skipped,
+        skipped_reasons,
+    })
+}
+
+/// Load and assemble every usable series in `dir`, sorted by UID, ignoring
+/// skipped entries. Use [`scan_directory`] to retrieve the skipped list.
+pub fn load_volumes(dir: &Path) -> Result<Vec<Volume>, Error> {
+    Ok(scan_directory(dir)?.volumes)
 }
 
 /// Load and assemble one selected series from `dir`.
 pub fn load_volume(dir: &Path, series_uid: &str) -> Result<Volume, Error> {
-    let images = load_images_from_dir(dir)?;
-    let mut grouped = group_by_series(images);
-    let Some(images) = grouped.remove(series_uid) else {
+    let scan = scan_directory(dir)?;
+    let skipped_reason = scan.skipped_reason(series_uid);
+    if let Some(volume) = scan
+        .volumes
+        .into_iter()
+        .find(|volume| volume.series_uid == series_uid)
+    {
+        return Ok(volume);
+    }
+    if let Some(reason) = skipped_reason {
         return Err(Error::Usage(format!(
-            "series '{series_uid}' was not found in directory {}",
-            dir.display()
+            "series '{series_uid}' was skipped: {reason}"
         )));
-    };
-    assemble_series(&images)
+    }
+    Err(Error::Usage(format!(
+        "series '{series_uid}' was not found in directory {}",
+        dir.display()
+    )))
 }

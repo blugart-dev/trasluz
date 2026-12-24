@@ -157,9 +157,11 @@ fn series_emits_contract_json_for_multiple_series() {
                 "spacing_mm": [1.0, 1.0, 1.0],
                 "warnings": []
             }
-        ]
+        ],
+        "skipped": []
     });
     assert_eq!(parsed, expected);
+    assert!(text.ends_with(",\"skipped\":[]}\n"), "stdout tail: {text}");
 
     // Contract field order for the first series object.
     let keys = [
@@ -214,6 +216,7 @@ fn series_reports_missing_slice_warning() {
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
     let series = &parsed["series"][0];
     assert_eq!(series["spacing_mm"], json!([2.0, 1.0, 1.0]));
+    assert_eq!(parsed["skipped"], json!([]));
     let warnings = series["warnings"].as_array().expect("warnings array");
     assert_eq!(warnings.len(), 1);
     assert!(
@@ -235,7 +238,7 @@ fn series_empty_directory_is_valid_empty_list() {
         String::from_utf8_lossy(&output.stderr)
     );
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
-    assert_eq!(parsed, json!({"series": []}));
+    assert_eq!(parsed, json!({"series": [], "skipped": []}));
 }
 
 #[test]
@@ -446,10 +449,6 @@ fn cli_errors_are_nonzero_with_stderr() {
     let good_out = path_arg(&dir.path().join("out.png"));
     let no_parent_out = path_arg(&dir.path().join("missing_parent").join("out.png"));
 
-    let corrupt = TempDir::new("cli_corrupt");
-    corrupt.write("bad.dcm", b"not a dicom file");
-    let c = dir_arg(corrupt.path());
-
     let missing_dir = path_arg(&dir.path().join("no_such_directory"));
 
     let cases: Vec<(&str, Vec<String>)> = vec![
@@ -460,7 +459,6 @@ fn cli_errors_are_nonzero_with_stderr() {
             "series nonexistent dir",
             vec![s("series"), missing_dir.clone()],
         ),
-        ("series corrupt file", vec![s("series"), c.clone()]),
         ("series extra arg", vec![s("series"), d.clone(), s("extra")]),
         (
             "slice missing option",
@@ -686,8 +684,420 @@ fn cli_errors_are_nonzero_with_stderr() {
     }
 }
 
+fn good_series_specs(series_uid: &str) -> Vec<ImageSpec> {
+    vec![
+        spec(series_uid, "CT", 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]),
+        spec(series_uid, "CT", 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 1.0]),
+    ]
+}
+
+fn find_skipped<'a>(parsed: &'a Value, key: &str, value: &str) -> &'a Value {
+    let skipped = parsed["skipped"].as_array().expect("skipped array");
+    skipped
+        .iter()
+        .find(|entry| entry[key].as_str() == Some(value))
+        .unwrap_or_else(|| panic!("missing skipped entry {key}={value}: {skipped:?}"))
+}
+
+fn assert_skipped_selection_fails(dir: &Path, uid: &str, reason: &str, stem: &str) {
+    let d = dir_arg(dir);
+    let out = path_arg(&dir.join(format!("{stem}.png")));
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "probe",
+            vec![
+                s("probe"),
+                d.clone(),
+                s("--series"),
+                s(uid),
+                s("--voxel"),
+                s("0,0,0"),
+            ],
+        ),
+        (
+            "slice",
+            vec![
+                s("slice"),
+                d.clone(),
+                s("--series"),
+                s(uid),
+                s("--plane"),
+                s("axial"),
+                s("--index"),
+                s("0"),
+                s("--window"),
+                s("100,100"),
+                s("--out"),
+                out.clone(),
+            ],
+        ),
+        (
+            "mip",
+            vec![
+                s("mip"),
+                d.clone(),
+                s("--series"),
+                s(uid),
+                s("--plane"),
+                s("axial"),
+                s("--window"),
+                s("100,100"),
+                s("--out"),
+                out.clone(),
+            ],
+        ),
+    ];
+    for (kind, args) in cases {
+        let output = voxel(&args);
+        assert!(
+            !output.status.success(),
+            "{kind} on skipped series must fail: stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{kind} on skipped series must not write stdout"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.is_empty(), "{kind}: empty stderr");
+        assert!(
+            stderr.to_lowercase().contains("skipped"),
+            "{kind}: stderr should say the series was skipped: {stderr}"
+        );
+        assert!(
+            stderr.contains(reason),
+            "{kind}: stderr should include the skipped reason {reason:?}: {stderr}"
+        );
+        assert!(
+            !dir.join(format!("{stem}.png")).exists(),
+            "{kind}: failed command must not create an output file"
+        );
+    }
+}
+
 #[test]
-fn cli_rejects_unsupported_transfer_syntax() {
+fn series_keeps_good_series_when_localizer_series_is_inconsistent() {
+    let dir = TempDir::new("cli_localizer");
+    let good_uid = "1.2.3.40";
+    for (index, slice) in good_series_specs(good_uid).iter().enumerate() {
+        dir.write(&format!("good_{index}.dcm"), &image_bytes(slice));
+    }
+    let localizer_uid = "1.2.3.41";
+    let loc0 = spec(
+        localizer_uid,
+        "CT",
+        1,
+        1,
+        vec![10],
+        [1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    );
+    let mut loc1 = spec(
+        localizer_uid,
+        "CT",
+        1,
+        1,
+        vec![20],
+        [1.0, 1.0],
+        [0.0, 0.0, 1.0],
+    );
+    loc1.iop = [0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+    dir.write("loc_0.dcm", &image_bytes(&loc0));
+    dir.write("loc_1.dcm", &image_bytes(&loc1));
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let series = parsed["series"].as_array().expect("series array");
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0]["uid"], json!(good_uid));
+    assert_eq!(series[0]["slices"], json!(2));
+
+    let skipped = parsed["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 1, "skipped: {skipped:?}");
+    let entry = &skipped[0];
+    assert_eq!(entry["uid"], json!(localizer_uid));
+    assert!(entry.get("file").is_none());
+    assert_eq!(entry.as_object().unwrap().len(), 2);
+    let reason = entry["reason"].as_str().expect("reason string");
+    assert!(
+        reason.to_lowercase().contains("orientation"),
+        "reason: {reason}"
+    );
+
+    assert_skipped_selection_fails(dir.path(), localizer_uid, reason, "localizer_selected");
+
+    // The good series remains fully selectable despite the skipped series.
+    let output = voxel(&[
+        s("probe"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(good_uid),
+        s("--voxel"),
+        s("0,0,1"),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let probe: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(probe["value"].as_f64(), Some(2.0));
+}
+
+fn part10_without_pixel_data(spec: &ImageSpec) -> Vec<u8> {
+    let mut bytes = file_meta(TS_EXPLICIT_LE);
+    bytes.extend_from_slice(&metadata_dataset_bytes(spec));
+    bytes
+}
+
+#[test]
+fn series_skips_non_image_structured_report_and_selection_fails_with_reason() {
+    let dir = TempDir::new("cli_sr");
+    let good_uid = "1.2.3.50";
+    for (index, slice) in good_series_specs(good_uid).iter().enumerate() {
+        dir.write(&format!("good_{index}.dcm"), &image_bytes(slice));
+    }
+    let sr_uid = "1.2.3.51";
+    let mut sr = ImageSpec::new(sr_uid, 1, 1, Vec::new());
+    sr.modality = "SR".to_string();
+    dir.write("report.dcm", &part10_without_pixel_data(&sr));
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(parsed["series"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["series"][0]["uid"], json!(good_uid));
+    let skipped = parsed["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 1, "skipped: {skipped:?}");
+    let entry = &skipped[0];
+    assert_eq!(entry["file"], json!("report.dcm"));
+    assert!(entry.get("uid").is_none());
+    assert_eq!(entry.as_object().unwrap().len(), 2);
+    let reason = entry["reason"].as_str().expect("reason string");
+    assert!(reason.contains("PixelData"), "reason: {reason}");
+
+    assert_skipped_selection_fails(dir.path(), sr_uid, reason, "sr_selected");
+
+    let output = voxel(&[
+        s("probe"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(good_uid),
+        s("--voxel"),
+        s("0,0,0"),
+    ]);
+    assert!(output.status.success());
+}
+
+#[test]
+fn series_handles_hospital_cd_folder_junk() {
+    let dir = TempDir::new("cli_cd_junk");
+    let good_uid = "1.2.3.60";
+    for (index, slice) in good_series_specs(good_uid).iter().enumerate() {
+        dir.write(&format!("good_{index}.dcm"), &image_bytes(slice));
+    }
+
+    // Non-DICOM file.
+    dir.write("notes.txt", b"this is not DICOM\n");
+
+    // DICOMDIR-like Part 10 file with standard VRs and no image dataset.
+    let mut dicomdir = file_meta(TS_EXPLICIT_LE);
+    dicomdir.extend_from_slice(&explicit_elem(
+        (0x0008, 0x0016),
+        "UI",
+        b"1.2.840.10008.1.3.10",
+    ));
+    dicomdir.extend_from_slice(&explicit_elem((0x0008, 0x0018), "UI", b"1.2.3.999"));
+    dicomdir.extend_from_slice(&explicit_elem((0x0004, 0x1130), "CS", b"TEST"));
+    dir.write("DICOMDIR", &dicomdir);
+
+    // Colour secondary capture (SamplesPerPixel = 3).
+    let color_uid = "1.2.3.61";
+    let mut color = spec(color_uid, "OT", 1, 1, vec![7], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    color.samples_per_pixel = 3;
+    dir.write("color.dcm", &image_bytes(&color));
+
+    // Unsupported compressed syntax (JPEG Baseline).
+    let compressed_uid = "1.2.3.62";
+    let compressed_spec = spec(
+        compressed_uid,
+        "CT",
+        1,
+        1,
+        vec![1],
+        [1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    );
+    let mut compressed = file_meta(TS_JPEG_BASELINE);
+    compressed.extend_from_slice(&image_dataset_bytes(&compressed_spec));
+    dir.write("compressed.dcm", &compressed);
+
+    // Corrupt/truncated DICOM file in its own series.
+    let truncated_uid = "1.2.3.63";
+    let mut truncated = image_bytes(&spec(
+        truncated_uid,
+        "CT",
+        1,
+        1,
+        vec![1],
+        [1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ));
+    truncated.truncate(truncated.len() - 10);
+    dir.write("truncated.dcm", &truncated);
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let series = parsed["series"].as_array().expect("series array");
+    assert_eq!(series.len(), 1, "good series must survive junk: {series:?}");
+    assert_eq!(series[0]["uid"], json!(good_uid));
+    let skipped = parsed["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 5, "skipped: {skipped:?}");
+
+    for file in [
+        "notes.txt",
+        "DICOMDIR",
+        "color.dcm",
+        "compressed.dcm",
+        "truncated.dcm",
+    ] {
+        let entry = find_skipped(&parsed, "file", file);
+        assert_eq!(entry.as_object().unwrap().len(), 2, "entry: {entry}");
+        assert!(entry.get("uid").is_none());
+        let reason = entry["reason"].as_str().expect("reason string");
+        assert!(!reason.is_empty());
+    }
+    let notes_reason = find_skipped(&parsed, "file", "notes.txt")["reason"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        notes_reason.contains("dicm") || notes_reason.contains("part 10"),
+        "reason: {notes_reason}"
+    );
+    let color_reason = find_skipped(&parsed, "file", "color.dcm")["reason"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        color_reason.contains("color") && color_reason.contains("samplesperpixel"),
+        "reason: {color_reason}"
+    );
+    let dicomdir_reason = find_skipped(&parsed, "file", "DICOMDIR")["reason"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        dicomdir_reason.contains("pixeldata") || dicomdir_reason.contains("image"),
+        "reason: {dicomdir_reason}"
+    );
+    let compressed_reason = find_skipped(&parsed, "file", "compressed.dcm")["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        compressed_reason.to_lowercase().contains("transfer syntax")
+            && compressed_reason.contains(TS_JPEG_BASELINE),
+        "reason: {compressed_reason}"
+    );
+
+    assert_skipped_selection_fails(
+        dir.path(),
+        color_uid,
+        find_skipped(&parsed, "file", "color.dcm")["reason"]
+            .as_str()
+            .unwrap(),
+        "color_selected",
+    );
+    assert_skipped_selection_fails(
+        dir.path(),
+        compressed_uid,
+        &compressed_reason,
+        "compressed_selected",
+    );
+    assert_skipped_selection_fails(
+        dir.path(),
+        truncated_uid,
+        find_skipped(&parsed, "file", "truncated.dcm")["reason"]
+            .as_str()
+            .unwrap(),
+        "truncated_selected",
+    );
+
+    let output = voxel(&[
+        s("probe"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(good_uid),
+        s("--voxel"),
+        s("0,0,0"),
+    ]);
+    assert!(output.status.success());
+}
+
+#[test]
+fn series_all_unusable_reports_skipped_json() {
+    let dir = TempDir::new("cli_all_skipped");
+    dir.write("notes.txt", b"not DICOM");
+    let truncated_uid = "1.2.3.70";
+    let mut broken = image_bytes(&spec(
+        truncated_uid,
+        "CT",
+        1,
+        1,
+        vec![1],
+        [1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ));
+    broken.truncate(broken.len() - 10);
+    dir.write("broken.dcm", &broken);
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(parsed["series"], json!([]));
+    let skipped = parsed["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 2, "skipped: {skipped:?}");
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|entry| entry["file"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .len(),
+        2
+    );
+    find_skipped(&parsed, "file", "notes.txt");
+    let broken_entry = find_skipped(&parsed, "file", "broken.dcm");
+    let reason = broken_entry["reason"].as_str().unwrap();
+    assert!(!reason.is_empty());
+    assert_skipped_selection_fails(dir.path(), truncated_uid, reason, "broken_selected");
+}
+
+#[test]
+fn series_reports_unsupported_transfer_syntax_as_skipped() {
     let dir = TempDir::new("cli_bad_ts");
     let spec = mip_volume();
     let mut bytes = file_meta(TS_JPEG_BASELINE);
@@ -695,13 +1105,66 @@ fn cli_rejects_unsupported_transfer_syntax() {
     dir.write("jpeg.dcm", &bytes);
 
     let output = voxel(&[s("series"), dir_arg(dir.path())]);
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!stderr.is_empty());
     assert!(
-        stderr.to_lowercase().contains("transfer syntax"),
-        "stderr: {stderr}"
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(stderr.contains(TS_JPEG_BASELINE), "stderr: {stderr}");
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(parsed["series"], json!([]));
+    let entry = find_skipped(&parsed, "file", "jpeg.dcm");
+    let reason = entry["reason"].as_str().unwrap();
+    assert!(
+        reason.to_lowercase().contains("transfer syntax"),
+        "reason: {reason}"
+    );
+    assert!(reason.contains(TS_JPEG_BASELINE), "reason: {reason}");
+    assert_skipped_selection_fails(dir.path(), "1.2.3.10", reason, "jpeg_selected");
+}
+
+#[test]
+fn series_with_unusable_member_file_is_skipped_as_incomplete() {
+    let dir = TempDir::new("cli_poisoned_series");
+    let uid = "1.2.3.80";
+    for (index, z) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+        let mut slice = spec(
+            uid,
+            "CT",
+            1,
+            1,
+            vec![index as i32 + 1],
+            [1.0, 1.0],
+            [0.0, 0.0, z],
+        );
+        slice.instance_number = index as i32 + 1;
+        let bytes = image_bytes(&slice);
+        if index == 2 {
+            let mut broken = bytes;
+            broken.truncate(broken.len() - 10);
+            dir.write("slice_2.dcm", &broken);
+        } else {
+            dir.write(&format!("slice_{index}.dcm"), &bytes);
+        }
+    }
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(parsed["series"], json!([]));
+    let skipped = parsed["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 2, "skipped: {skipped:?}");
+    let file_entry = find_skipped(&parsed, "file", "slice_2.dcm");
+    assert!(file_entry.get("uid").is_none());
+    let series_entry = find_skipped(&parsed, "uid", uid);
+    assert!(series_entry.get("file").is_none());
+    let reason = series_entry["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("unusable files") && reason.contains("slice_2.dcm"),
+        "reason: {reason}"
+    );
+    assert_skipped_selection_fails(dir.path(), uid, reason, "poisoned_selected");
 }
