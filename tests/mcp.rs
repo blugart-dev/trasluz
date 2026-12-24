@@ -615,11 +615,19 @@ fn mcp_render_probe_edges_presets_and_size_cap_are_correct() {
         }),
     );
     let (meta, _) = content_png(&mr_default);
-    assert_eq!(meta["window"]["source"], json!("modality_default"));
-    assert_eq!(meta["window"]["name"], json!("brain"));
+    assert_eq!(meta["window"]["source"], json!("auto"));
+    assert_eq!(meta["window"]["name"], json!("auto"));
     assert_eq!(meta["window"]["modality"], json!("MR"));
-    assert_eq!(meta["window"]["center"], json!(40.0));
-    assert_eq!(meta["window"]["width"], json!(80.0));
+    assert!(
+        meta["window"]["center"]
+            .as_f64()
+            .is_some_and(f64::is_finite)
+    );
+    assert!(
+        meta["window"]["width"]
+            .as_f64()
+            .is_some_and(|width| width.is_finite() && width > 0.0)
+    );
 
     // Probe returns rescaled value and patient mm.
     let probe = session.call_tool(
@@ -1107,4 +1115,331 @@ fn mcp_confines_paths_rejects_links_caches_volumes_and_writes_nothing() {
         }
     }
     phi_session.finish();
+}
+
+fn percentile(sorted: &[f64], fraction: f64) -> f64 {
+    let position = fraction * (sorted.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    if lower == upper {
+        sorted[lower]
+    } else {
+        sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower as f64)
+    }
+}
+
+#[test]
+fn mcp_non_ct_auto_window_ignores_outliers_and_rejects_ct_presets() {
+    let root = TempDir::new("mcp_auto_window");
+    let uid = "1.2.3.935.1";
+    let rows = 8u16;
+    let cols = 8u16;
+    let slices = 4usize;
+    write_series(
+        &root,
+        "mr/a",
+        uid,
+        "MR",
+        rows,
+        cols,
+        slices,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| {
+            if x == 0 && y == 0 && k < 2 {
+                60_000
+            } else {
+                (((x + y * 8 + k * 64) * 7) % 1854) as i32
+            }
+        },
+    );
+    let mut values: Vec<f64> = Vec::new();
+    for k in 0..slices {
+        for y in 0..usize::from(rows) {
+            for x in 0..usize::from(cols) {
+                let value = if x == 0 && y == 0 && k < 2 {
+                    60_000.0
+                } else {
+                    (((x + y * 8 + k * 64) * 7) % 1854) as f64
+                };
+                values.push(value);
+            }
+        }
+    }
+    values.sort_by(f64::total_cmp);
+    let low = percentile(&values, 0.02);
+    let high = percentile(&values, 0.98);
+    let expected_center = (low + high) * 0.5;
+    let expected_width = high - low;
+    assert!(
+        expected_center > 400.0 && expected_center < 1400.0,
+        "test fixture center {expected_center}"
+    );
+    assert!(
+        expected_width > 500.0 && expected_width < 3000.0,
+        "test fixture width {expected_width}"
+    );
+
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    // A non-CT volume with no window gets a data-derived auto window.
+    let result = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "mr",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 1
+        }),
+    );
+    assert!(
+        result.get("isError").is_none(),
+        "auto render error: {result:?}"
+    );
+    let (meta, png_bytes) = content_png(&result);
+    assert_eq!(meta["window"]["source"], json!("auto"));
+    assert_eq!(meta["window"]["name"], json!("auto"));
+    assert_eq!(meta["window"]["preset"], json!("auto"));
+    assert_eq!(meta["window"]["modality"], json!("MR"));
+    let center = meta["window"]["center"].as_f64().unwrap();
+    let width = meta["window"]["width"].as_f64().unwrap();
+    assert!(
+        (center - expected_center).abs() < 1e-9,
+        "auto center {center}, expected {expected_center}"
+    );
+    assert!(
+        (width - expected_width).abs() < 1e-9,
+        "auto width {width}, expected {expected_width}"
+    );
+    assert!(width < 3000.0, "outliers polluted auto width {width}");
+    let (_, _, pixels) = decode_png(&png_bytes);
+    assert!(
+        pixels.iter().any(|&pixel| pixel < 64) && pixels.iter().any(|&pixel| pixel > 192),
+        "auto window produced a flat/saturated MR image: min={} max={}",
+        pixels.iter().min().unwrap(),
+        pixels.iter().max().unwrap()
+    );
+
+    // Auto window is cached/deterministic on repeat.
+    let repeat = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "mr",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 1
+        }),
+    );
+    let (repeat_meta, repeat_png) = content_png(&repeat);
+    assert_eq!(repeat_meta["window"], meta["window"]);
+    assert_eq!(repeat_png, png_bytes);
+
+    // CT Hounsfield presets are rejected for non-CT series with a clear message.
+    for preset in ["lung", "soft-tissue", "bone", "brain"] {
+        let response = session.request(
+            "tools/call",
+            json!({
+                "name": "render_slice",
+                "arguments": {
+                    "directory": "mr",
+                    "series_uid": uid,
+                    "plane": "axial",
+                    "index": 1,
+                    "window": preset
+                }
+            }),
+        );
+        assert_rpc_error(&response, -32602);
+        let message = response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_lowercase();
+        assert!(
+            message.contains("ct") && message.contains("preset") && message.contains("mr"),
+            "preset {preset} rejection message unclear: {message}"
+        );
+    }
+    let named = session.request(
+        "tools/call",
+        json!({
+            "name": "render_mip",
+            "arguments": {
+                "directory": "mr",
+                "series_uid": uid,
+                "plane": "axial",
+                "window_preset": "brain"
+            }
+        }),
+    );
+    assert_rpc_error(&named, -32602);
+
+    // Explicit windows still work for non-CT data.
+    let explicit = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "mr",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 1,
+            "window": "300,1200"
+        }),
+    );
+    assert!(explicit.get("isError").is_none());
+    let (meta, _) = content_png(&explicit);
+    assert_eq!(meta["window"]["source"], json!("explicit"));
+    assert_eq!(meta["window"]["center"], json!(300.0));
+    assert_eq!(meta["window"]["width"], json!(1200.0));
+    session.finish();
+}
+
+fn collect_json_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => {
+            for item in items {
+                collect_json_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_json_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn mcp_errors_and_results_never_leak_paths_above_root() {
+    let root = TempDir::new("mcp_no_path_leak");
+    let uid = "1.2.3.936.1";
+    write_series(
+        &root,
+        "study/ct/a",
+        uid,
+        "CT",
+        2,
+        2,
+        2,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| (k * 10 + y * 2 + x) as i32,
+    );
+    let root_raw = root.path().to_string_lossy().into_owned();
+    let root_canonical = std::fs::canonicalize(root.path())
+        .expect("canonical root")
+        .to_string_lossy()
+        .into_owned();
+    let parent = root
+        .path()
+        .parent()
+        .expect("temp parent")
+        .to_string_lossy()
+        .into_owned();
+    let needles = [root_raw, root_canonical, parent];
+    let missing_uid = "1.2.3.936.999";
+
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    let calls = [
+        (
+            "render_slice",
+            json!({
+                "directory": "study/ct",
+                "series_uid": missing_uid,
+                "plane": "axial",
+                "index": 0
+            }),
+        ),
+        (
+            "render_mip",
+            json!({
+                "directory": "study/ct",
+                "series_uid": missing_uid,
+                "plane": "coronal"
+            }),
+        ),
+        (
+            "probe_voxel",
+            json!({
+                "directory": "study/ct",
+                "series_uid": missing_uid,
+                "x": 0, "y": 0, "z": 0
+            }),
+        ),
+        (
+            "region_statistics",
+            json!({
+                "directory": "study/ct",
+                "series_uid": missing_uid,
+                "slice": 0,
+                "shape": "rectangle",
+                "x": 0, "y": 0, "width": 1, "height": 1
+            }),
+        ),
+        ("list_series", json!({"directory": "does-not-exist"})),
+        (
+            "render_slice",
+            json!({
+                "directory": "study/ct",
+                "series_uid": uid,
+                "plane": "axial",
+                "index": 99
+            }),
+        ),
+        (
+            "render_slice",
+            json!({
+                "directory": "study/ct",
+                "series_uid": uid,
+                "plane": "axial",
+                "index": 0,
+                "window": "127.5,255"
+            }),
+        ),
+        (
+            "probe_voxel",
+            json!({
+                "directory": "study/ct",
+                "series_uid": uid,
+                "x": 1, "y": 1, "z": 1
+            }),
+        ),
+        ("list_series", json!({"directory": "study/ct"})),
+    ];
+    for (index, (tool, arguments)) in calls.into_iter().enumerate() {
+        let response = session.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let mut strings = Vec::new();
+        collect_json_strings(&response, &mut strings);
+        if let Some(message) = response.pointer("/result/content") {
+            for item in message.as_array().into_iter().flatten() {
+                if let Some(text) = item["text"].as_str() {
+                    strings.push(text);
+                }
+            }
+        }
+        assert!(!strings.is_empty(), "case {index} had no response strings");
+        for text in strings {
+            for needle in &needles {
+                assert!(
+                    !text.contains(needle),
+                    "case {index} ({tool}) leaked host path {needle:?}: {text}"
+                );
+            }
+            assert!(
+                !text.contains(r"\\?\"),
+                "case {index} ({tool}) leaked a verbatim path: {text}"
+            );
+        }
+        if index == 0 {
+            let result = &response["result"];
+            assert_eq!(result["isError"], json!(true));
+            let text = content_text(result);
+            assert!(text.contains("not found") || text.contains("skipped"));
+            assert!(text.contains(missing_uid));
+        }
+    }
+    session.finish();
 }

@@ -254,3 +254,21 @@
   2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
   -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
   crates.
+
+## MCP Real-Client Defect Fix Addendum (2026-12-24)
+
+- **Tests first (RED→GREEN):** added
+  `mcp_non_ct_auto_window_ignores_outliers_and_rejects_ct_presets` and
+  `mcp_errors_and_results_never_leak_paths_above_root` to `tests/mcp.rs`;
+  both failed against the previous behavior before fixes.
+- **Auto window for non-CT:** 2nd/98th percentile window over rescaled volume
+  values (deterministic ≤~1M-sample subsample), reported as `auto` with
+  modality and cached; CT Hounsfield presets rejected for non-CT with clear
+  invalid-params errors; explicit C,W still allowed.
+- **Path sanitization:** all MCP results/errors scrub canonical root and
+  Windows verbatim root forms to relative `.`-rooted paths; image base64 data
+  is untouched; list_series payloads scrubbed before serialization.
+- **Current verification (D30):** `cargo test --offline` — exit 0, 95 passed,
+  2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
+  -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
+  crates.

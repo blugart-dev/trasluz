@@ -225,9 +225,9 @@ Render JSON text includes:
 
 - `plane`, `index` (integer for slice, `null` for MIP), `width`, `height`,
   `size: {width,height}`, and `mm_per_pixel` (matches the returned PNG);
-- `window: {center,width,source}` where `source` is `explicit`, `preset`, or
-  `modality_default`; presets/defaults also include `name`/`preset` (and
-  `modality` for defaults);
+- `window: {center,width,source}` where `source` is `explicit`, `preset`,
+  `modality_default` (CT default), or `auto` (non-CT default); presets/defaults
+  also include `name`/`preset` (and `modality` for defaults);
 - `screen_edges`: `{left,right,top,bottom}` each with patient direction
   (`patient-right`, `patient-left`, `anterior`, `posterior`, `superior`,
   `inferior`) and DICOM orientation code (`R`, `L`, `A`, `P`, `S`, `I`), plus
@@ -242,10 +242,21 @@ Window names (case-insensitive; `soft_tissue`/`soft tissue` accepted):
 | `bone` | 400 | 1800 |
 | `brain` | 40 | 80 |
 
-Explicit `C,W` is accepted in `window` or via `window_center`/`window_width`.
-With no window: CT (and other non-MR modalities) defaults to `soft-tissue`;
-MR defaults to `brain`. The response states which preset was used and its
-source.
+The four named presets are CT Hounsfield presets and are valid only for CT
+series; requesting one (`window`, `window_preset`, or object preset) for a
+non-CT series is rejected with a clear invalid-params message naming the
+preset, CT, and the series modality. Explicit `C,W` is accepted for every
+modality in `window` or via `window_center`/`window_width`.
+
+With no window: CT defaults to `soft-tissue` (`modality_default`, name
+`soft-tissue`). Any non-CT modality derives an `auto` window from the volume's
+own rescaled values: the 2nd and 98th percentiles (linear interpolation between
+order statistics), center `(p2 + p98) / 2`, width `p98 - p2`, ignoring extreme
+outliers; degenerate zero width becomes 1.0. Volumes larger than 1,000,000
+samples use a deterministic evenly spaced subsample of at most ~1,000,000
+values to bound memory/time. The response reports `source: "auto"`,
+`name`/`preset: "auto"`, and the series `modality`; the result is cached with
+the loaded volume.
 
 Images are capped on the long side at **768 px by default** (`max_size` per
 call, or `--max-size N` at server startup; valid 1..=16384). When capping is
@@ -263,11 +274,14 @@ y=row)`; circle centers use the same pixel coordinates, `radius` is in pixels
 return a tool error.
 
 Loaded volumes are cached in memory per `(directory, series_uid)` for the
-process lifetime, so repeated render/probe/region calls do not re-read or
-re-decode files. The server writes nothing to disk and makes no network calls.
-It does not read or expose PatientName, PatientID, or PatientBirthDate tags;
-all responses avoid them. MCP sessions are single stdio clients; there is no
-authentication, TLS, or write tool.
+process lifetime (including the derived auto window), so repeated
+render/probe/region calls do not re-read or re-decode files. The server writes
+nothing to disk and makes no network calls. It does not read or expose
+PatientName, PatientID, or PatientBirthDate tags; all responses avoid them.
+Every MCP error and result is sanitized so host filesystem paths at or above
+`<root-dir>` (including Windows `\\?\` verbatim paths) never appear; paths under
+the root are rewritten relative (rooted at `.`). MCP sessions are single stdio
+clients; there is no authentication, TLS, or write tool.
 
 ## Geometry and rendering conventions
 

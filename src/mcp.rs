@@ -93,16 +93,6 @@ fn find_preset(text: &str) -> Option<Preset> {
         .find(|preset| preset.name == normalized)
 }
 
-fn default_preset_for_modality(modality: &str) -> Preset {
-    let normalized = modality.trim().to_ascii_uppercase();
-    if normalized.starts_with("MR") {
-        find_preset("brain").expect("brain preset exists")
-    } else {
-        // CT and unknown modalities use a soft-tissue window.
-        find_preset("soft-tissue").expect("soft-tissue preset exists")
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 enum WindowChoice {
     Explicit(Window),
@@ -119,50 +109,6 @@ struct WindowInfo {
     modality: Option<String>,
 }
 
-fn resolve_window(choice: WindowChoice, modality: &str) -> (Window, WindowInfo) {
-    match choice {
-        WindowChoice::Explicit(window) => (
-            window,
-            WindowInfo {
-                center: window.center,
-                width: window.width,
-                source: "explicit",
-                name: None,
-                modality: None,
-            },
-        ),
-        WindowChoice::Preset(preset) => (
-            Window {
-                center: preset.center,
-                width: preset.width,
-            },
-            WindowInfo {
-                center: preset.center,
-                width: preset.width,
-                source: "preset",
-                name: Some(preset.name),
-                modality: None,
-            },
-        ),
-        WindowChoice::ModalityDefault => {
-            let preset = default_preset_for_modality(modality);
-            (
-                Window {
-                    center: preset.center,
-                    width: preset.width,
-                },
-                WindowInfo {
-                    center: preset.center,
-                    width: preset.width,
-                    source: "modality_default",
-                    name: Some(preset.name),
-                    modality: Some(modality.to_string()),
-                },
-            )
-        }
-    }
-}
-
 fn window_json(info: &WindowInfo) -> Value {
     let mut map = Map::new();
     map.insert("center".to_string(), json!(info.center));
@@ -176,6 +122,86 @@ fn window_json(info: &WindowInfo) -> Value {
         map.insert("modality".to_string(), json!(modality));
     }
     Value::Object(map)
+}
+
+fn quantile(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let position = fraction * (sorted.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    let lower_value = sorted[lower];
+    if lower == upper {
+        lower_value
+    } else {
+        lower_value + (sorted[upper] - lower_value) * (position - lower as f64)
+    }
+}
+
+fn compute_auto_window(volume: &Volume) -> Result<(Window, WindowInfo), String> {
+    const MAX_AUTO_SAMPLES: usize = 1_000_000;
+    if volume.data.len() != volume.slices {
+        return Err(
+            "cannot compute automatic window: volume slice table is inconsistent".to_string(),
+        );
+    }
+    let slice_samples = volume
+        .rows
+        .checked_mul(volume.cols)
+        .ok_or_else(|| "cannot compute automatic window: dimensions overflow".to_string())?;
+    let total_samples = slice_samples
+        .checked_mul(volume.slices)
+        .ok_or_else(|| "cannot compute automatic window: sample count overflow".to_string())?;
+    if total_samples == 0 {
+        return Err("cannot compute automatic window: volume has no samples".to_string());
+    }
+    let stride = total_samples.div_ceil(MAX_AUTO_SAMPLES).max(1);
+    let capacity = total_samples.div_ceil(stride).max(1);
+    let mut values = Vec::with_capacity(capacity);
+    let mut global_index = 0usize;
+    let mut next_sample = 0usize;
+    for slice in &volume.data {
+        if slice.raw.len() != slice_samples {
+            return Err(
+                "cannot compute automatic window: slice pixel data is not loaded".to_string(),
+            );
+        }
+        for &raw in &slice.raw {
+            if global_index == next_sample {
+                let value = raw as f64 * slice.slope + slice.intercept;
+                if value.is_finite() {
+                    values.push(value);
+                }
+                next_sample = next_sample.saturating_add(stride);
+            }
+            global_index += 1;
+        }
+    }
+    if values.is_empty() {
+        return Err("cannot compute automatic window: no finite rescaled voxel values".to_string());
+    }
+    values.sort_by(f64::total_cmp);
+    let low = quantile(&values, 0.02);
+    let high = quantile(&values, 0.98);
+    let center = (low + high) * 0.5;
+    let mut width = high - low;
+    if !center.is_finite() || !width.is_finite() || width < 0.0 {
+        return Err("cannot compute automatic window: non-finite percentiles".to_string());
+    }
+    if width == 0.0 {
+        width = 1.0;
+    }
+    Ok((
+        Window { center, width },
+        WindowInfo {
+            center,
+            width,
+            source: "auto",
+            name: Some("auto"),
+            modality: Some(volume.modality.clone()),
+        },
+    ))
 }
 
 fn base64_encode(data: &[u8]) -> String {
@@ -521,7 +547,93 @@ fn is_link_like(metadata: &fs::Metadata) -> bool {
 struct McpServer {
     root: PathBuf,
     default_max_size: usize,
-    cache: HashMap<(PathBuf, String), Volume>,
+    cache: HashMap<(PathBuf, String), CachedVolume>,
+}
+
+struct CachedVolume {
+    volume: Volume,
+    auto_window: Option<AutoWindow>,
+}
+
+#[derive(Debug, Clone)]
+struct AutoWindow {
+    window: Window,
+    info: WindowInfo,
+}
+
+impl CachedVolume {
+    fn is_ct(&self) -> bool {
+        self.volume.modality.trim().eq_ignore_ascii_case("CT")
+    }
+
+    fn resolve_window(&mut self, choice: WindowChoice) -> Result<(Window, WindowInfo), String> {
+        match choice {
+            WindowChoice::Explicit(window) => Ok((
+                window,
+                WindowInfo {
+                    center: window.center,
+                    width: window.width,
+                    source: "explicit",
+                    name: None,
+                    modality: None,
+                },
+            )),
+            WindowChoice::Preset(preset) => {
+                if !self.is_ct() {
+                    return Err(format!(
+                        "window preset '{}' is a CT Hounsfield preset and cannot be used for non-CT modality '{}'; omit 'window' for an automatic window or supply an explicit 'C,W' window",
+                        preset.name, self.volume.modality
+                    ));
+                }
+                Ok((
+                    Window {
+                        center: preset.center,
+                        width: preset.width,
+                    },
+                    WindowInfo {
+                        center: preset.center,
+                        width: preset.width,
+                        source: "preset",
+                        name: Some(preset.name),
+                        modality: None,
+                    },
+                ))
+            }
+            WindowChoice::ModalityDefault => {
+                if self.is_ct() {
+                    let preset = find_preset("soft-tissue").expect("soft-tissue preset exists");
+                    Ok((
+                        Window {
+                            center: preset.center,
+                            width: preset.width,
+                        },
+                        WindowInfo {
+                            center: preset.center,
+                            width: preset.width,
+                            source: "modality_default",
+                            name: Some(preset.name),
+                            modality: Some(self.volume.modality.clone()),
+                        },
+                    ))
+                } else {
+                    if self.auto_window.is_none() {
+                        let (window, info) = compute_auto_window(&self.volume)?;
+                        self.auto_window = Some(AutoWindow { window, info });
+                    }
+                    let auto = self
+                        .auto_window
+                        .as_ref()
+                        .expect("auto window was just populated");
+                    Ok((auto.window, auto.info.clone()))
+                }
+            }
+        }
+    }
+}
+
+enum ToolCallError {
+    InvalidParams(String),
+    Operational(String),
 }
 
 impl McpServer {
@@ -583,7 +695,50 @@ impl McpServer {
         Ok(canonical)
     }
 
-    fn cached_volume(&mut self, directory: &str, series_uid: &str) -> Result<&Volume, String> {
+    fn sanitize_text(&self, text: &str) -> String {
+        let root = self.root.to_string_lossy();
+        let mut sanitized = text.to_string();
+        if !root.is_empty() {
+            sanitized = sanitized.replace(root.as_ref(), ".");
+            let plain = root.strip_prefix(r"\\?\").unwrap_or(root.as_ref());
+            if plain != root.as_ref() {
+                sanitized = sanitized.replace(plain, ".");
+            }
+        }
+        sanitized
+    }
+
+    fn sanitize_value(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                let cleaned = self.sanitize_text(text);
+                if cleaned != *text {
+                    *text = cleaned;
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.sanitize_value(item);
+                }
+            }
+            Value::Object(map) => {
+                let is_image_content = map.get("type").and_then(Value::as_str) == Some("image");
+                for (key, item) in map.iter_mut() {
+                    if is_image_content && key == "data" {
+                        continue;
+                    }
+                    self.sanitize_value(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cached_volume(
+        &mut self,
+        directory: &str,
+        series_uid: &str,
+    ) -> Result<&mut CachedVolume, String> {
         let dir = self.resolve_directory(directory)?;
         let key = (dir, series_uid.to_string());
         if !self.cache.contains_key(&key) {
@@ -593,10 +748,16 @@ impl McpServer {
             selected
                 .load_native_slices(&all_slices)
                 .map_err(|err| err.to_string())?;
-            self.cache.insert(key.clone(), selected.volume);
+            self.cache.insert(
+                key.clone(),
+                CachedVolume {
+                    volume: selected.volume,
+                    auto_window: None,
+                },
+            );
         }
         self.cache
-            .get(&key)
+            .get_mut(&key)
             .ok_or_else(|| "internal cache error".to_string())
     }
 
@@ -609,46 +770,57 @@ impl McpServer {
         let skipped_value = serde_json::to_value(&scan.skipped)
             .map_err(|err| format!("serialization failed: {err}"))?;
         let display_directory = if directory.is_empty() { "." } else { directory };
-        let payload = json!({
+        let mut payload = json!({
             "directory": display_directory,
             "series": series_value,
             "skipped": skipped_value
         });
+        self.sanitize_value(&mut payload);
         serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
     }
 
-    fn tool_render_slice(&mut self, args: RenderArgs) -> Result<Value, String> {
-        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
-        let (window, window_info) = resolve_window(args.window, &volume.modality);
+    fn tool_render_slice(&mut self, args: RenderArgs) -> Result<Value, ToolCallError> {
+        let cached = self
+            .cached_volume(&args.directory, &args.series_uid)
+            .map_err(ToolCallError::Operational)?;
+        let (window, window_info) = cached
+            .resolve_window(args.window)
+            .map_err(ToolCallError::InvalidParams)?;
         let index = args.index.expect("slice parser requires index");
         let (image, metadata) =
-            render_slice_capped(volume, args.plane, index, window, args.max_size)
-                .map_err(|err| err.to_string())?;
+            render_slice_capped(&cached.volume, args.plane, index, window, args.max_size)
+                .map_err(|err| ToolCallError::Operational(err.to_string()))?;
         let metadata =
             render_metadata_json(args.plane, Some(index), &image, &metadata, &window_info);
-        tool_image_and_text(&image, &metadata)
+        tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational)
     }
 
-    fn tool_render_mip(&mut self, args: RenderArgs) -> Result<Value, String> {
-        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
-        let (window, window_info) = resolve_window(args.window, &volume.modality);
-        let (image, metadata) = render_mip_capped(volume, args.plane, window, args.max_size)
-            .map_err(|err| err.to_string())?;
+    fn tool_render_mip(&mut self, args: RenderArgs) -> Result<Value, ToolCallError> {
+        let cached = self
+            .cached_volume(&args.directory, &args.series_uid)
+            .map_err(ToolCallError::Operational)?;
+        let (window, window_info) = cached
+            .resolve_window(args.window)
+            .map_err(ToolCallError::InvalidParams)?;
+        let (image, metadata) =
+            render_mip_capped(&cached.volume, args.plane, window, args.max_size)
+                .map_err(|err| ToolCallError::Operational(err.to_string()))?;
         let metadata = render_metadata_json(args.plane, None, &image, &metadata, &window_info);
-        tool_image_and_text(&image, &metadata)
+        tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational)
     }
 
     fn tool_probe(&mut self, args: ProbeArgs) -> Result<String, String> {
-        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
-        let result = volume
+        let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        let result = cached
+            .volume
             .probe(args.x, args.y, args.z)
             .map_err(|err| err.to_string())?;
         serde_json::to_string(&result).map_err(|err| format!("serialization failed: {err}"))
     }
 
     fn tool_region_statistics(&mut self, args: RegionArgs) -> Result<String, String> {
-        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
-        region_statistics_json(volume, args.slice, &args.shape)
+        let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        region_statistics_json(&cached.volume, args.slice, &args.shape)
     }
 
     fn call_tool(&mut self, name: &str, arguments: &Map<String, Value>) -> Result<Value, McpError> {
@@ -662,17 +834,23 @@ impl McpServer {
             }
             RENDER_SLICE_TOOL | "render-slice" | "renderSlice" => {
                 let args = parse_render_args(arguments, true, self.default_max_size)?;
-                Ok(match self.tool_render_slice(args) {
-                    Ok(value) => value,
-                    Err(message) => tool_error(message),
-                })
+                match self.tool_render_slice(args) {
+                    Ok(value) => Ok(value),
+                    Err(ToolCallError::InvalidParams(message)) => {
+                        Err(McpError::invalid_params(message))
+                    }
+                    Err(ToolCallError::Operational(message)) => Ok(tool_error(message)),
+                }
             }
             RENDER_MIP_TOOL | "render-mip" | "renderMip" => {
                 let args = parse_render_args(arguments, false, self.default_max_size)?;
-                Ok(match self.tool_render_mip(args) {
-                    Ok(value) => value,
-                    Err(message) => tool_error(message),
-                })
+                match self.tool_render_mip(args) {
+                    Ok(value) => Ok(value),
+                    Err(ToolCallError::InvalidParams(message)) => {
+                        Err(McpError::invalid_params(message))
+                    }
+                    Err(ToolCallError::Operational(message)) => Ok(tool_error(message)),
+                }
             }
             PROBE_VOXEL_TOOL | "probe" | "probe-voxel" | "probeVoxel" => {
                 let args = parse_probe_args(arguments)?;
@@ -791,8 +969,15 @@ impl McpServer {
             .expect("validated method string");
         let params = object.get("params");
         match self.handle_request(method, params) {
-            Ok(result) => Some(success_response(id, result)),
-            Err(err) => Some(error_response(id, err.code, &err.message)),
+            Ok(mut result) => {
+                self.sanitize_value(&mut result);
+                Some(success_response(id, result))
+            }
+            Err(err) => Some(error_response(
+                id,
+                err.code,
+                &self.sanitize_text(&err.message),
+            )),
         }
     }
 }

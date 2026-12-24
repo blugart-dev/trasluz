@@ -905,3 +905,68 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D29 — MCP defect fixes: non-CT auto window and host-path sanitization (2026-12-24)
+
+- **Defect 1 — non-CT default window:** driving `voxel mcp` with a real T1 MR
+  (values 0-1853) produced the CT `brain` preset (C=40, W=80), saturating the
+  image. CT presets are Hounsfield values and are not meaningful for other
+  modalities.
+  - For non-CT series, the default window is now derived from the loaded
+    volume's own rescaled values: 2nd and 98th percentiles (linear
+    interpolation between order statistics), center `(p2+p98)/2`, width
+    `p98-p2`, robust to extreme outliers; degenerate zero width is clamped to
+    1.0. To bound memory/time on large volumes, >1,000,000 samples use a
+    deterministic evenly spaced subsample capped at ~1,000,000 values. The
+    result is reported as `window.source = "auto"`, `name`/`preset = "auto"`,
+    and includes the series `modality`, and is cached alongside the loaded
+    volume in `CachedVolume` so repeated calls stay fast.
+  - CT (modality `CT`, case-insensitive trimmed) with no window still defaults
+    to the CT `soft-tissue` preset (`source: "modality_default"`).
+  - The CT Hounsfield preset names (`lung`, `soft-tissue`, `bone`, `brain`)
+    are now rejected for any non-CT series with a JSON-RPC invalid-params
+    (`-32602`) message naming the preset, that it is a CT Hounsfield preset,
+    and the series modality, directing the caller to explicit `C,W` or auto.
+    Explicit numeric windows remain allowed for all modalities.
+  - Tests added first (`mcp_non_ct_auto_window_ignores_outliers_and_rejects_ct_presets`)
+    and observed RED (old response was `modality_default`/`brain` 40/80)
+    before implementing. The test verifies robust 2/98 percentile center/width
+    against independently computed quantiles despite 60,000-valued outliers,
+    non-saturated PNG pixels, repeated-call stability, preset rejection for all
+    four names, and explicit-window success.
+- **Defect 2 — absolute host path leakage:** tool errors such as unknown
+  series included the canonical absolute directory (`\\?\C:\Users\...\root\ct`).
+  - Added `McpServer::sanitize_text`/`sanitize_value`: every tool result and
+    JSON-RPC error message is scrubbed so occurrences of the canonical root
+    path (and its Windows verbatim-prefix-stripped form) are replaced with
+    `.`, rewriting paths under the root as relative paths and removing
+    anything at or above the root. Image `data` base64 is skipped during value
+    scrubbing so PNG bytes are never altered. `list_series` payloads are
+    scrubbed before JSON serialization (so escaped path strings are caught),
+    and tool error/result text is scrubbed again at the protocol boundary.
+    JSON-RPC `id` values are echoed verbatim as required by the protocol.
+  - Confinement behavior is unchanged (relative paths only; `..`, absolute/
+    prefix/root components, NUL, and symlinks/reparse points rejected; canonical
+    prefix check), but no response can now reveal the host root or its
+    ancestors.
+  - Tests added first (`mcp_errors_and_results_never_leak_paths_above_root`)
+    and observed RED (unknown-series error contained the canonical root path)
+    before implementing. The test covers unknown-series errors for
+    render_slice/render_mip/probe_voxel/region_statistics, directory errors,
+    out-of-range index errors, and successful render/probe/list_series
+    responses, checking raw root, canonical root, parent path, and Windows
+    verbatim-path needles are absent while useful relative/UID context remains.
+- **Documentation:** README MCP window/preset/auto behavior and path
+  sanitization updated; this decision supersedes the MR-default-brain wording
+  in D27.
+
+## D30 — Verification record after MCP defect fixes (2026-12-24)
+
+- `cargo test --offline` passed: 95 integration tests across CLI (15), MCP
+  (7), JPEG Lossless (11), parser (13), RLE (6), sequences (7), rendering
+  (18), render pinning (2), and volume assembly (16); 0 failed, 2 ignored
+  (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.
