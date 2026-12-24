@@ -1,0 +1,57 @@
+use std::fmt;
+use std::path::PathBuf;
+
+/// Public error type for parsing, assembly, rendering, and CLI operations.
+#[derive(Debug)]
+pub enum Error {
+    Io(std::io::Error),
+    /// An error with the file path it occurred on attached.
+    Path {
+        path: PathBuf,
+        source: Box<Error>,
+    },
+    Parse(String),
+    Unsupported(String),
+    Geometry(String),
+    Render(String),
+    Usage(String),
+}
+
+impl Error {
+    pub fn with_path(self, path: impl Into<PathBuf>) -> Self {
+        Error::Path {
+            path: path.into(),
+            source: Box::new(self),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(err) => write!(f, "I/O error: {err}"),
+            Error::Path { path, source } => write!(f, "{}: {source}", path.display()),
+            Error::Parse(message) => write!(f, "DICOM parse error: {message}"),
+            Error::Unsupported(message) => write!(f, "unsupported: {message}"),
+            Error::Geometry(message) => write!(f, "geometry error: {message}"),
+            Error::Render(message) => write!(f, "render error: {message}"),
+            Error::Usage(message) => write!(f, "usage error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(err) => Some(err),
+            Error::Path { source, .. } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(value: std::io::Error) -> Self {
+        Error::Io(value)
+    }
+}

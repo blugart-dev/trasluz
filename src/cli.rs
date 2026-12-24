@@ -1,0 +1,223 @@
+//! Command-line argument parsing and command execution.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::error::Error;
+use crate::render::{Plane, Window, render_mip, render_slice, write_png};
+use crate::volume::{SeriesSummary, Volume, load_volume, load_volumes};
+
+const USAGE: &str = "usage:
+  voxel series <dir>
+  voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
+  voxel mip <dir> --series UID --plane P --window C,W --out f.png
+  voxel probe <dir> --series UID --voxel x,y,z";
+
+type Options = BTreeMap<String, OsString>;
+
+#[derive(Serialize)]
+struct SeriesJson {
+    series: Vec<SeriesSummary>,
+}
+
+fn usage(message: impl Into<String>) -> Error {
+    Error::Usage(message.into())
+}
+
+fn parse_options(args: &[OsString]) -> Result<Options, Error> {
+    let mut options: Options = BTreeMap::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let argument = args[index]
+            .to_str()
+            .ok_or_else(|| usage("option is not valid UTF-8"))?;
+        if !argument.starts_with("--") || argument.len() <= 2 {
+            return Err(usage(format!("unexpected argument '{argument}'")));
+        }
+        let (name, inline_value) = match argument[2..].split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(OsString::from(value))),
+            None => (argument[2..].to_string(), None),
+        };
+        if name.is_empty() {
+            return Err(usage("empty option name"));
+        }
+        let value = if let Some(value) = inline_value {
+            value
+        } else {
+            index += 1;
+            let Some(next) = args.get(index) else {
+                return Err(usage(format!("missing value for option --{name}")));
+            };
+            if let Some(next_text) = next.to_str()
+                && next_text.starts_with("--")
+            {
+                return Err(usage(format!("missing value for option --{name}")));
+            }
+            next.clone()
+        };
+        if options.insert(name.clone(), value).is_some() {
+            return Err(usage(format!("duplicate option --{name}")));
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+fn required_string(options: &mut Options, name: &str) -> Result<String, Error> {
+    let Some(value) = options.remove(name) else {
+        return Err(usage(format!("missing required option --{name}")));
+    };
+    let text = value
+        .into_string()
+        .map_err(|_| usage(format!("option --{name} is not valid UTF-8")))?;
+    if text.is_empty() {
+        return Err(usage(format!("option --{name} must not be empty")));
+    }
+    Ok(text)
+}
+
+fn required_os(options: &mut Options, name: &str) -> Result<OsString, Error> {
+    let Some(value) = options.remove(name) else {
+        return Err(usage(format!("missing required option --{name}")));
+    };
+    if value.is_empty() {
+        return Err(usage(format!("option --{name} must not be empty")));
+    }
+    Ok(value)
+}
+
+fn ensure_no_unknown(options: &Options) -> Result<(), Error> {
+    if let Some(name) = options.keys().next() {
+        return Err(usage(format!("unknown option --{name}")));
+    }
+    Ok(())
+}
+
+fn parse_nonnegative_integer(text: &str, name: &str) -> Result<usize, Error> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Err(usage(format!(
+            "invalid {name} '{text}'; expected a non-negative integer"
+        )));
+    }
+    trimmed
+        .parse::<usize>()
+        .map_err(|_| usage(format!("invalid {name} '{text}'; value is too large")))
+}
+
+fn parse_voxel(text: &str) -> Result<(usize, usize, usize), Error> {
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.len() != 3 {
+        return Err(usage(format!(
+            "invalid --voxel '{text}'; expected x,y,z non-negative integers"
+        )));
+    }
+    let x = parse_nonnegative_integer(parts[0], "--voxel x")?;
+    let y = parse_nonnegative_integer(parts[1], "--voxel y")?;
+    let z = parse_nonnegative_integer(parts[2], "--voxel z")?;
+    Ok((x, y, z))
+}
+
+fn write_stdout_line(line: &str) -> Result<(), Error> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(line.as_bytes()).map_err(Error::Io)?;
+    stdout.write_all(b"\n").map_err(Error::Io)?;
+    stdout.flush().map_err(Error::Io)?;
+    Ok(())
+}
+
+fn command_series(dir: &Path) -> Result<(), Error> {
+    let volumes = load_volumes(dir)?;
+    let payload = SeriesJson {
+        series: volumes.iter().map(Volume::summary).collect(),
+    };
+    let json = serde_json::to_string(&payload)
+        .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
+    write_stdout_line(&json)
+}
+
+fn command_slice(dir: &Path, options: &mut Options) -> Result<(), Error> {
+    let series_uid = required_string(options, "series")?;
+    let plane = Plane::parse(&required_string(options, "plane")?)?;
+    let index = parse_nonnegative_integer(&required_string(options, "index")?, "--index")?;
+    let window = Window::parse(&required_string(options, "window")?)?;
+    let out = required_os(options, "out")?;
+    ensure_no_unknown(options)?;
+
+    let volume = load_volume(dir, &series_uid)?;
+    let image = render_slice(&volume, plane, index, window)?;
+    write_png(&image, Path::new(&out))
+}
+
+fn command_mip(dir: &Path, options: &mut Options) -> Result<(), Error> {
+    let series_uid = required_string(options, "series")?;
+    let plane = Plane::parse(&required_string(options, "plane")?)?;
+    let window = Window::parse(&required_string(options, "window")?)?;
+    let out = required_os(options, "out")?;
+    ensure_no_unknown(options)?;
+
+    let volume = load_volume(dir, &series_uid)?;
+    let image = render_mip(&volume, plane, window)?;
+    write_png(&image, Path::new(&out))
+}
+
+fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
+    let series_uid = required_string(options, "series")?;
+    let (x, y, z) = parse_voxel(&required_string(options, "voxel")?)?;
+    ensure_no_unknown(options)?;
+
+    let volume = load_volume(dir, &series_uid)?;
+    let result = volume.probe(x, y, z)?;
+    let json = serde_json::to_string(&result)
+        .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
+    write_stdout_line(&json)
+}
+
+/// Run the `voxel` CLI with arguments excluding the program name.
+pub fn run(args: &[OsString]) -> Result<(), Error> {
+    let Some(command_os) = args.first() else {
+        return Err(usage(format!("missing command\n{USAGE}")));
+    };
+    let command = command_os
+        .to_str()
+        .ok_or_else(|| usage(format!("command is not valid UTF-8\n{USAGE}")))?;
+    match command {
+        "series" => {
+            if args.len() != 2 {
+                return Err(usage(format!(
+                    "series expects exactly one <dir> argument\n{USAGE}"
+                )));
+            }
+            command_series(&PathBuf::from(&args[1]))
+        }
+        "slice" => {
+            if args.len() < 2 {
+                return Err(usage(format!("slice expects <dir> and options\n{USAGE}")));
+            }
+            let dir = PathBuf::from(&args[1]);
+            let mut options = parse_options(&args[2..])?;
+            command_slice(&dir, &mut options)
+        }
+        "mip" => {
+            if args.len() < 2 {
+                return Err(usage(format!("mip expects <dir> and options\n{USAGE}")));
+            }
+            let dir = PathBuf::from(&args[1]);
+            let mut options = parse_options(&args[2..])?;
+            command_mip(&dir, &mut options)
+        }
+        "probe" => {
+            if args.len() < 2 {
+                return Err(usage(format!("probe expects <dir> and options\n{USAGE}")));
+            }
+            let dir = PathBuf::from(&args[1]);
+            let mut options = parse_options(&args[2..])?;
+            command_probe(&dir, &mut options)
+        }
+        other => Err(usage(format!("unknown command '{other}'\n{USAGE}"))),
+    }
+}

@@ -1,0 +1,205 @@
+# voxel
+
+> **NOT A MEDICAL DEVICE.** This software is a small engineering exercise for
+> research and educational use only. It is not cleared, approved, certified, or
+> validated for clinical use, diagnosis, treatment, or any medical decision.
+> Do not use it for patient care. Output can be wrong, incomplete, or
+> misleading, especially for data outside the supported scope below.
+
+`voxel` is a small Rust medical-volume engine built from scratch: a DICOM
+Part 10 parser (Explicit/Implicit VR Little Endian and RLE Lossless),
+geometry-aware series assembly, CPU axial/coronal/sagittal reslicing and MIP,
+window/level display, voxel probing, and deterministic 8-bit grayscale PNG
+output. It is both a library crate (`voxel`) and a command-line binary
+(`voxel`).
+
+No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
+and `serde_json`. All repository tests generate synthetic DICOM bytes at run
+time; no clinical or patient data is included.
+
+## Build and test
+
+The project builds offline with the dependencies already fetched:
+
+```text
+cargo build --offline
+cargo test --offline
+cargo clippy --offline --all-targets -- -D warnings
+```
+
+The binary is `target/debug/voxel` after `cargo build --offline` (use
+`--release` for a release build).
+
+## CLI contract
+
+```text
+voxel series <dir>
+voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
+voxel mip <dir> --series UID --plane P --window C,W --out f.png
+voxel probe <dir> --series UID --voxel x,y,z
+```
+
+### `voxel series <dir>`
+
+Writes compact JSON to stdout:
+
+```json
+{"series":[{"uid":"...","modality":"CT","rows":512,"cols":512,"slices":100,"spacing_mm":[2.0,0.7,0.7],"warnings":[]}]}
+```
+
+- `spacing_mm` is `[z, y, x]` in millimetres: nominal slice spacing, row
+  spacing (`PixelSpacing[0]`), column spacing (`PixelSpacing[1]`).
+- Series are grouped by `SeriesInstanceUID` and listed in ascending UID order.
+- Files without the Part 10 `DICM` signature are skipped (so PNG outputs may
+  live beside DICOM files); files with the signature are parsed strictly and
+  malformed ones are errors. If no DICOM image is found but non-DICOM files
+  exist, the command fails. An empty directory prints `{"series":[]}`.
+- Missing slices are reported in `warnings`; actual slice positions are kept
+  for geometry, so gaps are not compressed.
+
+### `voxel slice ...`
+
+Renders one canonical reslice to an 8-bit grayscale PNG at `--out`. Nothing is
+written to stdout on success.
+
+- `axial` index is the ordered slice index; index `0` is the most inferior
+  slice.
+- `coronal` index selects a native plane along patient Y (for a standard axial
+  stack, row index `0..rows`, starting at the anterior side).
+- `sagittal` index selects a native plane along patient X (for a standard
+  axial stack, column index `0..cols`, starting at the patient-right side).
+- `--window C,W` uses a linear window centered at `C` with width `W > 0`:
+  `low = C - W/2`, `high = C + W/2`. Values at or below `low` map to 0,
+  values at or above `high` map to 255, and interior values map linearly to
+  `round((v - low) / W * 255)`.
+
+### `voxel mip ...`
+
+Maximum-intensity projection using the same plane grids and orientation as
+`slice`, projecting along the plane normal (Z for axial, Y for coronal, X for
+sagittal). The maximum rescaled value along each ray is windowed and written
+as an 8-bit grayscale PNG. Nothing is written to stdout on success.
+
+### `voxel probe ...`
+
+Writes JSON:
+
+```json
+{"value":115.0,"patient_mm":[10.5,20.75,7.0]}
+```
+
+- `x,y,z` are zero-based integer indices: `x` column (`0..cols`), `y` row
+  (`0..rows`), `z` ordered slice (`0..slices`, with 0 most inferior for axial
+  stacks).
+- `value` is the raw sample multiplied by that slice's `RescaleSlope` plus
+  `RescaleIntercept`.
+- `patient_mm` is in DICOM patient coordinates (LPS: X left, Y posterior,
+  Z superior), relative to the first sorted slice's `ImagePositionPatient`
+  and using the actual slice positions along the slice normal.
+
+### Errors
+
+Every failure exits non-zero and writes a diagnostic to stderr; errors do not
+write partial JSON or a PNG. Flags may be given in any order after `<dir>`,
+and both `--flag value` and `--flag=value` are accepted. Missing, duplicate,
+unknown, or invalid options are errors. `slice`/`mip` do not create missing
+parent directories for `--out`.
+
+## Geometry and rendering conventions
+
+- **Part 10 formats:** Explicit VR Little Endian
+  (`1.2.840.10008.1.2.1`), Implicit VR Little Endian (`1.2.840.10008.1.2`),
+  and RLE Lossless (`1.2.840.10008.1.2.5`). Any other transfer syntax is
+  rejected with an error naming the UID.
+- **Sequences:** Explicit VR sequences with defined and undefined length,
+  nested sequences, and defined/undefined-length items are validated and
+  skipped. Implicit VR undefined-length sequences are validated; defined-length
+  unknown Implicit VR elements are skipped opaquely.
+- **Pixels:** grayscale single-sample (`SamplesPerPixel == 1`), `BitsAllocated`
+  8 or 16, `BitsStored <= BitsAllocated`, `HighBit == BitsStored - 1`,
+  unsigned and signed (`PixelRepresentation` 0/1), per-slice rescale
+  slope/intercept. RLE follows MSB-first 16-bit segment order and PackBits.
+- **Ordering:** slices are sorted by their projection onto the slice normal
+  (`cross(row_dir, col_dir)`), never by filename or `InstanceNumber`. For an
+  axial stack the ordering normal is oriented superiorly so axial index 0 is
+  most inferior. Duplicate slices and in-plane drift (gantry tilt / sheared
+  stack) are refused; inconsistent geometry, spacing, dimensions, orientation,
+  or modality are refused.
+- **Gaps:** missing slices are warned about (using `SpacingBetweenSlices` as a
+  hint when consistent, otherwise the smallest actual gap). Real slice
+  positions are preserved for probing and interpolation; the missing gap is
+  not collapsed.
+- **Screen orientation:** radiological convention, independent of sign flips
+  or 90-degree in-plane axis swaps in `ImageOrientationPatient`:
+  - axial: patient right on screen left, anterior at the top;
+  - coronal: patient right on screen left, superior at the top;
+  - sagittal: anterior on screen left, superior at the top.
+- **Resampling:** output pixel spacing is the smallest positive nominal
+  spacing among `[z, y, x]`. Output grids cover voxel-footprint extents
+  (`count * spacing`, with actual z extremes plus half nominal spacing) and use
+  `ceil(extent / smallest_spacing)` pixels per axis. Sampling is clamped
+  trilinear interpolation of per-slice rescaled values in patient coordinates;
+  missing-slice gaps are interpolated across their real physical span.
+  Native-grid-aligned output samples reproduce native values exactly.
+- **PNG:** 8-bit grayscale, no ancillary metadata, deterministic bytes for the
+  same input and dependency version. Rendered images are capped at 16384
+  pixels per dimension and 33,554,432 pixels total.
+
+## Decisions and project records
+
+- `docs/decisions.md` — authoritative decision log, tolerances, refusals, and
+  safety limits.
+- `docs/superpowers/specs/2026-12-24-medical-volume-engine-design.md` — design
+  and approaches considered.
+- `docs/superpowers/plans/2026-12-24-medical-volume-engine-plan.md` — TDD
+  implementation plan and checkboxes.
+
+## What is not covered (honest limitations)
+
+- **No clinical validation and no regulatory clearance.** This is not a
+  medical device. No real clinical DICOM files, scanners, or patient data were
+  tested; all tests use generated synthetic files.
+- **Other transfer syntaxes:** no JPEG, JPEG-LS, JPEG 2000, Deflated Explicit
+  VR, Big Endian, or other compressed syntaxes. RLE Lossless is the only
+  encapsulation supported.
+- **Pixel formats:** no color/multi-sample data, no ultrasound, no 1-bit or
+  32-bit pixels, no 32-bit float pixels, and no `PhotometricInterpretation`
+  handling (for example `MONOCHROME1` is not inverted; raw stored values are
+  used). No pixel padding values, modality LUTs, VOI LUTs, or presentation
+  LUTs.
+- **Multi-frame:** the parser decodes multi-frame uncompressed and RLE pixel
+  data, but volume assembly refuses files with more than one frame. Enhanced
+  multi-frame objects with per-frame functional groups are not supported.
+- **DICOM structure:** no DICOMDIR, no recursive directory traversal, no
+  network services, no grouping across studies/patients, no deflated data
+  sets, no private-tag dictionaries, and no support for Implicit VR sequences
+  with defined length that require dictionary-based interpretation (they are
+  skipped opaquely, which is sufficient for the tags needed here).
+- **Geometry:** only axial slice stacks with axis-aligned patient X/Y row and
+  column directions can be rendered. Oblique orientations and non-axial
+  acquisitions can be listed/assembled/probed but reslicing refuses them
+  explicitly. Gantry tilt is refused, not corrected. Duplicate slices are
+  refused, not resolved. Missing slices are warned about and interpolated
+  across, not reconstructed; a uniformly sparse or single-slice stack cannot
+  reveal missing slices without a spacing hint, and missing leading or
+  trailing slices outside the present slice positions are not detectable.
+  Slice thickness/overlap, irregular acquisition gaps beyond the
+  nominal-spacing heuristic, and slice-to-slice motion are not modeled.
+- **Rendering:** no GPU, no multi-planar oblique reformatting, no curved
+  reformatting, no volume rendering, no anti-aliasing, no alternative
+  interpolation kernels (clamped trilinear only), no window presets, and no
+  annotation/scale overlays.
+- **Robustness scope:** malformed inputs are bounds-checked and tests include
+  every-prefix truncation, random bytes, deep nesting, oversized declarations,
+  malformed RLE, and extreme dimensions. There has been no exhaustive fuzzing
+  campaign, formal verification, sanitizer run, 32-bit-platform test, or
+  performance/memory benchmark. Memory limits are fixed caps, not streaming.
+
+## Licence
+
+Licensed under either of
+
+- MIT license (`LICENSE-MIT`)
+- Apache License, Version 2.0 (`LICENSE-APACHE`)
+
+at your option (`MIT OR Apache-2.0`).

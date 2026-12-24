@@ -2,6 +2,9 @@
 name = "voxel"
 version = "0.1.0"
 edition = "2024"
+description = "Small DICOM Part 10 volume assembly and CPU reslicing engine (not a medical device)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
 
 [dependencies]
 png = "0.18.1"

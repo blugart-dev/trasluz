@@ -1,0 +1,436 @@
+mod common;
+
+use std::fs;
+
+use common::*;
+use voxel::dicom::{DicomImage, parse_dicom};
+use voxel::error::Error;
+use voxel::volume::{
+    ProbeResult, Volume, assemble_series, group_by_series, load_images_from_dir, load_volumes,
+};
+
+fn base_spec(
+    series: &str,
+    rows: u16,
+    cols: u16,
+    samples: Vec<i32>,
+    spacing: [f64; 2],
+    ipp: [f64; 3],
+) -> ImageSpec {
+    let mut spec = ImageSpec::new(series, rows, cols, samples);
+    spec.spacing = spacing;
+    spec.ipp = ipp;
+    spec
+}
+
+fn parse_specs(specs: &[ImageSpec]) -> Vec<DicomImage> {
+    specs
+        .iter()
+        .map(|spec| parse_dicom(&image_bytes(spec)).expect("parse synthetic slice"))
+        .collect()
+}
+
+fn assemble_specs(specs: &[ImageSpec]) -> Result<Volume, Error> {
+    let images = parse_specs(specs);
+    assemble_series(&images)
+}
+
+fn assert_approx(actual: f64, expected: f64, tolerance: f64, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{label}: expected {expected}, got {actual}"
+    );
+}
+
+const SERIES_A: &str = "1.2.826.0.1.3680043.8.498.200.1";
+const SERIES_B: &str = "1.2.826.0.1.3680043.8.498.200.2";
+
+#[test]
+fn groups_by_series_uid_and_summarizes() {
+    let dir = TempDir::new("grouping");
+    let a0 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![1, 2, 3, 4],
+        [0.5, 0.25],
+        [0.0, 0.0, 0.0],
+    );
+    let a1 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![5, 6, 7, 8],
+        [0.5, 0.25],
+        [0.0, 0.0, 2.0],
+    );
+    let b0 = base_spec(SERIES_B, 1, 2, vec![9, 10], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let mut b1 = base_spec(SERIES_B, 1, 2, vec![11, 12], [1.0, 1.0], [0.0, 0.0, 1.0]);
+    b1.modality = "MR".to_string();
+    let mut b0 = b0;
+    b0.modality = "MR".to_string();
+
+    dir.write("z_file.dcm", &image_bytes(&a1));
+    dir.write("other.dcm", &image_bytes(&b0));
+    dir.write("a_file.dcm", &image_bytes(&a0));
+    dir.write("b_file.dcm", &image_bytes(&b1));
+
+    let images = load_images_from_dir(dir.path()).expect("load directory");
+    assert_eq!(images.len(), 4);
+    let grouped = group_by_series(images);
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(grouped[SERIES_A].len(), 2);
+    assert_eq!(grouped[SERIES_B].len(), 2);
+
+    let volumes = load_volumes(dir.path()).expect("assemble volumes");
+    assert_eq!(volumes.len(), 2);
+    assert!(volumes[0].series_uid < volumes[1].series_uid);
+
+    let summary_a = volumes
+        .iter()
+        .find(|v| v.series_uid == SERIES_A)
+        .expect("series A")
+        .summary();
+    assert_eq!(summary_a.uid, SERIES_A);
+    assert_eq!(summary_a.modality, "CT");
+    assert_eq!(summary_a.rows, 2);
+    assert_eq!(summary_a.cols, 2);
+    assert_eq!(summary_a.slices, 2);
+    assert_eq!(summary_a.spacing_mm, [2.0, 0.5, 0.25]);
+    assert!(summary_a.warnings.is_empty());
+
+    let summary_b = volumes
+        .iter()
+        .find(|v| v.series_uid == SERIES_B)
+        .expect("series B")
+        .summary();
+    assert_eq!(summary_b.uid, SERIES_B);
+    assert_eq!(summary_b.modality, "MR");
+    assert_eq!(summary_b.rows, 1);
+    assert_eq!(summary_b.cols, 2);
+    assert_eq!(summary_b.slices, 2);
+    assert_eq!(summary_b.spacing_mm, [1.0, 1.0, 1.0]);
+    assert!(summary_b.warnings.is_empty());
+}
+
+#[test]
+fn orders_by_position_not_filename_or_instance_number() {
+    let dir = TempDir::new("ordering");
+    // Filename order and InstanceNumber order both put z=4 first.
+    let mut s4 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![40, 41, 42, 43],
+        [1.0, 0.5],
+        [1.0, 2.0, 4.0],
+    );
+    s4.instance_number = 1;
+    let mut s2 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![20, 21, 22, 23],
+        [1.0, 0.5],
+        [1.0, 2.0, 2.0],
+    );
+    s2.instance_number = 2;
+    let mut s0 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![10, 11, 12, 13],
+        [1.0, 0.5],
+        [1.0, 2.0, 0.0],
+    );
+    s0.instance_number = 3;
+
+    dir.write("a_z4.dcm", &image_bytes(&s4));
+    dir.write("b_z2.dcm", &image_bytes(&s2));
+    dir.write("c_z0.dcm", &image_bytes(&s0));
+
+    let volumes = load_volumes(dir.path()).expect("assemble");
+    assert_eq!(volumes.len(), 1);
+    let volume = &volumes[0];
+    assert_eq!(volume.spacing_mm, [2.0, 1.0, 0.5]);
+    assert!(volume.warnings.is_empty());
+
+    let d = volume.probe(0, 0, 0).unwrap();
+    assert_eq!(d.value, 10.0);
+    assert_eq!(d.patient_mm[2], 0.0);
+    assert_eq!(volume.probe(1, 1, 0).unwrap().value, 13.0);
+    assert_eq!(volume.probe(1, 1, 1).unwrap().value, 23.0);
+    assert_eq!(volume.probe(1, 1, 2).unwrap().value, 43.0);
+
+    let p = volume.probe(1, 1, 2).unwrap();
+    assert_approx(p.patient_mm[0], 1.5, 1e-9, "patient x");
+    assert_approx(p.patient_mm[1], 3.0, 1e-9, "patient y");
+    assert_approx(p.patient_mm[2], 4.0, 1e-9, "patient z");
+}
+
+#[test]
+fn flipped_normal_axial_index_zero_is_most_inferior() {
+    // Row direction +X, column direction -Y gives cross-product normal -Z.
+    let flipped_iop = [1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+    let make = |z: f64, value: i32| {
+        let mut spec = base_spec(SERIES_A, 1, 1, vec![value], [1.0, 1.0], [0.0, 0.0, z]);
+        spec.iop = flipped_iop;
+        spec
+    };
+    let images = parse_specs(&[make(2.0, 7), make(0.0, 5), make(1.0, 6)]);
+    let volume = assemble_series(&images).expect("assemble flipped-normal stack");
+
+    assert_eq!(volume.normal, [0.0, 0.0, 1.0]);
+    assert_eq!(volume.slices, 3);
+    let p0 = volume.probe(0, 0, 0).unwrap();
+    let p1 = volume.probe(0, 0, 1).unwrap();
+    let p2 = volume.probe(0, 0, 2).unwrap();
+    assert_eq!(p0.value, 5.0);
+    assert_eq!(p1.value, 6.0);
+    assert_eq!(p2.value, 7.0);
+    assert_approx(p0.patient_mm[2], 0.0, 1e-9, "z0");
+    assert_approx(p1.patient_mm[2], 1.0, 1e-9, "z1");
+    assert_approx(p2.patient_mm[2], 2.0, 1e-9, "z2");
+}
+
+#[test]
+fn probe_rescales_signed_pixels_and_reports_patient_mm() {
+    let mut s0 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![-100, 0, 50, 100],
+        [0.75, 0.5],
+        [10.0, 20.0, 5.0],
+    );
+    s0.pixel_representation = 1;
+    s0.slope = 2.0;
+    s0.intercept = -50.0;
+
+    let mut s1 = base_spec(
+        SERIES_A,
+        2,
+        2,
+        vec![-2048, 10, 20, 30],
+        [0.75, 0.5],
+        [10.0, 20.0, 7.0],
+    );
+    s1.pixel_representation = 1;
+    s1.slope = 0.5;
+    s1.intercept = 100.0;
+
+    let volume = assemble_specs(&[s1, s0]).expect("assemble signed series");
+
+    let p_neg = volume.probe(0, 0, 0).unwrap();
+    assert_eq!(
+        p_neg,
+        ProbeResult {
+            value: -250.0,
+            patient_mm: [10.0, 20.0, 5.0],
+        }
+    );
+    let p_mid = volume.probe(1, 0, 0).unwrap();
+    assert_eq!(p_mid.value, -50.0);
+    assert_approx(p_mid.patient_mm[0], 10.5, 1e-9, "x");
+    assert_approx(p_mid.patient_mm[1], 20.0, 1e-9, "y");
+    assert_approx(p_mid.patient_mm[2], 5.0, 1e-9, "z");
+
+    // Slice 1 has its own slope/intercept.
+    let p_s1 = volume.probe(0, 1, 1).unwrap();
+    assert_eq!(p_s1.value, 110.0);
+    assert_approx(p_s1.patient_mm[0], 10.0, 1e-9, "x1");
+    assert_approx(p_s1.patient_mm[1], 20.75, 1e-9, "y1");
+    assert_approx(p_s1.patient_mm[2], 7.0, 1e-9, "z1");
+    let p_s1_corner = volume.probe(1, 1, 1).unwrap();
+    assert_eq!(p_s1_corner.value, 115.0);
+    assert_approx(p_s1_corner.patient_mm[0], 10.5, 1e-9, "x2");
+    assert_approx(p_s1_corner.patient_mm[1], 20.75, 1e-9, "y2");
+
+    assert!(volume.probe(2, 0, 0).is_err());
+    assert!(volume.probe(0, 2, 0).is_err());
+    assert!(volume.probe(0, 0, 2).is_err());
+}
+
+#[test]
+fn duplicate_slice_is_refused() {
+    let s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let err = assemble_specs(&[s0, s1]).expect_err("duplicate must be refused");
+    assert!(matches!(err, Error::Geometry(_)));
+    let message = err.to_string().to_lowercase();
+    assert!(message.contains("duplicate"), "message: {err}");
+}
+
+#[test]
+fn gantry_tilt_is_refused() {
+    let s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 1.0, 1.0]);
+    let s2 = base_spec(SERIES_A, 1, 1, vec![3], [1.0, 1.0], [0.0, 0.0, 2.0]);
+    let err = assemble_specs(&[s0, s1, s2]).expect_err("gantry tilt must be refused");
+    assert!(matches!(err, Error::Geometry(_)));
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("gantry tilt") || message.contains("in-plane"),
+        "message: {err}"
+    );
+}
+
+#[test]
+fn missing_slice_is_warned_and_gap_preserved() {
+    let s0 = base_spec(SERIES_A, 1, 1, vec![10], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let s1 = base_spec(SERIES_A, 1, 1, vec![20], [1.0, 1.0], [0.0, 0.0, 2.0]);
+    let s2 = base_spec(SERIES_A, 1, 1, vec![30], [1.0, 1.0], [0.0, 0.0, 6.0]);
+    let s3 = base_spec(SERIES_A, 1, 1, vec![40], [1.0, 1.0], [0.0, 0.0, 8.0]);
+    let volume = assemble_specs(&[s2, s0, s3, s1]).expect("assemble with gap");
+
+    assert_eq!(volume.spacing_mm, [2.0, 1.0, 1.0]);
+    assert_eq!(volume.z_positions_mm, vec![0.0, 2.0, 6.0, 8.0]);
+    assert_eq!(volume.warnings.len(), 1, "warnings: {:?}", volume.warnings);
+    assert!(
+        volume.warnings[0].to_lowercase().contains("missing"),
+        "warning: {}",
+        volume.warnings[0]
+    );
+    assert_eq!(volume.probe(0, 0, 2).unwrap().value, 30.0);
+    assert_approx(
+        volume.probe(0, 0, 2).unwrap().patient_mm[2],
+        6.0,
+        1e-9,
+        "z2",
+    );
+    assert_approx(
+        volume.probe(0, 0, 3).unwrap().patient_mm[2],
+        8.0,
+        1e-9,
+        "z3",
+    );
+}
+
+#[test]
+fn spacing_hint_detects_missing_slice() {
+    let mut s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let mut s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 4.0]);
+    s0.slice_spacing_hint = Some(2.0);
+    s1.slice_spacing_hint = Some(2.0);
+    let volume = assemble_specs(&[s0, s1]).expect("assemble hinted gap");
+
+    assert_eq!(volume.spacing_mm[0], 2.0);
+    assert_eq!(volume.z_positions_mm, vec![0.0, 4.0]);
+    assert_eq!(volume.warnings.len(), 1);
+    assert!(volume.warnings[0].to_lowercase().contains("missing"));
+    assert_approx(
+        volume.probe(0, 0, 1).unwrap().patient_mm[2],
+        4.0,
+        1e-9,
+        "z1",
+    );
+}
+
+#[test]
+fn inconsistent_series_geometry_is_refused() {
+    // Orientation mismatch.
+    let mut a0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let mut a1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 1.0]);
+    a1.iop = [1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+    let err = assemble_specs(&[a0.clone(), a1]).expect_err("orientation mismatch");
+    assert!(matches!(err, Error::Geometry(_)));
+    assert!(err.to_string().to_lowercase().contains("orientation"));
+
+    // Pixel spacing mismatch.
+    let b1 = base_spec(SERIES_A, 1, 1, vec![2], [2.0, 1.0], [0.0, 0.0, 1.0]);
+    let err = assemble_specs(&[a0.clone(), b1.clone()]).expect_err("spacing mismatch");
+    assert!(matches!(err, Error::Geometry(_)));
+    assert!(err.to_string().to_lowercase().contains("spacing"));
+
+    // Dimension mismatch.
+    let b2 = base_spec(SERIES_A, 2, 1, vec![2, 3], [1.0, 1.0], [0.0, 0.0, 1.0]);
+    let err = assemble_specs(&[a0.clone(), b2]).expect_err("dimension mismatch");
+    assert!(matches!(err, Error::Geometry(_)));
+    assert!(err.to_string().to_lowercase().contains("dimension"));
+
+    // Modality mismatch.
+    let mut b3 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 1.0]);
+    b3.modality = "MR".to_string();
+    let err = assemble_specs(&[a0.clone(), b3]).expect_err("modality mismatch");
+    assert!(matches!(err, Error::Geometry(_)));
+    assert!(err.to_string().to_lowercase().contains("modality"));
+
+    // Non-orthonormal orientation.
+    a0.iop = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let err = assemble_specs(&[a0]).expect_err("non-orthogonal orientation");
+    assert!(matches!(err, Error::Geometry(_)));
+}
+
+#[test]
+fn multiframe_is_refused_by_volume_assembly() {
+    let mut spec = base_spec(SERIES_A, 1, 1, vec![1, 2], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    spec.number_of_frames = Some(2);
+    let image = parse_dicom(&image_bytes(&spec)).expect("parse multiframe");
+    assert_eq!(image.frames.len(), 2);
+    let err = assemble_series(&[image]).expect_err("multi-frame must be refused");
+    assert!(matches!(err, Error::Geometry(_)));
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("multi-frame") || message.contains("frame"),
+        "message: {err}"
+    );
+}
+
+#[test]
+fn oblique_stack_assembles_and_probes_along_slice_normal() {
+    let angle = 30.0_f64.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    // row = +X, col = [0, cos, sin] => normal = cross(row,col) = [0,-sin,cos]
+    let iop = [1.0, 0.0, 0.0, 0.0, cos, sin];
+    let normal = [0.0, -sin, cos];
+    let s0 = {
+        let mut s = base_spec(SERIES_A, 1, 1, vec![10], [1.0, 1.0], [0.0, 0.0, 0.0]);
+        s.iop = iop;
+        s
+    };
+    let s1 = {
+        let mut s = base_spec(SERIES_A, 1, 1, vec![20], [1.0, 1.0], normal);
+        s.iop = iop;
+        s
+    };
+    let volume = assemble_specs(&[s1, s0]).expect("assemble oblique stack");
+    assert!(volume.warnings.is_empty());
+    assert_eq!(volume.spacing_mm, [1.0, 1.0, 1.0]);
+    let p = volume.probe(0, 0, 1).unwrap();
+    assert_eq!(p.value, 20.0);
+    assert_approx(p.patient_mm[0], 0.0, 1e-9, "x");
+    assert_approx(p.patient_mm[1], -sin, 1e-9, "y");
+    assert_approx(p.patient_mm[2], cos, 1e-9, "z");
+    assert_approx(volume.normal[1], -sin, 1e-9, "normal y");
+    assert_approx(volume.normal[2], cos, 1e-9, "normal z");
+}
+
+#[test]
+fn single_slice_spacing_falls_back_in_order() {
+    let mut with_thickness = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    with_thickness.slice_thickness = Some(2.5);
+    let volume = assemble_specs(&[with_thickness]).expect("single slice");
+    assert_eq!(volume.spacing_mm, [2.5, 1.0, 1.0]);
+
+    let plain = base_spec(SERIES_A, 1, 1, vec![1], [0.5, 0.75], [0.0, 0.0, 0.0]);
+    let volume = assemble_specs(&[plain]).expect("single slice plain");
+    assert_eq!(volume.spacing_mm, [1.0, 0.5, 0.75]);
+}
+
+#[test]
+fn non_dicom_file_in_directory_is_an_error() {
+    let dir = TempDir::new("non_dicom");
+    dir.write("not_dicom.txt", b"this is not a DICOM file");
+    let err = load_images_from_dir(dir.path()).expect_err("non-DICOM file must fail");
+    let message = err.to_string();
+    assert!(message.contains("not_dicom.txt"), "message: {message}");
+
+    let empty = TempDir::new("empty_dir");
+    assert!(load_images_from_dir(empty.path()).unwrap().is_empty());
+    assert!(load_volumes(empty.path()).unwrap().is_empty());
+    let missing = empty.path().join("does_not_exist");
+    assert!(load_images_from_dir(&missing).is_err());
+
+    // Compile-time note: fs is used to double-check the temp dir exists.
+    assert!(fs::metadata(empty.path()).unwrap().is_dir());
+}

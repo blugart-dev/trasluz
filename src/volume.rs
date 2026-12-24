@@ -1,0 +1,584 @@
+//! Directory loading, series grouping, geometry validation, volume assembly,
+//! and voxel probing.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::dicom::{DicomImage, parse_dicom};
+use crate::error::Error;
+
+const ORIENTATION_EPS: f64 = 1e-4;
+const DUPLICATE_EPS: f64 = 1e-4;
+const TILT_EPS: f64 = 1e-3;
+const SPACING_REL_TOL: f64 = 1e-3;
+const SPACING_ABS_TOL: f64 = 1e-4;
+
+/// Summary emitted by `voxel series`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SeriesSummary {
+    pub uid: String,
+    pub modality: String,
+    pub rows: usize,
+    pub cols: usize,
+    pub slices: usize,
+    pub spacing_mm: [f64; 3],
+    pub warnings: Vec<String>,
+}
+
+/// Raw samples and rescale parameters for one sorted slice.
+#[derive(Debug, Clone)]
+pub struct SliceData {
+    pub raw: Vec<i32>,
+    pub slope: f64,
+    pub intercept: f64,
+}
+
+/// Assembled volume in sorted slice order.
+#[derive(Debug, Clone)]
+pub struct Volume {
+    pub series_uid: String,
+    pub modality: String,
+    pub rows: usize,
+    pub cols: usize,
+    pub slices: usize,
+    /// Nominal spacing `[z, y, x]` in millimetres.
+    pub spacing_mm: [f64; 3],
+    pub warnings: Vec<String>,
+    /// ImagePositionPatient of the first sorted slice.
+    pub image_position: [f64; 3],
+    pub row_dir: [f64; 3],
+    pub col_dir: [f64; 3],
+    /// Ordering slice normal (oriented superiorly for axial stacks).
+    pub normal: [f64; 3],
+    /// Actual slice positions along `normal`, relative to the first slice.
+    pub z_positions_mm: Vec<f64>,
+    pub data: Vec<SliceData>,
+}
+
+/// Rescaled voxel value and its patient coordinate (LPS, millimetres).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ProbeResult {
+    pub value: f64,
+    pub patient_mm: [f64; 3],
+}
+
+fn geometry_error(message: impl Into<String>) -> Error {
+    Error::Geometry(message.into())
+}
+
+fn clean_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn scale(a: [f64; 3], factor: f64) -> [f64; 3] {
+    [
+        clean_zero(a[0] * factor),
+        clean_zero(a[1] * factor),
+        clean_zero(a[2] * factor),
+    ]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add_scaled(origin: [f64; 3], direction: [f64; 3], amount: f64) -> [f64; 3] {
+    [
+        origin[0] + direction[0] * amount,
+        origin[1] + direction[1] * amount,
+        origin[2] + direction[2] * amount,
+    ]
+}
+
+struct Orientation {
+    row: [f64; 3],
+    col: [f64; 3],
+    normal: [f64; 3],
+}
+
+fn validated_orientation(iop: &[f64; 6]) -> Result<Orientation, Error> {
+    if !iop.iter().all(|v| v.is_finite()) {
+        return Err(geometry_error(
+            "ImageOrientationPatient contains non-finite values",
+        ));
+    }
+    let row = [iop[0], iop[1], iop[2]];
+    let col = [iop[3], iop[4], iop[5]];
+    let row_norm = norm(row);
+    let col_norm = norm(col);
+    if (row_norm - 1.0).abs() > ORIENTATION_EPS || (col_norm - 1.0).abs() > ORIENTATION_EPS {
+        return Err(geometry_error(
+            "ImageOrientationPatient row and column directions must be unit length",
+        ));
+    }
+    if dot(row, col).abs() > ORIENTATION_EPS {
+        return Err(geometry_error(
+            "ImageOrientationPatient row and column directions must be orthogonal",
+        ));
+    }
+    let row = scale(row, 1.0 / row_norm);
+    let col = scale(col, 1.0 / col_norm);
+    let raw_normal = cross(row, col);
+    let normal_norm = norm(raw_normal);
+    if !normal_norm.is_finite() || normal_norm < 0.5 {
+        return Err(geometry_error(
+            "ImageOrientationPatient does not define a valid slice normal",
+        ));
+    }
+    let normal = scale(raw_normal, 1.0 / normal_norm);
+    Ok(Orientation { row, col, normal })
+}
+
+fn is_axial_normal(normal: [f64; 3]) -> bool {
+    normal[0].abs() <= ORIENTATION_EPS
+        && normal[1].abs() <= ORIENTATION_EPS
+        && normal[2].abs() >= 1.0 - ORIENTATION_EPS
+}
+
+fn spacing_close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SPACING_ABS_TOL + SPACING_REL_TOL * a.abs().max(b.abs())
+}
+
+fn is_integer_multiple(gap: f64, nominal: f64) -> bool {
+    if !nominal.is_finite() || nominal <= 0.0 || !gap.is_finite() || gap <= 0.0 {
+        return false;
+    }
+    let ratio = gap / nominal;
+    let nearest = ratio.round();
+    if nearest < 1.0 {
+        return false;
+    }
+    let tolerance = (SPACING_REL_TOL * (nearest * nominal)).max(SPACING_ABS_TOL);
+    (gap - nearest * nominal).abs() <= tolerance
+}
+
+fn consistent_optional_hint(
+    images: &[DicomImage],
+    name: &str,
+    get: impl Fn(&DicomImage) -> Option<f64>,
+) -> Result<Option<f64>, Error> {
+    let mut value: Option<f64> = None;
+    for image in images {
+        let Some(current) = get(image) else {
+            continue;
+        };
+        if !current.is_finite() || current <= 0.0 {
+            return Err(geometry_error(format!(
+                "{name} must be positive and finite, found {current}"
+            )));
+        }
+        match value {
+            None => value = Some(current),
+            Some(previous) if !spacing_close(previous, current) => {
+                return Err(geometry_error(format!(
+                    "inconsistent {name} across slices: {previous} vs {current}"
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(value)
+}
+
+impl Volume {
+    pub fn summary(&self) -> SeriesSummary {
+        SeriesSummary {
+            uid: self.series_uid.clone(),
+            modality: self.modality.clone(),
+            rows: self.rows,
+            cols: self.cols,
+            slices: self.slices,
+            spacing_mm: self.spacing_mm,
+            warnings: self.warnings.clone(),
+        }
+    }
+
+    fn validate_voxel(&self, x: usize, y: usize, z: usize) -> Result<(usize, usize), Error> {
+        if x >= self.cols || y >= self.rows || z >= self.slices {
+            return Err(geometry_error(format!(
+                "voxel ({x},{y},{z}) is out of bounds for volume cols={}, rows={}, slices={}",
+                self.cols, self.rows, self.slices
+            )));
+        }
+        let index = y
+            .checked_mul(self.cols)
+            .and_then(|base| base.checked_add(x))
+            .ok_or_else(|| geometry_error("voxel index overflow"))?;
+        Ok((z, index))
+    }
+
+    /// Rescaled value at integer voxel indices (x=column, y=row, z=slice).
+    pub fn value_at(&self, x: usize, y: usize, z: usize) -> Result<f64, Error> {
+        let (z, index) = self.validate_voxel(x, y, z)?;
+        let slice = self
+            .data
+            .get(z)
+            .ok_or_else(|| geometry_error("slice index is out of bounds"))?;
+        let raw = slice
+            .raw
+            .get(index)
+            .ok_or_else(|| geometry_error("voxel data is shorter than declared dimensions"))?;
+        let value = *raw as f64 * slice.slope + slice.intercept;
+        if !value.is_finite() {
+            return Err(geometry_error(
+                "rescaled voxel value is not finite; check RescaleSlope/RescaleIntercept",
+            ));
+        }
+        Ok(clean_zero(value))
+    }
+
+    /// Patient-space position (LPS, millimetres) of integer voxel indices.
+    pub fn patient_mm(&self, x: usize, y: usize, z: usize) -> Result<[f64; 3], Error> {
+        self.validate_voxel(x, y, z)?;
+        let z_position = self
+            .z_positions_mm
+            .get(z)
+            .copied()
+            .ok_or_else(|| geometry_error("slice position is missing"))?;
+        let dx = self.spacing_mm[2];
+        let dy = self.spacing_mm[1];
+        let mut point = self.image_position;
+        point = add_scaled(point, self.row_dir, x as f64 * dx);
+        point = add_scaled(point, self.col_dir, y as f64 * dy);
+        point = add_scaled(point, self.normal, z_position);
+        Ok([
+            clean_zero(point[0]),
+            clean_zero(point[1]),
+            clean_zero(point[2]),
+        ])
+    }
+
+    pub fn probe(&self, x: usize, y: usize, z: usize) -> Result<ProbeResult, Error> {
+        Ok(ProbeResult {
+            value: self.value_at(x, y, z)?,
+            patient_mm: self.patient_mm(x, y, z)?,
+        })
+    }
+
+    /// Rescaled sample at a valid native index; render clamps indices first.
+    pub(crate) fn rescaled_at(&self, x: usize, y: usize, z: usize) -> f64 {
+        let Some(slice) = self.data.get(z) else {
+            return 0.0;
+        };
+        let Some(index) = y
+            .checked_mul(self.cols)
+            .and_then(|base| base.checked_add(x))
+        else {
+            return 0.0;
+        };
+        let Some(&raw) = slice.raw.get(index) else {
+            return 0.0;
+        };
+        clean_zero(raw as f64 * slice.slope + slice.intercept)
+    }
+}
+
+/// Assemble one series from parsed single-frame DICOM images.
+pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
+    let first = images
+        .first()
+        .ok_or_else(|| geometry_error("cannot assemble an empty series"))?;
+    if first.series_uid.is_empty() {
+        return Err(geometry_error("SeriesInstanceUID is empty"));
+    }
+    if first.modality.is_empty() {
+        return Err(geometry_error("Modality is empty"));
+    }
+    let rows = first.rows;
+    let cols = first.cols;
+    if rows == 0 || cols == 0 {
+        return Err(geometry_error("Rows and Columns must be positive"));
+    }
+    let series_uid = first.series_uid.clone();
+    let modality = first.modality.clone();
+
+    let orientation0 = validated_orientation(&first.image_orientation)?;
+    let row0 = orientation0.row;
+    let col0 = orientation0.col;
+    let raw_normal0 = orientation0.normal;
+    let oriented_normal = if is_axial_normal(raw_normal0) && raw_normal0[2] < 0.0 {
+        scale(raw_normal0, -1.0)
+    } else {
+        raw_normal0
+    };
+
+    let dy = first.pixel_spacing_mm[0];
+    let dx = first.pixel_spacing_mm[1];
+    if !dy.is_finite() || !dx.is_finite() || dy <= 0.0 || dx <= 0.0 {
+        return Err(geometry_error(
+            "PixelSpacing must contain two positive finite values",
+        ));
+    }
+
+    let spacing_hint = consistent_optional_hint(images, "SpacingBetweenSlices", |image| {
+        image.spacing_between_slices_mm
+    })?;
+    let thickness_hint =
+        consistent_optional_hint(images, "SliceThickness", |image| image.slice_thickness_mm)?;
+
+    for image in images {
+        if image.series_uid != series_uid {
+            return Err(geometry_error(format!(
+                "SeriesInstanceUID mismatch inside assembly: '{}' vs '{series_uid}'",
+                image.series_uid
+            )));
+        }
+        if image.modality != modality {
+            return Err(geometry_error(format!(
+                "inconsistent Modality across slices in series: '{}' vs '{modality}'",
+                image.modality
+            )));
+        }
+        if image.rows != rows || image.cols != cols {
+            return Err(geometry_error(format!(
+                "inconsistent dimensions in series: {}x{} vs {rows}x{cols} (rows x cols)",
+                image.rows, image.cols
+            )));
+        }
+        if image.number_of_frames != 1 || image.frames.len() != 1 {
+            return Err(geometry_error(format!(
+                "multi-frame DICOM files are not supported for volume assembly (NumberOfFrames={}, decoded frames={})",
+                image.number_of_frames,
+                image.frames.len()
+            )));
+        }
+        if image.frames[0].samples.len() != rows * cols {
+            return Err(geometry_error(format!(
+                "decoded pixel count {} does not match declared dimensions {rows}x{cols}",
+                image.frames[0].samples.len()
+            )));
+        }
+        if !image.image_position.iter().all(|v| v.is_finite()) {
+            return Err(geometry_error(
+                "ImagePositionPatient contains non-finite values",
+            ));
+        }
+        let image_dy = image.pixel_spacing_mm[0];
+        let image_dx = image.pixel_spacing_mm[1];
+        if !spacing_close(image_dy, dy) || !spacing_close(image_dx, dx) {
+            return Err(geometry_error(format!(
+                "inconsistent PixelSpacing across slices: [{image_dy}, {image_dx}] vs [{dy}, {dx}]"
+            )));
+        }
+        if !image.rescale_slope.is_finite() || !image.rescale_intercept.is_finite() {
+            return Err(geometry_error(
+                "RescaleSlope and RescaleIntercept must be finite",
+            ));
+        }
+        let orientation = validated_orientation(&image.image_orientation)?;
+        let row_matches = (0..3).all(|i| (orientation.row[i] - row0[i]).abs() <= ORIENTATION_EPS);
+        let col_matches = (0..3).all(|i| (orientation.col[i] - col0[i]).abs() <= ORIENTATION_EPS);
+        if !row_matches || !col_matches {
+            return Err(geometry_error(
+                "inconsistent ImageOrientationPatient across slices in series",
+            ));
+        }
+    }
+
+    let projections: Vec<f64> = images
+        .iter()
+        .map(|image| dot(image.image_position, oriented_normal))
+        .collect();
+    if projections.iter().any(|v| !v.is_finite()) {
+        return Err(geometry_error("slice projections are not finite"));
+    }
+    let mut order: Vec<usize> = (0..images.len()).collect();
+    order.sort_by(|&a, &b| projections[a].total_cmp(&projections[b]));
+
+    for pair in order.windows(2) {
+        let delta = projections[pair[1]] - projections[pair[0]];
+        if delta <= DUPLICATE_EPS {
+            return Err(geometry_error(format!(
+                "duplicate slice at position {:.4} mm along the slice normal (separation {:.6} mm); refusing to assemble",
+                projections[pair[1]], delta
+            )));
+        }
+    }
+
+    let first_index = order[0];
+    let origin = images[first_index].image_position;
+    let first_projection = projections[first_index];
+    let mut z_positions_mm = Vec::with_capacity(order.len());
+    for &index in &order {
+        let difference = sub(images[index].image_position, origin);
+        let normal_component = dot(difference, oriented_normal);
+        let in_plane = [
+            difference[0] - oriented_normal[0] * normal_component,
+            difference[1] - oriented_normal[1] * normal_component,
+            difference[2] - oriented_normal[2] * normal_component,
+        ];
+        let in_plane_offset = norm(in_plane);
+        if in_plane_offset > TILT_EPS {
+            return Err(geometry_error(format!(
+                "gantry tilt or non-orthogonal slice stack detected: slice at {:.3} mm along normal has {:.4} mm in-plane offset; refusing to assemble",
+                normal_component, in_plane_offset
+            )));
+        }
+        let z = projections[index] - first_projection;
+        z_positions_mm.push(if z == 0.0 { 0.0 } else { z });
+    }
+
+    let gaps: Vec<f64> = z_positions_mm
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    let min_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+    let nominal_z = match spacing_hint {
+        Some(hint) if gaps.is_empty() || gaps.iter().all(|&gap| is_integer_multiple(gap, hint)) => {
+            hint
+        }
+        _ if !gaps.is_empty() => min_gap,
+        _ => thickness_hint.unwrap_or(1.0),
+    };
+
+    let mut warnings = Vec::new();
+    for (i, &gap) in gaps.iter().enumerate() {
+        let ratio = gap / nominal_z;
+        let nearest = ratio.round();
+        let residual = (gap - nearest * nominal_z).abs();
+        let tolerance = (SPACING_REL_TOL * (nearest * nominal_z).abs()).max(SPACING_ABS_TOL);
+        if nearest >= 1.0 && residual <= tolerance {
+            if nearest >= 2.0 {
+                let missing = (nearest - 1.0).round() as u64;
+                warnings.push(format!(
+                    "missing {missing} slice{} between z={:.3} mm and z={:.3} mm (gap {:.3} mm, expected {:.3} mm)",
+                    if missing == 1 { "" } else { "s" },
+                    z_positions_mm[i],
+                    z_positions_mm[i + 1],
+                    gap,
+                    nominal_z
+                ));
+            }
+        } else {
+            warnings.push(format!(
+                "non-uniform slice spacing between z={:.3} mm and z={:.3} mm (gap {:.3} mm, expected {:.3} mm)",
+                z_positions_mm[i],
+                z_positions_mm[i + 1],
+                gap,
+                nominal_z
+            ));
+        }
+    }
+
+    let data: Vec<SliceData> = order
+        .iter()
+        .map(|&index| {
+            let image = &images[index];
+            SliceData {
+                raw: image.frames[0].samples.clone(),
+                slope: image.rescale_slope,
+                intercept: image.rescale_intercept,
+            }
+        })
+        .collect();
+
+    Ok(Volume {
+        series_uid,
+        modality,
+        rows,
+        cols,
+        slices: order.len(),
+        spacing_mm: [nominal_z, dy, dx],
+        warnings,
+        image_position: origin,
+        row_dir: row0,
+        col_dir: col0,
+        normal: oriented_normal,
+        z_positions_mm,
+        data,
+    })
+}
+
+/// Load and parse Part 10 DICOM files in `dir`, in sorted filename order.
+/// Files without the 128-byte-preamble `DICM` signature are skipped so that
+/// output images or unrelated files can coexist with a series directory. If
+/// no DICOM images are found but non-DICOM files exist, that is an error.
+pub fn load_images_from_dir(dir: &Path) -> Result<Vec<DicomImage>, Error> {
+    let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| Error::Io(err).with_path(dir))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|err| Error::Io(err).with_path(entry.path()))?;
+        if file_type.is_file() {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    let mut images = Vec::with_capacity(paths.len());
+    let mut skipped_non_dicom: Vec<String> = Vec::new();
+    for path in paths {
+        let bytes = fs::read(&path).map_err(|err| Error::Io(err).with_path(&path))?;
+        let looks_like_part10 =
+            bytes.len() >= 132 && bytes.get(128..132).is_some_and(|magic| magic == b"DICM");
+        if !looks_like_part10 {
+            skipped_non_dicom.push(path.display().to_string());
+            continue;
+        }
+        images.push(parse_dicom(&bytes).map_err(|err| err.with_path(&path))?);
+    }
+    if images.is_empty() && !skipped_non_dicom.is_empty() {
+        return Err(Error::Parse(format!(
+            "no DICOM Part 10 image files found in {}; skipped non-DICOM file(s): {}",
+            dir.display(),
+            skipped_non_dicom.join(", ")
+        )));
+    }
+    Ok(images)
+}
+
+/// Group parsed images by SeriesInstanceUID in ascending UID order.
+pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomImage>> {
+    let mut grouped: BTreeMap<String, Vec<DicomImage>> = BTreeMap::new();
+    for image in images {
+        grouped
+            .entry(image.series_uid.clone())
+            .or_default()
+            .push(image);
+    }
+    grouped
+}
+
+/// Load and assemble every series in `dir`, sorted by UID.
+pub fn load_volumes(dir: &Path) -> Result<Vec<Volume>, Error> {
+    let images = load_images_from_dir(dir)?;
+    let grouped = group_by_series(images);
+    let mut volumes = Vec::with_capacity(grouped.len());
+    for images in grouped.values() {
+        volumes.push(assemble_series(images)?);
+    }
+    Ok(volumes)
+}
+
+/// Load and assemble one selected series from `dir`.
+pub fn load_volume(dir: &Path, series_uid: &str) -> Result<Volume, Error> {
+    let images = load_images_from_dir(dir)?;
+    let mut grouped = group_by_series(images);
+    let Some(images) = grouped.remove(series_uid) else {
+        return Err(Error::Usage(format!(
+            "series '{series_uid}' was not found in directory {}",
+            dir.display()
+        )));
+    };
+    assemble_series(&images)
+}
