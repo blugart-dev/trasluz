@@ -250,6 +250,12 @@ fn clean_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 
+fn push_warning_unique(warnings: &mut Vec<String>, warning: String) {
+    if !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -349,6 +355,7 @@ fn consistent_optional_hint(
 ) -> Result<Option<f64>, Error> {
     let mut value: Option<f64> = None;
     let mut ignored_invalid = false;
+    let mut conflict: Option<(f64, f64)> = None;
     for current in values {
         let Some(current) = current else {
             continue;
@@ -360,9 +367,9 @@ fn consistent_optional_hint(
         match value {
             None => value = Some(current),
             Some(previous) if !spacing_close(previous, current) => {
-                return Err(geometry_error(format!(
-                    "inconsistent {name} across slices: {previous} vs {current}"
-                )));
+                if conflict.is_none() {
+                    conflict = Some((previous, current));
+                }
             }
             Some(_) => {}
         }
@@ -371,6 +378,12 @@ fn consistent_optional_hint(
         warnings.push(format!(
             "ignoring non-positive or non-finite {name} hint in one or more slices; using slice positions instead"
         ));
+    }
+    if let Some((previous, current)) = conflict {
+        warnings.push(format!(
+            "inconsistent {name} across slices ({previous} vs {current}); ignoring the hint and assembling at true slice positions"
+        ));
+        return Ok(None);
     }
     Ok(value)
 }
@@ -535,6 +548,11 @@ fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
     }
 
     let mut warnings = Vec::new();
+    for image in images {
+        for warning in &image.warnings {
+            push_warning_unique(&mut warnings, warning.clone());
+        }
+    }
     let monochrome1 = first.monochrome1;
     let lossy_uids: BTreeSet<&'static str> = images
         .iter()
@@ -876,6 +894,9 @@ struct SliceCandidate {
     image_index: usize,
     frame_index: usize,
     metadata: FrameMetadata,
+    rows: usize,
+    cols: usize,
+    pixel_digest: Option<u128>,
     monochrome1: bool,
     enhanced: bool,
     instance_number: Option<i32>,
@@ -942,6 +963,9 @@ fn expand_candidates(images: &[DicomImage]) -> Result<Vec<SliceCandidate>, Error
                     image_index,
                     frame_index,
                     metadata: metadata.clone(),
+                    rows: image.rows,
+                    cols: image.cols,
+                    pixel_digest: image.pixel_digests.get(frame_index).copied().flatten(),
                     monochrome1,
                     enhanced: true,
                     instance_number: image.instance_number,
@@ -964,6 +988,9 @@ fn expand_candidates(images: &[DicomImage]) -> Result<Vec<SliceCandidate>, Error
                 image_index,
                 frame_index: 0,
                 metadata,
+                rows: image.rows,
+                cols: image.cols,
+                pixel_digest: image.pixel_digests.first().copied().flatten(),
                 monochrome1,
                 enhanced: false,
                 instance_number: image.instance_number,
@@ -1008,6 +1035,14 @@ fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -> DicomImag
         dimension_indices: Vec::new(),
         enhanced_multiframe: false,
         series_description: None,
+        warnings: source.warnings.clone(),
+        pixel_digests: vec![
+            source
+                .pixel_digests
+                .get(candidate.frame_index)
+                .copied()
+                .flatten(),
+        ],
         frames,
     }
 }
@@ -1052,6 +1087,10 @@ fn candidate_features(candidate: &SliceCandidate, images: &[DicomImage]) -> Feat
     features.insert(
         "orientation".to_string(),
         arc_text(format_orientation(metadata.image_orientation)),
+    );
+    features.insert(
+        "dimensions".to_string(),
+        arc_text(format!("{}x{}", candidate.rows, candidate.cols)),
     );
     if let Some(value) = metadata.effective_echo_time {
         features.insert(
@@ -1144,6 +1183,7 @@ fn candidate_features(candidate: &SliceCandidate, images: &[DicomImage]) -> Feat
 fn attribute_priority(label: &str) -> u32 {
     const PREFERRED: &[&str] = &[
         "orientation",
+        "dimensions",
         "effective_echo_time",
         "echo",
         "diffusion_b_value",
@@ -1178,8 +1218,13 @@ fn group_is_valid_volume(candidates: &[SliceCandidate], indices: &[usize]) -> bo
     else {
         return false;
     };
+    let first_rows = candidates[first_index].rows;
+    let first_cols = candidates[first_index].cols;
     let mut projections = Vec::with_capacity(indices.len());
     for &index in indices {
+        if candidates[index].rows != first_rows || candidates[index].cols != first_cols {
+            return false;
+        }
         let metadata = &candidates[index].metadata;
         let Ok(orientation) = validated_orientation(&metadata.image_orientation) else {
             return false;
@@ -1203,6 +1248,155 @@ fn group_is_valid_volume(candidates: &[SliceCandidate], indices: &[usize]) -> bo
     projections
         .windows(2)
         .all(|pair| pair[1] - pair[0] >= DUPLICATE_EPS)
+}
+
+fn exact_duplicate_equal(
+    left: &SliceCandidate,
+    right: &SliceCandidate,
+    images: &[DicomImage],
+) -> bool {
+    let Some(left_digest) = left.pixel_digest else {
+        return false;
+    };
+    if right.pixel_digest != Some(left_digest) {
+        return false;
+    }
+    if left.rows != right.rows || left.cols != right.cols || left.monochrome1 != right.monochrome1 {
+        return false;
+    }
+    if images[left.image_index].modality != images[right.image_index].modality {
+        return false;
+    }
+    let lm = &left.metadata;
+    let rm = &right.metadata;
+    if !spacing_close(lm.pixel_spacing_mm[0], rm.pixel_spacing_mm[0])
+        || !spacing_close(lm.pixel_spacing_mm[1], rm.pixel_spacing_mm[1])
+        || lm.rescale_slope != rm.rescale_slope
+        || lm.rescale_intercept != rm.rescale_intercept
+    {
+        return false;
+    }
+    let (Ok(lo), Ok(ro)) = (
+        validated_orientation(&lm.image_orientation),
+        validated_orientation(&rm.image_orientation),
+    ) else {
+        return false;
+    };
+    if (0..3).any(|axis| {
+        (lo.row[axis] - ro.row[axis]).abs() > ORIENTATION_EPS
+            || (lo.col[axis] - ro.col[axis]).abs() > ORIENTATION_EPS
+    }) {
+        return false;
+    }
+    let mut left_features = candidate_features(left, images);
+    let mut right_features = candidate_features(right, images);
+    // The digest already incorporates dimensions; keep identity features out of
+    // the comparison so they cannot mask a real difference.
+    left_features.remove("dimensions");
+    right_features.remove("dimensions");
+    left_features == right_features
+}
+
+fn prune_exact_duplicates(
+    candidates: Vec<SliceCandidate>,
+    images: &[DicomImage],
+) -> (Vec<SliceCandidate>, Vec<String>) {
+    if candidates.len() < 2 {
+        return (candidates, Vec::new());
+    }
+    type BucketKey = (usize, usize, String, [u64; 6], bool);
+    let mut buckets: HashMap<BucketKey, Vec<usize>> = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let metadata = &candidate.metadata;
+        let key = (
+            candidate.rows,
+            candidate.cols,
+            images[candidate.image_index].modality.clone(),
+            [
+                metadata.image_orientation[0].to_bits(),
+                metadata.image_orientation[1].to_bits(),
+                metadata.image_orientation[2].to_bits(),
+                metadata.image_orientation[3].to_bits(),
+                metadata.image_orientation[4].to_bits(),
+                metadata.image_orientation[5].to_bits(),
+            ],
+            candidate.monochrome1,
+        );
+        buckets.entry(key).or_default().push(index);
+    }
+    let mut removed = BTreeSet::new();
+    let mut warnings = Vec::new();
+    for indices in buckets.values() {
+        let Some(&first_index) = indices.first() else {
+            continue;
+        };
+        let Ok(orientation) =
+            validated_orientation(&candidates[first_index].metadata.image_orientation)
+        else {
+            continue;
+        };
+        let mut sorted: Vec<(f64, usize)> = indices
+            .iter()
+            .map(|&index| {
+                (
+                    dot(
+                        candidates[index].metadata.image_position,
+                        orientation.normal,
+                    ),
+                    index,
+                )
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut start = 0usize;
+        while start < sorted.len() {
+            let cluster_start = sorted[start].0;
+            let mut end = start + 1;
+            while end < sorted.len() && (sorted[end].0 - cluster_start).abs() < DUPLICATE_EPS {
+                end += 1;
+            }
+            if end - start > 1 {
+                let mut cluster: Vec<usize> =
+                    sorted[start..end].iter().map(|&(_, index)| index).collect();
+                cluster.sort_unstable();
+                let mut digest_buckets: HashMap<u128, Vec<usize>> = HashMap::new();
+                for index in cluster {
+                    let Some(digest) = candidates[index].pixel_digest else {
+                        continue;
+                    };
+                    let bucket = digest_buckets.entry(digest).or_default();
+                    let duplicate = bucket.iter().copied().any(|other| {
+                        exact_duplicate_equal(&candidates[other], &candidates[index], images)
+                    });
+                    if duplicate {
+                        removed.insert(index);
+                        let position = dot(
+                            candidates[index].metadata.image_position,
+                            orientation.normal,
+                        );
+                        let message = format!(
+                            "dropped duplicate slice at position {position:.4} mm (identical pixels and position); kept one copy"
+                        );
+                        if !warnings.contains(&message) {
+                            warnings.push(message);
+                        }
+                    } else {
+                        bucket.push(index);
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+    if removed.is_empty() {
+        return (candidates, warnings);
+    }
+    let filtered = candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, candidate)| (!removed.contains(&index)).then_some(candidate))
+        .collect();
+    (filtered, warnings)
 }
 
 struct SplitPlan {
@@ -1728,6 +1922,7 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
     if candidates.is_empty() {
         return Err(geometry_error("cannot assemble an empty series"));
     }
+    let (candidates, duplicate_warnings) = prune_exact_duplicates(candidates, images);
     let all_indices: Vec<usize> = (0..candidates.len()).collect();
     let plan = if group_is_valid_volume(&candidates, &all_indices) {
         None
@@ -1788,8 +1983,16 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
     let mut used_uids = BTreeSet::new();
     let mut assembled = Vec::with_capacity(groups.len());
     for (group_index, group_candidates) in groups.into_iter().enumerate() {
-        let classic_single_group =
-            !split && group_candidates.iter().all(|candidate| !candidate.enhanced);
+        let classic_single_group = !split
+            && group_candidates.len() == images.len()
+            && group_candidates
+                .iter()
+                .enumerate()
+                .all(|(index, candidate)| {
+                    !candidate.enhanced
+                        && candidate.image_index == index
+                        && candidate.frame_index == 0
+                });
         let mut volume = if classic_single_group {
             assemble_series_single(images)?
         } else {
@@ -1800,6 +2003,9 @@ fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>,
             assemble_series_single(&synthetic)?
         };
         ensure_volume_memory_budget(&volume)?;
+        for warning in &duplicate_warnings {
+            push_warning_unique(&mut volume.warnings, warning.clone());
+        }
         if split {
             let Some(labels) = &split_labels else {
                 return Err(geometry_error(
@@ -1827,7 +2033,7 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         Ok(groups.remove(0).volume)
     } else {
         Err(geometry_error(format!(
-            "series contains {} separate volumes (for example split by orientation or other distinguishing attributes); select one through the directory API",
+            "series contains {} separate volumes (for example split by dimensions, orientation, or other distinguishing attributes); select one through the directory API",
             groups.len()
         )))
     }
@@ -1894,6 +2100,7 @@ struct ParsedDirectoryFiles {
     files: Vec<ScannedFile>,
     file_skips: Vec<SkippedEntry>,
     skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
+    non_image_reasons_by_uid: BTreeMap<String, Vec<String>>,
     unreadable_files: Vec<String>,
 }
 
@@ -1901,6 +2108,7 @@ struct FileOutcome {
     scanned: Option<ScannedFile>,
     skip: Option<(String, String)>,
     uid_problem: Option<(String, String)>,
+    non_image_problem: Option<(String, String)>,
     unreadable: Option<String>,
 }
 
@@ -1917,6 +2125,7 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
                 scanned: None,
                 skip: Some((file_name.clone(), reason)),
                 uid_problem: None,
+                non_image_problem: None,
                 unreadable: Some(file_name),
             };
         }
@@ -1931,6 +2140,7 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
                 "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
             )),
             uid_problem: None,
+            non_image_problem: None,
             unreadable: None,
         };
     }
@@ -1947,16 +2157,24 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
             }),
             skip: None,
             uid_problem: None,
+            non_image_problem: None,
             unreadable: None,
         },
         Err(err) => {
+            let non_image = matches!(&err, Error::NotImage(_));
             let reason = err.to_string();
-            let uid_problem = extract_series_uid(&bytes)
+            let uid_reason = extract_series_uid(&bytes)
                 .map(|uid| (uid, format!("file '{file_name}': {reason}")));
+            let (uid_problem, non_image_problem) = if non_image {
+                (None, uid_reason)
+            } else {
+                (uid_reason, None)
+            };
             FileOutcome {
                 scanned: None,
                 skip: Some((file_name, reason)),
                 uid_problem,
+                non_image_problem,
                 unreadable: None,
             }
         }
@@ -1992,6 +2210,7 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
     let mut files = Vec::with_capacity(paths.len());
     let mut file_skips = non_file_skips;
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut non_image_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut unreadable_files = Vec::new();
     for outcome in outcomes {
         if let Some(scanned) = outcome.scanned {
@@ -1999,6 +2218,12 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
         }
         if let Some((uid, problem)) = outcome.uid_problem {
             skip_reasons_by_uid.entry(uid).or_default().push(problem);
+        }
+        if let Some((uid, problem)) = outcome.non_image_problem {
+            non_image_reasons_by_uid
+                .entry(uid)
+                .or_default()
+                .push(problem);
         }
         if let Some(skip) = outcome.skip {
             file_skips.push(skip);
@@ -2016,6 +2241,7 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
         files,
         file_skips,
         skip_reasons_by_uid,
+        non_image_reasons_by_uid,
         unreadable_files,
     })
 }
@@ -2051,6 +2277,8 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<Directory
             .or_default()
             .push(file);
     }
+    let image_uids: BTreeSet<String> = grouped.keys().cloned().collect();
+    let non_image_reasons = parsed.non_image_reasons_by_uid;
     let mut volumes = Vec::new();
     let mut series_skips = Vec::new();
     let mut skipped_reasons = parsed.skip_reasons_by_uid;
@@ -2120,6 +2348,11 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<Directory
                 series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
                 skipped_reasons.insert(uid, vec![reason]);
             }
+        }
+    }
+    for (uid, reasons) in non_image_reasons {
+        if !image_uids.contains(&uid) {
+            skipped_reasons.entry(uid).or_default().extend(reasons);
         }
     }
     let mut skipped = parsed.file_skips;
@@ -2289,6 +2522,10 @@ enum SelectedFileOutcome {
         file_name: String,
         reason: String,
     },
+    NonImage {
+        file_name: String,
+        reason: String,
+    },
     Unreadable {
         file_name: String,
         reason: String,
@@ -2321,6 +2558,10 @@ fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOut
             image: Box::new(image),
         },
         Ok(_) => SelectedFileOutcome::Other,
+        Err(err @ Error::NotImage(_)) => SelectedFileOutcome::NonImage {
+            file_name,
+            reason: err.to_string(),
+        },
         Err(err) => SelectedFileOutcome::Failed {
             file_name,
             reason: err.to_string(),
@@ -2352,6 +2593,7 @@ pub(crate) fn load_selected_series_metadata(
     });
     let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
+    let mut non_image_problems: Vec<String> = Vec::new();
     let mut unreadable: Option<(String, String)> = None;
     for outcome in outcomes {
         match outcome {
@@ -2361,6 +2603,9 @@ pub(crate) fn load_selected_series_metadata(
             }
             SelectedFileOutcome::Failed { file_name, reason } => {
                 problems.push(format!("file '{file_name}': {reason}"));
+            }
+            SelectedFileOutcome::NonImage { file_name, reason } => {
+                non_image_problems.push(format!("file '{file_name}': {reason}"));
             }
             SelectedFileOutcome::Unreadable { file_name, reason } => {
                 if unreadable.is_none() {
@@ -2385,6 +2630,12 @@ pub(crate) fn load_selected_series_metadata(
         };
         return Err(Error::Usage(format!(
             "series '{series_uid}' was skipped: {reason}"
+        )));
+    }
+    if !non_image_problems.is_empty() && paths_and_images.is_empty() {
+        return Err(Error::Usage(format!(
+            "series '{series_uid}' was skipped: {}",
+            non_image_problems.join("; ")
         )));
     }
     if paths_and_images.is_empty() {

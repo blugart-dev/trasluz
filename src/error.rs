@@ -12,6 +12,9 @@ pub enum Error {
     },
     Parse(String),
     Unsupported(String),
+    /// A well-formed DICOM object that is not a supported image object (for
+    /// example a presentation state, structured report, or Raw Data Storage).
+    NotImage(String),
     Geometry(String),
     Render(String),
     Usage(String),
@@ -33,6 +36,7 @@ impl fmt::Display for Error {
             Error::Path { path, source } => write!(f, "{}: {source}", path.display()),
             Error::Parse(message) => write!(f, "DICOM parse error: {message}"),
             Error::Unsupported(message) => write!(f, "unsupported: {message}"),
+            Error::NotImage(message) => write!(f, "not an image object: {message}"),
             Error::Geometry(message) => write!(f, "geometry error: {message}"),
             Error::Render(message) => write!(f, "render error: {message}"),
             Error::Usage(message) => write!(f, "usage error: {message}"),

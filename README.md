@@ -10,8 +10,8 @@
 Part 10 parser (Explicit/Implicit VR Little Endian, RLE Lossless, JPEG
 Baseline / Extended Sequential DCT, JPEG-LS lossless / near-lossless, and JPEG
 Lossless Process 14 / Selection Value 1), geometry-aware series assembly
-including enhanced multi-frame CT/MR/PET functional groups and multi-volume
-splitting, CPU axial/coronal/sagittal reslicing and MIP, window/level display,
+including enhanced multi-frame CT/MR/PET functional groups, Siemens mosaic
+unpacking, and multi-volume splitting, CPU axial/coronal/sagittal reslicing and MIP, window/level display,
 voxel probing, and deterministic 8-bit grayscale PNG output. It is both a
 library crate (`voxel`) and a command-line binary (`voxel`).
 
@@ -75,21 +75,26 @@ Writes compact JSON to stdout:
   UIDs.
 - `skipped` is always present and nothing is silently dropped. Every unusable
   file or series is reported while all usable series are still listed:
-  - File-level entries have the form `{"file":"name","reason":"..."}` and cover
-    non-DICOM files (including PNG outputs written beside the DICOM files),
-    unreadable files, malformed/truncated DICOM files, non-image DICOM objects
-    such as structured reports or `DICOMDIR`, colour/multi-sample secondary
-    captures, unsupported transfer syntaxes, and JPEG/JPEG-LS files whose
-    headers, tables, dimensions, colour components, or EOI structure are
-    invalid. Photometric values other than MONOCHROME1/
-    MONOCHROME2 (e.g. `PALETTE COLOR`) and images with a Modality LUT Sequence
-    are skipped with clear unsupported reasons.
+   - File-level entries have the form `{"file":"name","reason":"..."}` and cover
+     non-DICOM files (including PNG outputs written beside the DICOM files),
+     unreadable files, malformed/truncated DICOM files, non-image DICOM objects
+     such as structured reports or `DICOMDIR`, colour/multi-sample secondary
+     captures, unsupported transfer syntaxes, and JPEG/JPEG-LS files whose
+     headers, tables, dimensions, colour components, or EOI structure are
+     invalid. Photometric values other than MONOCHROME1/
+     MONOCHROME2 (e.g. `PALETTE COLOR`) and images with a Modality LUT Sequence
+     are skipped with clear unsupported reasons.
+     Non-image DICOM objects (for example Grayscale Softcopy Presentation
+     State, Raw Data Storage, or structured reports) that share a
+     `SeriesInstanceUID` with real images are skipped individually as
+     file-level entries and never poison the image series. Malformed or
+     truncated image files are still treated as incomplete-series members.
    - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
      parsed series refused during assembly for geometry/format reasons
      (irregular in-plane offsets that do not fit a single gantry-tilt shear,
-     true duplicate slices within 0.01 mm with no distinguishing volume
-     dimension, inconsistent
-     spacing/dimensions/modality, classic multi-frame files without per-frame
+     differing duplicate slices within 0.01 mm with no distinguishing volume
+     dimension, inconsistent spacing/modality, classic multi-frame files
+     without per-frame
      geometry, etc.). Legacy multi-frame objects without per-frame positions
      (for example multi-frame ultrasound or XA) are skipped with a clear
      unsupported multi-frame-without-positions reason. Enhanced multi-frame
@@ -105,11 +110,13 @@ Writes compact JSON to stdout:
   series-level skipped with the unreadable-file reason), and selected-series
   commands (`slice`/`mip`/`probe`/MCP volume tools) fail with a clear error
   instead of assembling a partial volume.
-- A skipped file whose `SeriesInstanceUID` can be read is still associated with
-  that UID, so selecting it with `slice`/`mip`/`probe` fails with its skip
-  reason. If a skipped file claims the same UID as parsed image files, the
-  whole series is skipped as incomplete (reported as both the file entry and a
-  UID entry) rather than assembling partial geometry.
+- A skipped malformed/unusable image file whose `SeriesInstanceUID` can be read
+  is associated with that UID, so selecting it with `slice`/`mip`/`probe` fails
+  with its skip reason. If such a file claims the same UID as parsed image
+  files, the whole series is skipped as incomplete (reported as both the file
+  entry and a UID entry) rather than assembling partial geometry. Non-image
+  DICOM objects sharing that UID are skipped individually and do not make the
+  image series incomplete.
 - `series` validates image metadata and pixel payload structure without
   reconstructing pixels, so it is fast even for large series. For JPEG
   Lossless this checks frame headers, dimensions, precision, predictors,
@@ -129,7 +136,9 @@ Writes compact JSON to stdout:
 - Missing slices are reported in `warnings`; actual slice positions are kept
   for geometry, so gaps are not compressed. Non-uniform spacing warnings are
   aggregated (one summary warning for many gaps); invalid non-positive
-  `SliceThickness`/`SpacingBetweenSlices` hints are ignored with a warning.
+  `SliceThickness`/`SpacingBetweenSlices` hints, and hints that disagree across
+  slices (for example a GE head CT with mixed 4 mm and 7 mm slice intervals),
+  are ignored with a warning and assembly uses the true slice positions.
 - A series whose orientation departs from the patient axes by more than
   0.5 degrees gets a tilt warning in `warnings`, including the angle in
   degrees (maximum angular deviation of any volume axis from its assigned
@@ -416,7 +425,8 @@ clients; there is no authentication, TLS, or write tool.
   `NumberOfFrames`; a mismatch is a clear parse/unsupported error.
 - A series is split only when it cannot be one volume: several slices share the
   same position (slice locations within 0.01 mm are treated as the same
-  position) or orientations differ. If every
+  position), orientations differ, or image dimensions differ (for example an
+  MPR export mixing image sizes is split by `dimensions=rowsxcols`). If every
   slice has a unique position and consistent orientation, slice-varying
   attributes (`AcquisitionNumber`, `FrameReferenceTime`, etc.) never split the
   volume. When splitting is required, the coarsest distinguishing attribute
@@ -439,7 +449,10 @@ clients; there is no authentication, TLS, or write tool.
   positions are split the same way, and classic 3-plane localizers with
   different orientations in one series split into one volume per orientation
   (with `orientation` in the description). True duplicate slices within
-  0.01 mm with no distinguishing attribute are still refused.
+  0.01 mm with no distinguishing attribute are still refused, except that an
+  exact duplicate (same position, geometry, identity descriptors, and identical
+  pixel content) is dropped with a warning before splitting/assembly; differing
+  pixels at the same position are never merged.
 - Legacy multi-frame files without per-frame positions (for example
   multi-frame ultrasound or XA) are rejected/skipped with a clear
   multi-frame-without-positions unsupported reason instead of being guessed
@@ -479,6 +492,36 @@ clients; there is no authentication, TLS, or write tool.
   compact selected-frame loading rather than holding all decoded images in
   32-bit form simultaneously.
 
+## Siemens mosaic images
+
+- Classic Siemens mosaic images (commonly single-frame DTI/fMRI objects with
+  `ImageType` containing `MOSAIC`) are detected from `ImageType` or the CSA /
+  private `NumberOfImagesInMosaic` metadata and unpacked into one logical
+  3D volume instead of being shown as a tiled 2D image.
+- The Siemens CSA Image/Series Header Info `(0029,1010)`/`(0029,1020)` parser
+  (CSA1 and CSA2 `SV10`) is bounds-checked and extracts
+  `NumberOfImagesInMosaic`, optional `SliceNormalVector`, and slice-spacing/
+  thickness fields; private tag `(0019,100A)` supplies a fallback count. If
+  both counts are present they must agree.
+- Tile geometry uses `grid = ceil(sqrt(NumberOfImagesInMosaic))`, requires the
+  stored rows/columns to divide evenly into square tiles, and extracts tiles
+  in Siemens row-major order. Each tile becomes a logical frame with
+  `ImagePositionPatient = first_ipp + slice_index * slice_spacing * slice_normal`
+  (the CSA normal sign is honoured when aligned with the DICOM orientation
+  normal); the original in-plane `PixelSpacing` and `ImageOrientationPatient`
+  are preserved. Slice spacing comes from `SpacingBetweenSlices`, CSA spacing,
+  `SliceThickness`, or CSA thickness, in that order. Unpacking adds one
+  `Siemens mosaic image unpacked into N slices...` volume warning.
+- A mosaic that cannot be unpacked correctly is skipped with a clear reason
+  naming `Siemens mosaic` and the missing/invalid CSA or geometry field (for
+  example missing `NumberOfImagesInMosaic`, a non-divisible tile grid, missing
+  slice spacing, or an unsupported multi-frame stored mosaic); it is never
+  silently presented as a tiled 2D image.
+- Limitation: the CSA `ASCCONV` / `MrPhoenixProtocol` text block is not
+  interpreted, so geometry must be available from the top-level DICOM tags or
+  the parsed CSA tags above; non-standard rectangular/overlapping mosaic tile
+  layouts are rejected rather than guessed.
+
 ## Geometry and rendering conventions
 
 - **Part 10 formats:** Explicit VR Little Endian
@@ -499,6 +542,17 @@ clients; there is no authentication, TLS, or write tool.
   according to the tag, and zero-length optional values (`InstanceNumber`,
   `SliceThickness`, `SpacingBetweenSlices`, `RescaleSlope`/`RescaleIntercept`)
   mean absent. Unknown tags with any valid standard VR are skipped.
+- **Optional/display metadata tolerance:** values not needed for pixels or
+  geometry are never allowed to reject a whole series. Multi-valued
+  `WindowCenter`/`WindowWidth` (VM 1-n, common in CT colonography, NLST and
+  Philips CT) use the first pair (both top-level and per-frame functional
+  groups). Malformed optional display, grouping, or hint values (for example a
+  bad `WindowCenter` in a GE PET, malformed echo/temporal/trigger/acquisition
+  descriptors, `InstanceNumber`, `SeriesDescription`, or slice-spacing hints)
+  are ignored and reported as deduplicated volume warnings; required pixel and
+  geometry values (UIDs, Modality, Rows/Columns, PixelSpacing, positions,
+  orientation, bit layout, photometric interpretation, rescale, PixelData)
+  remain strict parse errors.
 - **Sequences:** Explicit VR sequences with defined and undefined length,
   nested sequences, and defined/undefined-length items are validated and
   skipped. Implicit VR undefined-length sequences are validated; defined-length
@@ -579,19 +633,24 @@ clients; there is no authentication, TLS, or write tool.
   spacing with a 0.01 mm rounding allowance), so rounded valid oblique/GE
   stacks assemble. Irregular offsets that no single shear explains are
   refused with a clear gantry-tilt/shear error. Inconsistent geometry,
-  spacing, dimensions, orientation, or modality are refused unless the
-  series can be split into valid orientation/distinguishing-attribute volumes
+  spacing, orientation, or modality are refused unless the
+  series can be split into valid dimension/orientation/distinguishing-attribute
+  volumes
   (a classic 3-plane localizer splits by orientation instead of being
   refused as a mixed-orientation series). Slice positions within 0.01 mm are
   treated as the same position for duplicate detection and splitting; true
-  duplicates with no distinguishing attribute are refused. Enhanced
+  duplicates with no distinguishing attribute are refused, except exact
+  duplicates (identical pixels and position/geometry/identity) which are
+  dropped with a warning. Differing pixels at one position are never merged.
+  Enhanced
   multi-frame objects with per-frame/shared
   functional groups are rejected with an explicit multi-frame-not-supported
   reason rather than “missing PixelSpacing”.
 - **Gaps:** the nominal slice spacing uses `SpacingBetweenSlices` when
   consistent with the actual slice positions, otherwise the typical (median)
   actual gap. Invalid non-positive `SliceThickness`/`SpacingBetweenSlices`
-  hints are ignored with a warning. Missing slices and non-uniform spacing are
+  hints, and hints that conflict across slices, are ignored with a warning.
+  Missing slices and non-uniform spacing are
   warned about with aggregated summary warnings for multiple gaps. Real slice
   positions are preserved for probing and interpolation; the missing gap is
   not collapsed. `slice`/`mip` print volume warnings to stderr, and MCP render
@@ -759,8 +818,11 @@ the CLI PNG pin test.
   angle, with corrected coronal/sagittal/MIP views); irregular offsets that no
   single shear explains are refused, not corrected. Duplicate slices
   (within 0.01 mm, with no distinguishing attribute) are refused, not
-  resolved; slices with temporal/dimension differences split into separate
-  volumes. In directory scans these series-level refusals
+  resolved, unless they have identical pixels and position (dropped with a
+  warning); differing pixels at the same position are never merged. Slices
+  with temporal/dimension differences split into separate volumes, and
+  different image sizes split by dimensions. In directory scans these
+  series-level refusals
   appear in `skipped` with the UID and reason, and selecting that UID fails
   with the same reason. Missing slices are warned about and interpolated
   across, not reconstructed; a uniformly sparse or single-slice stack cannot
@@ -768,6 +830,11 @@ the CLI PNG pin test.
   trailing slices outside the present slice positions are not detectable.
   Slice thickness/overlap, irregular acquisition gaps beyond the
   nominal-spacing heuristic, and slice-to-slice motion are not modeled.
+  Siemens mosaic support is limited to standard single-frame row-major square
+  tile mosaics with a usable `NumberOfImagesInMosaic` and slice spacing from
+  top-level DICOM/CSA tags; CSA `ASCCONV` geometry, rectangular/overlapping
+  custom layouts, and ambiguous stored multi-frame mosaics are skipped with a
+  clear reason rather than guessed.
 - **Rendering:** no GPU, no patient-space oblique/curved reformatting, no volume
   rendering, no alternative interpolation kernels (clamped trilinear for
   native rendering, bilinear in-plane interpolation for gantry-shear

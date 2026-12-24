@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::dicom::csa::{CsaInfo, parse_csa_info};
 use crate::dicom::jpeg_dct::{
     JpegDctInfo, decode_jpeg_dct_frames, decode_jpeg_dct_frames_selected, validate_jpeg_dct_frames,
 };
@@ -123,6 +124,7 @@ pub struct DimensionIndexDefinition {
     pub dimension_index_pointer: Option<(u16, u16)>,
     pub functional_group_pointer: Option<(u16, u16)>,
     pub label: Option<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 /// Parsed DICOM image object with geometry, rescale, and decoded pixel frames.
@@ -155,12 +157,16 @@ pub struct DicomImage {
     pub dimension_indices: Vec<DimensionIndexDefinition>,
     pub enhanced_multiframe: bool,
     pub series_description: Option<String>,
+    /// Non-fatal warnings collected while parsing optional/display metadata.
+    pub warnings: Vec<String>,
+    pub(crate) pixel_digests: Vec<Option<u128>>,
     pub frames: Vec<Frame>,
 }
 
 type Tag = (u16, u16);
 
 const TAG_META_TS_UID: Tag = (0x0002, 0x0010);
+const TAG_SOP_CLASS_UID: Tag = (0x0008, 0x0016);
 const TAG_MODALITY: Tag = (0x0008, 0x0060);
 const TAG_INSTANCE_NUMBER: Tag = (0x0020, 0x0013);
 const TAG_IPP: Tag = (0x0020, 0x0032);
@@ -209,6 +215,9 @@ const TAG_DIMENSION_DESCRIPTION_LABEL: Tag = (0x0020, 0x9421);
 const TAG_FRAME_REFERENCE_TIME: Tag = (0x0054, 0x1300);
 const TAG_PIXEL_DATA: Tag = (0x7FE0, 0x0010);
 const TAG_MODALITY_LUT_SEQUENCE: Tag = (0x0028, 0x3000);
+const TAG_MOSAIC_COUNT: Tag = (0x0019, 0x100A);
+const TAG_CSA_IMAGE_HEADER: Tag = (0x0029, 0x1010);
+const TAG_CSA_SERIES_HEADER: Tag = (0x0029, 0x1020);
 const TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE: Tag = (0x5200, 0x9229);
 const TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE: Tag = (0x5200, 0x9230);
 const TAG_MR_ECHO_SEQUENCE: Tag = (0x0018, 0x9114);
@@ -483,6 +492,33 @@ fn decode_optional_ds(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
     Ok(Some(values[0]))
 }
 
+/// Decode a DS element with VM 1-n, taking only the first value (DICOM allows
+/// multiple window center/width pairs; the first pair is used).
+fn decode_optional_ds_first(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
+    let text =
+        std::str::from_utf8(value).map_err(|_| parse_error(format!("{name} is not valid text")))?;
+    let trimmed = text.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let first = trimmed
+        .split('\\')
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    let number: f64 = first
+        .parse()
+        .map_err(|_| parse_error(format!("{name} contains invalid decimal string '{first}'")))?;
+    if !number.is_finite() {
+        return Err(parse_error(format!("{name} contains a non-finite number")));
+    }
+    Ok(Some(number))
+}
+
+fn optional_warning(name: &str, err: &Error) -> String {
+    format!("ignoring malformed optional {name}: {err}")
+}
+
 fn decode_optional_text(value: &[u8], _name: &str) -> Result<Option<String>, Error> {
     let text = decode_text(value)?;
     if text.is_empty() {
@@ -598,6 +634,67 @@ fn decode_us(value: &[u8], name: &str) -> Result<u16, Error> {
     Ok(u16::from_le_bytes([value[0], value[1]]))
 }
 
+fn decode_mosaic_count(header: &Header, value: &[u8]) -> Result<Option<usize>, Error> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if header.vr == Some(*b"US") {
+        if value.len() != 2 {
+            return Err(parse_error(format!(
+                "NumberOfImagesInMosaic has VR US and must contain 2 bytes, found {}",
+                value.len()
+            )));
+        }
+        let count = usize::from(u16::from_le_bytes([value[0], value[1]]));
+        return Ok((count > 0).then_some(count));
+    }
+    let textual_vr = matches!(
+        header.vr,
+        Some([b'I', b'S'])
+            | Some([b'D', b'S'])
+            | Some([b'L', b'O'])
+            | Some([b'S', b'H'])
+            | Some([b'C', b'S'])
+            | Some([b'U', b'T'])
+            | Some([b'S', b'T'])
+            | Some([b'L', b'T'])
+    );
+    let text = std::str::from_utf8(value)
+        .ok()
+        .map(|text| {
+            text.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace())
+                .to_string()
+        })
+        .unwrap_or_default();
+    if !text.is_empty() {
+        if text.chars().all(|c| c.is_ascii_digit()) {
+            let count: usize = text
+                .parse()
+                .map_err(|_| parse_error(format!("invalid NumberOfImagesInMosaic '{text}'")))?;
+            return Ok((count > 0).then_some(count));
+        }
+        if textual_vr {
+            return Err(parse_error(format!(
+                "invalid NumberOfImagesInMosaic '{text}'"
+            )));
+        }
+    }
+    match value.len() {
+        2 => {
+            let count = usize::from(u16::from_le_bytes([value[0], value[1]]));
+            Ok((count > 0).then_some(count))
+        }
+        4 => {
+            let count = u32::from_le_bytes([value[0], value[1], value[2], value[3]]) as usize;
+            Ok((count > 0).then_some(count))
+        }
+        _ => Err(parse_error(format!(
+            "NumberOfImagesInMosaic has unsupported value length {}",
+            value.len()
+        ))),
+    }
+}
+
 fn expect_vr(header: &Header, allowed: &[[u8; 2]]) -> Result<(), Error> {
     if let Some(vr) = header.vr
         && !allowed.contains(&vr)
@@ -654,6 +751,7 @@ fn parse_transfer_syntax_uid(data: &[u8], pos: &mut usize) -> Result<String, Err
 
 struct RawFields {
     series_uid: Option<String>,
+    sop_class_uid: Option<String>,
     modality: Option<String>,
     rows: Option<usize>,
     cols: Option<usize>,
@@ -683,6 +781,10 @@ struct RawFields {
     has_enhanced_functional_groups: bool,
     seen_per_frame_functional_groups: bool,
     pixel_data: Option<PixelDataRaw>,
+    csa_image_info: Option<CsaInfo>,
+    csa_series_info: Option<CsaInfo>,
+    mosaic_count: Option<usize>,
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -713,6 +815,7 @@ struct FunctionalGroup {
     cardiac_cycle_position: Option<Arc<str>>,
     frame_type: Option<Arc<[String]>>,
     image_type: Option<Arc<[String]>>,
+    warnings: Vec<String>,
 }
 
 impl FunctionalGroup {
@@ -784,6 +887,7 @@ impl RawFields {
     fn new() -> Self {
         Self {
             series_uid: None,
+            sop_class_uid: None,
             modality: None,
             rows: None,
             cols: None,
@@ -813,6 +917,10 @@ impl RawFields {
             has_enhanced_functional_groups: false,
             seen_per_frame_functional_groups: false,
             pixel_data: None,
+            csa_image_info: None,
+            csa_series_info: None,
+            mosaic_count: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -834,6 +942,21 @@ fn parse_defined_element(
     value: &[u8],
 ) -> Result<(), Error> {
     match header.tag {
+        TAG_SOP_CLASS_UID => {
+            let decoded = expect_vr(header, &[*b"UI"]).and_then(|()| {
+                let text = decode_text(value)?;
+                if text.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(text))
+                }
+            });
+            match decoded {
+                Ok(Some(uid)) => fields.sop_class_uid = Some(uid),
+                Ok(None) => {}
+                Err(err) => fields.warnings.push(optional_warning("SOPClassUID", &err)),
+            }
+        }
         TAG_SERIES_UID => {
             expect_vr(header, &[*b"UI"])?;
             let text = decode_text(value)?;
@@ -906,9 +1029,12 @@ fn parse_defined_element(
             )?;
         }
         TAG_LOSSY_IMAGE_COMPRESSION => {
-            expect_vr(header, &[*b"CS"])?;
-            let text = decode_text(value)?;
-            if !text.is_empty() {
+            let decoded = (|| -> Result<Option<bool>, Error> {
+                expect_vr(header, &[*b"CS"])?;
+                let text = decode_text(value)?;
+                if text.is_empty() {
+                    return Ok(None);
+                }
                 let mut lossy = false;
                 for part in text.split('\\') {
                     match part.trim() {
@@ -921,12 +1047,19 @@ fn parse_defined_element(
                         }
                     }
                 }
-                RawFields::set(
+                Ok(Some(lossy))
+            })();
+            match decoded {
+                Ok(Some(lossy)) => RawFields::set(
                     &mut fields.lossy_image_compression,
                     lossy,
                     header.tag,
                     "LossyImageCompression",
-                )?;
+                )?,
+                Ok(None) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("LossyImageCompression", &err)),
             }
         }
         TAG_NUMBER_OF_FRAMES => {
@@ -1007,139 +1140,255 @@ fn parse_defined_element(
             }
         }
         TAG_SPACING_BETWEEN_SLICES => {
-            expect_vr(header, &[*b"DS"])?;
-            if let Some(value) = decode_optional_ds(value, "SpacingBetweenSlices")? {
-                RawFields::set(
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "SpacingBetweenSlices"))
+            {
+                Ok(Some(hint)) => RawFields::set(
                     &mut fields.spacing_between_slices,
-                    value,
+                    hint,
                     header.tag,
                     "SpacingBetweenSlices",
-                )?;
+                )?,
+                Ok(None) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("SpacingBetweenSlices", &err)),
             }
         }
         TAG_SLICE_THICKNESS => {
-            expect_vr(header, &[*b"DS"])?;
-            if let Some(value) = decode_optional_ds(value, "SliceThickness")? {
-                RawFields::set(
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "SliceThickness"))
+            {
+                Ok(Some(thickness)) => RawFields::set(
                     &mut fields.slice_thickness,
-                    value,
+                    thickness,
                     header.tag,
                     "SliceThickness",
-                )?;
+                )?,
+                Ok(None) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("SliceThickness", &err)),
             }
         }
         TAG_INSTANCE_NUMBER => {
-            expect_vr(header, &[*b"IS"])?;
-            let text = decode_text(value)?;
-            if text.is_empty() {
-                return Ok(());
+            let decoded = (|| -> Result<Option<i32>, Error> {
+                expect_vr(header, &[*b"IS"])?;
+                let text = decode_text(value)?;
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                let number: i32 = text
+                    .parse()
+                    .map_err(|_| parse_error(format!("invalid InstanceNumber '{text}'")))?;
+                Ok(Some(number))
+            })();
+            match decoded {
+                Ok(Some(number)) => RawFields::set(
+                    &mut fields.instance_number,
+                    number,
+                    header.tag,
+                    "InstanceNumber",
+                )?,
+                Ok(None) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("InstanceNumber", &err)),
             }
-            let number: i32 = text
-                .parse()
-                .map_err(|_| parse_error(format!("invalid InstanceNumber '{text}'")))?;
-            RawFields::set(
-                &mut fields.instance_number,
-                number,
-                header.tag,
-                "InstanceNumber",
-            )?;
         }
         TAG_SERIES_DESCRIPTION => {
-            expect_vr(header, &[*b"LO"])?;
-            let text = decode_text(value)?;
-            if !text.is_empty() {
-                fields.series_description = Some(text);
+            match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => fields.series_description = Some(text),
+                Ok(_) => {}
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("SeriesDescription", &err)),
             }
         }
         TAG_WINDOW_CENTER => {
-            expect_vr(header, &[*b"DS"])?;
-            fields.top_descriptors.window_center = decode_optional_ds(value, "WindowCenter")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds_first(value, "WindowCenter"))
+            {
+                Ok(value) => fields.top_descriptors.window_center = value,
+                Err(err) => fields.warnings.push(optional_warning("WindowCenter", &err)),
+            }
         }
         TAG_WINDOW_WIDTH => {
-            expect_vr(header, &[*b"DS"])?;
-            fields.top_descriptors.window_width = decode_optional_ds(value, "WindowWidth")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds_first(value, "WindowWidth"))
+            {
+                Ok(value) => fields.top_descriptors.window_width = value,
+                Err(err) => fields.warnings.push(optional_warning("WindowWidth", &err)),
+            }
         }
         TAG_IMAGE_TYPE => {
-            expect_vr(header, &[*b"CS"])?;
-            fields.top_descriptors.image_type =
-                Some(Arc::from(decode_multi_text(value, "ImageType")?));
+            match expect_vr(header, &[*b"CS"]).and_then(|()| decode_multi_text(value, "ImageType"))
+            {
+                Ok(items) => fields.top_descriptors.image_type = Some(Arc::from(items)),
+                Err(err) => fields.warnings.push(optional_warning("ImageType", &err)),
+            }
         }
         TAG_FRAME_TYPE => {
-            expect_vr(header, &[*b"CS"])?;
-            fields.top_descriptors.frame_type =
-                Some(Arc::from(decode_multi_text(value, "FrameType")?));
+            match expect_vr(header, &[*b"CS"]).and_then(|()| decode_multi_text(value, "FrameType"))
+            {
+                Ok(items) => fields.top_descriptors.frame_type = Some(Arc::from(items)),
+                Err(err) => fields.warnings.push(optional_warning("FrameType", &err)),
+            }
         }
         TAG_ECHO_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fields.top_descriptors.echo_time = decode_optional_ds(value, "EchoTime")?;
+            match expect_vr(header, &[*b"DS"]).and_then(|()| decode_optional_ds(value, "EchoTime"))
+            {
+                Ok(value) => fields.top_descriptors.echo_time = value,
+                Err(err) => fields.warnings.push(optional_warning("EchoTime", &err)),
+            }
         }
         TAG_EFFECTIVE_ECHO_TIME => {
-            expect_vr(header, &[*b"FD"])?;
-            fields.top_descriptors.effective_echo_time =
-                decode_optional_fd(value, "EffectiveEchoTime")?;
+            match expect_vr(header, &[*b"FD"])
+                .and_then(|()| decode_optional_fd(value, "EffectiveEchoTime"))
+            {
+                Ok(value) => fields.top_descriptors.effective_echo_time = value,
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("EffectiveEchoTime", &err)),
+            }
         }
         TAG_ECHO_NUMBERS => {
-            expect_vr(header, &[*b"IS"])?;
-            fields.top_descriptors.echo_numbers =
-                decode_optional_text(value, "EchoNumbers")?.map(Arc::from);
+            match expect_vr(header, &[*b"IS"])
+                .and_then(|()| decode_optional_text(value, "EchoNumbers"))
+            {
+                Ok(value) => fields.top_descriptors.echo_numbers = value.map(Arc::from),
+                Err(err) => fields.warnings.push(optional_warning("EchoNumbers", &err)),
+            }
         }
         TAG_INVERSION_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fields.top_descriptors.inversion_time = decode_optional_ds(value, "InversionTime")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "InversionTime"))
+            {
+                Ok(value) => fields.top_descriptors.inversion_time = value,
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("InversionTime", &err)),
+            }
         }
         TAG_DIFFUSION_B_VALUE => {
-            expect_vr(header, &[*b"FD"])?;
-            fields.top_descriptors.diffusion_b_value =
-                decode_optional_fd(value, "DiffusionBValue")?;
+            match expect_vr(header, &[*b"FD"])
+                .and_then(|()| decode_optional_fd(value, "DiffusionBValue"))
+            {
+                Ok(value) => fields.top_descriptors.diffusion_b_value = value,
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("DiffusionBValue", &err)),
+            }
         }
         TAG_DIFFUSION_GRADIENT_ORIENTATION => {
-            expect_vr(header, &[*b"FD"])?;
-            fields.top_descriptors.diffusion_gradient_orientation =
-                decode_optional_fd_vec3(value, "DiffusionGradientOrientation")?;
+            match expect_vr(header, &[*b"FD"])
+                .and_then(|()| decode_optional_fd_vec3(value, "DiffusionGradientOrientation"))
+            {
+                Ok(value) => fields.top_descriptors.diffusion_gradient_orientation = value,
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("DiffusionGradientOrientation", &err)),
+            }
         }
         TAG_ACQUISITION_NUMBER => {
-            expect_vr(header, &[*b"IS"])?;
-            fields.top_descriptors.acquisition_number =
-                decode_optional_text(value, "AcquisitionNumber")?.map(Arc::from);
+            match expect_vr(header, &[*b"IS"])
+                .and_then(|()| decode_optional_text(value, "AcquisitionNumber"))
+            {
+                Ok(value) => fields.top_descriptors.acquisition_number = value.map(Arc::from),
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("AcquisitionNumber", &err)),
+            }
         }
         TAG_TEMPORAL_POSITION_IDENTIFIER => {
-            expect_vr(header, &[*b"IS"])?;
-            fields.top_descriptors.temporal_position_identifier =
-                decode_optional_text(value, "TemporalPositionIdentifier")?.map(Arc::from);
+            match expect_vr(header, &[*b"IS"])
+                .and_then(|()| decode_optional_text(value, "TemporalPositionIdentifier"))
+            {
+                Ok(value) => {
+                    fields.top_descriptors.temporal_position_identifier = value.map(Arc::from)
+                }
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("TemporalPositionIdentifier", &err)),
+            }
         }
         TAG_TEMPORAL_POSITION_INDEX => {
-            expect_vr(header, &[*b"UL"])?;
-            fields.top_descriptors.temporal_position_index =
-                Some(decode_single_u32(value, "TemporalPositionIndex")?);
+            match expect_vr(header, &[*b"UL"])
+                .and_then(|()| decode_single_u32(value, "TemporalPositionIndex"))
+            {
+                Ok(value) => fields.top_descriptors.temporal_position_index = Some(value),
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("TemporalPositionIndex", &err)),
+            }
         }
         TAG_STACK_ID => {
-            expect_vr(header, &[*b"SH"])?;
-            fields.top_descriptors.stack_id =
-                decode_optional_text(value, "StackID")?.map(Arc::from);
+            match expect_vr(header, &[*b"SH"]).and_then(|()| decode_optional_text(value, "StackID"))
+            {
+                Ok(value) => fields.top_descriptors.stack_id = value.map(Arc::from),
+                Err(err) => fields.warnings.push(optional_warning("StackID", &err)),
+            }
         }
         TAG_IN_STACK_POSITION_NUMBER => {
-            expect_vr(header, &[*b"UL"])?;
-            fields.top_descriptors.in_stack_position =
-                Some(decode_single_u32(value, "InStackPositionNumber")?);
+            match expect_vr(header, &[*b"UL"])
+                .and_then(|()| decode_single_u32(value, "InStackPositionNumber"))
+            {
+                Ok(value) => fields.top_descriptors.in_stack_position = Some(value),
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("InStackPositionNumber", &err)),
+            }
         }
         TAG_DIMENSION_INDEX_VALUES => {
-            expect_vr(header, &[*b"UL"])?;
-            fields.top_descriptors.dimension_index_values =
-                Some(decode_u32_list(value, "DimensionIndexValues")?);
+            match expect_vr(header, &[*b"UL"])
+                .and_then(|()| decode_u32_list(value, "DimensionIndexValues"))
+            {
+                Ok(value) => fields.top_descriptors.dimension_index_values = Some(value),
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("DimensionIndexValues", &err)),
+            }
         }
         TAG_FRAME_REFERENCE_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fields.top_descriptors.frame_reference_time =
-                decode_optional_ds(value, "FrameReferenceTime")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "FrameReferenceTime"))
+            {
+                Ok(value) => fields.top_descriptors.frame_reference_time = value,
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("FrameReferenceTime", &err)),
+            }
         }
         TAG_TRIGGER_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fields.top_descriptors.trigger_time = decode_optional_ds(value, "TriggerTime")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "TriggerTime"))
+            {
+                Ok(value) => fields.top_descriptors.trigger_time = value,
+                Err(err) => fields.warnings.push(optional_warning("TriggerTime", &err)),
+            }
         }
         TAG_CARDIAC_CYCLE_POSITION => {
-            expect_vr(header, &[*b"CS"])?;
-            fields.top_descriptors.cardiac_cycle_position =
-                decode_optional_text(value, "CardiacCyclePosition")?.map(Arc::from);
+            match expect_vr(header, &[*b"CS"])
+                .and_then(|()| decode_optional_text(value, "CardiacCyclePosition"))
+            {
+                Ok(value) => fields.top_descriptors.cardiac_cycle_position = value.map(Arc::from),
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("CardiacCyclePosition", &err)),
+            }
+        }
+        TAG_MOSAIC_COUNT => match decode_mosaic_count(header, value) {
+            Ok(Some(count)) => fields.mosaic_count = Some(count),
+            Ok(None) => {}
+            Err(err) => fields
+                .warnings
+                .push(optional_warning("NumberOfImagesInMosaic", &err)),
+        },
+        TAG_CSA_IMAGE_HEADER => {
+            fields.csa_image_info = Some(parse_csa_info(value));
+        }
+        TAG_CSA_SERIES_HEADER => {
+            fields.csa_series_info = Some(parse_csa_info(value));
         }
         _ => {}
     }
@@ -1639,94 +1888,202 @@ fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> 
             fg.rescale_intercept = decode_optional_ds(value, "Frame RescaleIntercept")?;
         }
         TAG_SPACING_BETWEEN_SLICES => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.spacing_between_slices = decode_optional_ds(value, "Frame SpacingBetweenSlices")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "Frame SpacingBetweenSlices"))
+            {
+                Ok(value) => fg.spacing_between_slices = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame SpacingBetweenSlices", &err)),
+            }
         }
         TAG_SLICE_THICKNESS => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.slice_thickness = decode_optional_ds(value, "Frame SliceThickness")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "Frame SliceThickness"))
+            {
+                Ok(value) => fg.slice_thickness = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame SliceThickness", &err)),
+            }
         }
         TAG_WINDOW_CENTER => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.window_center = decode_optional_ds(value, "Frame WindowCenter")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds_first(value, "Frame WindowCenter"))
+            {
+                Ok(value) => fg.window_center = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame WindowCenter", &err)),
+            }
         }
         TAG_WINDOW_WIDTH => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.window_width = decode_optional_ds(value, "Frame WindowWidth")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds_first(value, "Frame WindowWidth"))
+            {
+                Ok(value) => fg.window_width = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame WindowWidth", &err)),
+            }
         }
         TAG_DIMENSION_INDEX_VALUES => {
-            expect_vr(header, &[*b"UL"])?;
-            fg.dimension_index_values = Some(decode_u32_list(value, "DimensionIndexValues")?);
+            match expect_vr(header, &[*b"UL"])
+                .and_then(|()| decode_u32_list(value, "DimensionIndexValues"))
+            {
+                Ok(value) => fg.dimension_index_values = Some(value),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame DimensionIndexValues", &err)),
+            }
         }
         TAG_STACK_ID => {
-            expect_vr(header, &[*b"SH"])?;
-            fg.stack_id = decode_optional_text(value, "StackID")?.map(Arc::from);
+            match expect_vr(header, &[*b"SH"]).and_then(|()| decode_optional_text(value, "StackID"))
+            {
+                Ok(value) => fg.stack_id = value.map(Arc::from),
+                Err(err) => fg.warnings.push(optional_warning("Frame StackID", &err)),
+            }
         }
         TAG_IN_STACK_POSITION_NUMBER => {
-            expect_vr(header, &[*b"UL"])?;
-            let position = decode_single_u32(value, "InStackPositionNumber")?;
-            fg.in_stack_position = Some(position);
+            match expect_vr(header, &[*b"UL"])
+                .and_then(|()| decode_single_u32(value, "InStackPositionNumber"))
+            {
+                Ok(position) => fg.in_stack_position = Some(position),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame InStackPositionNumber", &err)),
+            }
         }
         TAG_TEMPORAL_POSITION_INDEX => {
-            expect_vr(header, &[*b"UL"])?;
-            let index = decode_single_u32(value, "TemporalPositionIndex")?;
-            fg.temporal_position_index = Some(index);
+            match expect_vr(header, &[*b"UL"])
+                .and_then(|()| decode_single_u32(value, "TemporalPositionIndex"))
+            {
+                Ok(index) => fg.temporal_position_index = Some(index),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame TemporalPositionIndex", &err)),
+            }
         }
         TAG_TEMPORAL_POSITION_IDENTIFIER => {
-            expect_vr(header, &[*b"IS"])?;
-            fg.temporal_position_identifier =
-                decode_optional_text(value, "TemporalPositionIdentifier")?.map(Arc::from);
+            match expect_vr(header, &[*b"IS"])
+                .and_then(|()| decode_optional_text(value, "TemporalPositionIdentifier"))
+            {
+                Ok(value) => fg.temporal_position_identifier = value.map(Arc::from),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame TemporalPositionIdentifier", &err)),
+            }
         }
         TAG_ACQUISITION_NUMBER => {
-            expect_vr(header, &[*b"IS"])?;
-            fg.acquisition_number =
-                decode_optional_text(value, "AcquisitionNumber")?.map(Arc::from);
+            match expect_vr(header, &[*b"IS"])
+                .and_then(|()| decode_optional_text(value, "AcquisitionNumber"))
+            {
+                Ok(value) => fg.acquisition_number = value.map(Arc::from),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame AcquisitionNumber", &err)),
+            }
         }
         TAG_EFFECTIVE_ECHO_TIME => {
-            expect_vr(header, &[*b"FD"])?;
-            fg.effective_echo_time = decode_optional_fd(value, "EffectiveEchoTime")?;
+            match expect_vr(header, &[*b"FD"])
+                .and_then(|()| decode_optional_fd(value, "EffectiveEchoTime"))
+            {
+                Ok(value) => fg.effective_echo_time = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame EffectiveEchoTime", &err)),
+            }
         }
         TAG_ECHO_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.echo_time = decode_optional_ds(value, "EchoTime")?;
+            match expect_vr(header, &[*b"DS"]).and_then(|()| decode_optional_ds(value, "EchoTime"))
+            {
+                Ok(value) => fg.echo_time = value,
+                Err(err) => fg.warnings.push(optional_warning("Frame EchoTime", &err)),
+            }
         }
         TAG_ECHO_NUMBERS => {
-            expect_vr(header, &[*b"IS"])?;
-            fg.echo_numbers = decode_optional_text(value, "EchoNumbers")?.map(Arc::from);
+            match expect_vr(header, &[*b"IS"])
+                .and_then(|()| decode_optional_text(value, "EchoNumbers"))
+            {
+                Ok(value) => fg.echo_numbers = value.map(Arc::from),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame EchoNumbers", &err)),
+            }
         }
         TAG_INVERSION_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.inversion_time = decode_optional_ds(value, "InversionTime")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "InversionTime"))
+            {
+                Ok(value) => fg.inversion_time = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame InversionTime", &err)),
+            }
         }
         TAG_DIFFUSION_B_VALUE => {
-            expect_vr(header, &[*b"FD"])?;
-            fg.diffusion_b_value = decode_optional_fd(value, "DiffusionBValue")?;
+            match expect_vr(header, &[*b"FD"])
+                .and_then(|()| decode_optional_fd(value, "DiffusionBValue"))
+            {
+                Ok(value) => fg.diffusion_b_value = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame DiffusionBValue", &err)),
+            }
         }
         TAG_DIFFUSION_GRADIENT_ORIENTATION => {
-            expect_vr(header, &[*b"FD"])?;
-            fg.diffusion_gradient_orientation =
-                decode_optional_fd_vec3(value, "DiffusionGradientOrientation")?;
+            match expect_vr(header, &[*b"FD"])
+                .and_then(|()| decode_optional_fd_vec3(value, "DiffusionGradientOrientation"))
+            {
+                Ok(value) => fg.diffusion_gradient_orientation = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame DiffusionGradientOrientation", &err)),
+            }
         }
         TAG_FRAME_REFERENCE_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.frame_reference_time = decode_optional_ds(value, "FrameReferenceTime")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "FrameReferenceTime"))
+            {
+                Ok(value) => fg.frame_reference_time = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame FrameReferenceTime", &err)),
+            }
         }
         TAG_TRIGGER_TIME => {
-            expect_vr(header, &[*b"DS"])?;
-            fg.trigger_time = decode_optional_ds(value, "TriggerTime")?;
+            match expect_vr(header, &[*b"DS"])
+                .and_then(|()| decode_optional_ds(value, "TriggerTime"))
+            {
+                Ok(value) => fg.trigger_time = value,
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame TriggerTime", &err)),
+            }
         }
         TAG_CARDIAC_CYCLE_POSITION => {
-            expect_vr(header, &[*b"CS"])?;
-            fg.cardiac_cycle_position =
-                decode_optional_text(value, "CardiacCyclePosition")?.map(Arc::from);
+            match expect_vr(header, &[*b"CS"])
+                .and_then(|()| decode_optional_text(value, "CardiacCyclePosition"))
+            {
+                Ok(value) => fg.cardiac_cycle_position = value.map(Arc::from),
+                Err(err) => fg
+                    .warnings
+                    .push(optional_warning("Frame CardiacCyclePosition", &err)),
+            }
         }
         TAG_FRAME_TYPE => {
-            expect_vr(header, &[*b"CS"])?;
-            fg.frame_type = Some(Arc::from(decode_multi_text(value, "FrameType")?));
+            match expect_vr(header, &[*b"CS"]).and_then(|()| decode_multi_text(value, "FrameType"))
+            {
+                Ok(items) => fg.frame_type = Some(Arc::from(items)),
+                Err(err) => fg.warnings.push(optional_warning("Frame FrameType", &err)),
+            }
         }
         TAG_IMAGE_TYPE => {
-            expect_vr(header, &[*b"CS"])?;
-            fg.image_type = Some(Arc::from(decode_multi_text(value, "ImageType")?));
+            match expect_vr(header, &[*b"CS"]).and_then(|()| decode_multi_text(value, "ImageType"))
+            {
+                Ok(items) => fg.image_type = Some(Arc::from(items)),
+                Err(err) => fg.warnings.push(optional_warning("Frame ImageType", &err)),
+            }
         }
         _ => {}
     }
@@ -1794,18 +2151,34 @@ fn parse_dimension_index_item(
         let value = read_bytes(data, pos, len, ctx.bound)?;
         match header.tag {
             TAG_DIMENSION_DESCRIPTION_LABEL => {
-                expect_vr(&header, &[*b"LO"])?;
-                definition.label = decode_optional_text(value, "DimensionDescriptionLabel")?;
+                match expect_vr(&header, &[*b"LO"])
+                    .and_then(|()| decode_optional_text(value, "DimensionDescriptionLabel"))
+                {
+                    Ok(label) => definition.label = label,
+                    Err(err) => definition
+                        .warnings
+                        .push(optional_warning("DimensionDescriptionLabel", &err)),
+                }
             }
             TAG_DIMENSION_INDEX_POINTER => {
-                expect_vr(&header, &[*b"AT"])?;
-                definition.dimension_index_pointer =
-                    Some(decode_at(value, "DimensionIndexPointer")?);
+                match expect_vr(&header, &[*b"AT"])
+                    .and_then(|()| decode_at(value, "DimensionIndexPointer"))
+                {
+                    Ok(pointer) => definition.dimension_index_pointer = Some(pointer),
+                    Err(err) => definition
+                        .warnings
+                        .push(optional_warning("DimensionIndexPointer", &err)),
+                }
             }
             TAG_FUNCTIONAL_GROUP_POINTER => {
-                expect_vr(&header, &[*b"AT"])?;
-                definition.functional_group_pointer =
-                    Some(decode_at(value, "FunctionalGroupPointer")?);
+                match expect_vr(&header, &[*b"AT"])
+                    .and_then(|()| decode_at(value, "FunctionalGroupPointer"))
+                {
+                    Ok(pointer) => definition.functional_group_pointer = Some(pointer),
+                    Err(err) => definition
+                        .warnings
+                        .push(optional_warning("FunctionalGroupPointer", &err)),
+                }
             }
             _ => {}
         }
@@ -2069,12 +2442,241 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
     Ok(fields)
 }
 
+#[derive(Debug, Clone)]
+struct MosaicSpec {
+    grid: usize,
+    tile_rows: usize,
+    tile_cols: usize,
+    slices: usize,
+    spacing_mm: f64,
+    slice_step: [f64; 3],
+}
+
+fn ceil_sqrt(value: usize) -> usize {
+    let mut root = 0usize;
+    while root.saturating_mul(root) < value {
+        root += 1;
+    }
+    root
+}
+
+fn vector_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn vector_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn normalize_vector(value: [f64; 3]) -> Option<[f64; 3]> {
+    if !value.iter().all(|component| component.is_finite()) {
+        return None;
+    }
+    let norm = vector_dot(value, value).sqrt();
+    if !norm.is_finite() || norm <= 1e-12 {
+        return None;
+    }
+    Some([value[0] / norm, value[1] / norm, value[2] / norm])
+}
+
+fn offset_position(origin: [f64; 3], direction: [f64; 3], distance: f64) -> [f64; 3] {
+    [
+        origin[0] + direction[0] * distance,
+        origin[1] + direction[1] * distance,
+        origin[2] + direction[2] * distance,
+    ]
+}
+
+fn detect_mosaic(
+    fields: &RawFields,
+    stored_rows: usize,
+    stored_cols: usize,
+    stored_frames: usize,
+    template: &FrameMetadata,
+) -> Result<Option<MosaicSpec>, Error> {
+    let image_type_mosaic = fields
+        .top_descriptors
+        .image_type
+        .as_deref()
+        .is_some_and(|types| {
+            types
+                .iter()
+                .any(|value| value.trim().to_ascii_uppercase().contains("MOSAIC"))
+        });
+    let csa_n = fields
+        .csa_image_info
+        .as_ref()
+        .and_then(|info| info.number_of_images_in_mosaic)
+        .or_else(|| {
+            fields
+                .csa_series_info
+                .as_ref()
+                .and_then(|info| info.number_of_images_in_mosaic)
+        });
+    let tag_n = fields.mosaic_count;
+    let csa_malformed = fields
+        .csa_image_info
+        .as_ref()
+        .and_then(|info| info.malformed.clone())
+        .or_else(|| {
+            fields
+                .csa_series_info
+                .as_ref()
+                .and_then(|info| info.malformed.clone())
+        });
+    let count = match (csa_n, tag_n) {
+        (Some(left), Some(right)) if left != right => {
+            return Err(Error::Unsupported(format!(
+                "Siemens mosaic NumberOfImagesInMosaic disagrees between the CSA header ({left}) and private tag (0019,100A) ({right}); refusing to guess mosaic geometry"
+            )));
+        }
+        (Some(value), _) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    };
+    let indicated = image_type_mosaic || count.is_some_and(|value| value != 1);
+    if !indicated {
+        return Ok(None);
+    }
+    let count = match count {
+        Some(0) => {
+            return Err(Error::Unsupported(
+                "Siemens mosaic has NumberOfImagesInMosaic=0; refusing to treat it as a 2D image"
+                    .to_string(),
+            ));
+        }
+        Some(value) => value,
+        None => {
+            let detail = csa_malformed
+                .map(|reason| format!(" (CSA header parse failed: {reason})"))
+                .unwrap_or_default();
+            return Err(Error::Unsupported(format!(
+                "Siemens mosaic image detected but no usable NumberOfImagesInMosaic was found in the Siemens CSA header or private tag (0019,100A){detail}; refusing to show the tiled mosaic as a 2D image"
+            )));
+        }
+    };
+    if stored_frames != 1 {
+        return Err(Error::Unsupported(format!(
+            "Siemens mosaic with stored NumberOfFrames={stored_frames} is not supported; refusing to unpack an ambiguous multi-frame mosaic"
+        )));
+    }
+    if count > MAX_FRAMES {
+        return Err(parse_error(format!(
+            "Siemens mosaic NumberOfImagesInMosaic={count} exceeds the maximum supported frame count of {MAX_FRAMES}"
+        )));
+    }
+    let grid = ceil_sqrt(count);
+    if grid == 0
+        || stored_rows == 0
+        || stored_cols == 0
+        || !stored_rows.is_multiple_of(grid)
+        || !stored_cols.is_multiple_of(grid)
+    {
+        return Err(Error::Unsupported(format!(
+            "Siemens mosaic with {count} images does not divide cleanly into a {grid}x{grid} tile grid for stored dimensions {stored_rows}x{stored_cols}; refusing to guess tile geometry"
+        )));
+    }
+    let tile_rows = stored_rows / grid;
+    let tile_cols = stored_cols / grid;
+    if tile_rows == 0 || tile_cols == 0 {
+        return Err(Error::Unsupported(
+            "Siemens mosaic tile dimensions are zero; refusing to unpack".to_string(),
+        ));
+    }
+    let csa_spacing = fields
+        .csa_image_info
+        .as_ref()
+        .and_then(|info| info.slice_spacing_mm)
+        .or_else(|| {
+            fields
+                .csa_series_info
+                .as_ref()
+                .and_then(|info| info.slice_spacing_mm)
+        });
+    let csa_thickness = fields
+        .csa_image_info
+        .as_ref()
+        .and_then(|info| info.slice_thickness_mm)
+        .or_else(|| {
+            fields
+                .csa_series_info
+                .as_ref()
+                .and_then(|info| info.slice_thickness_mm)
+        });
+    let spacing_mm = [
+        fields.spacing_between_slices,
+        csa_spacing,
+        fields.slice_thickness,
+        csa_thickness,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| value.is_finite() && *value > 0.0)
+    .ok_or_else(|| {
+        Error::Unsupported(
+            "Siemens mosaic image detected but slice spacing is unavailable from DICOM/CSA geometry; refusing to guess slice positions"
+                .to_string(),
+        )
+    })?;
+    let row = [
+        template.image_orientation[0],
+        template.image_orientation[1],
+        template.image_orientation[2],
+    ];
+    let col = [
+        template.image_orientation[3],
+        template.image_orientation[4],
+        template.image_orientation[5],
+    ];
+    let dicom_normal = normalize_vector(vector_cross(row, col)).ok_or_else(|| {
+        Error::Unsupported(
+            "Siemens mosaic has an invalid ImageOrientationPatient and cannot determine slice positions"
+                .to_string(),
+        )
+    })?;
+    let csa_normal = fields
+        .csa_image_info
+        .as_ref()
+        .and_then(|info| info.slice_normal)
+        .or_else(|| {
+            fields
+                .csa_series_info
+                .as_ref()
+                .and_then(|info| info.slice_normal)
+        })
+        .and_then(normalize_vector);
+    let slice_step = match csa_normal {
+        Some(normal) if vector_dot(normal, dicom_normal).abs() >= 0.9 => {
+            if vector_dot(normal, dicom_normal) < 0.0 {
+                [-dicom_normal[0], -dicom_normal[1], -dicom_normal[2]]
+            } else {
+                dicom_normal
+            }
+        }
+        _ => dicom_normal,
+    };
+    Ok(Some(MosaicSpec {
+        grid,
+        tile_rows,
+        tile_cols,
+        slices: count,
+        spacing_mm,
+        slice_step,
+    }))
+}
+
 struct ValidatedImage {
     transfer_syntax: TransferSyntax,
     series_uid: String,
     modality: String,
     rows: usize,
     cols: usize,
+    logical_rows: usize,
+    logical_cols: usize,
+    logical_number_of_frames: usize,
     samples_per_pixel: usize,
     bits_allocated: u16,
     bits_stored: u16,
@@ -2097,6 +2699,9 @@ struct ValidatedImage {
     instance_number: Option<i32>,
     monochrome1: bool,
     lossy_image_compression: bool,
+    warnings: Vec<String>,
+    pixel_digests: Vec<Option<u128>>,
+    mosaic: Option<MosaicSpec>,
     pixel_data: PixelDataRaw,
     samples_per_frame: usize,
 }
@@ -2107,14 +2712,14 @@ impl ValidatedImage {
             transfer_syntax: self.transfer_syntax,
             series_uid: self.series_uid.clone(),
             modality: self.modality.clone(),
-            rows: self.rows,
-            cols: self.cols,
+            rows: self.logical_rows,
+            cols: self.logical_cols,
             samples_per_pixel: self.samples_per_pixel,
             bits_allocated: self.bits_allocated,
             bits_stored: self.bits_stored,
             high_bit: self.high_bit,
             pixel_representation: self.pixel_representation,
-            number_of_frames: self.number_of_frames,
+            number_of_frames: self.logical_number_of_frames,
             pixel_spacing_mm: self.pixel_spacing_mm,
             image_position: self.image_position,
             image_orientation: self.image_orientation,
@@ -2129,11 +2734,80 @@ impl ValidatedImage {
             window_width: self.window_width,
             frame_metadata: self.frame_metadata.clone(),
             dimension_indices: self.dimension_indices.clone(),
-            enhanced_multiframe: self.enhanced_multiframe,
+            enhanced_multiframe: self.enhanced_multiframe || self.mosaic.is_some(),
             series_description: self.series_description.clone(),
+            warnings: self.warnings.clone(),
+            pixel_digests: self.pixel_digests.clone(),
             frames: Vec::new(),
         }
     }
+}
+
+fn is_known_non_image_sop_class(uid: &str) -> bool {
+    uid.starts_with("1.2.840.10008.5.1.4.1.1.11.")
+        || uid == "1.2.840.10008.5.1.4.1.1.66"
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.66.")
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.88.")
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.9.")
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.481.")
+        || uid == "1.2.840.10008.1.3.10"
+}
+
+fn is_non_image_object(fields: &RawFields) -> bool {
+    if fields
+        .sop_class_uid
+        .as_deref()
+        .is_some_and(is_known_non_image_sop_class)
+    {
+        return true;
+    }
+    if fields.modality.as_deref().is_some_and(|modality| {
+        matches!(
+            modality.trim().to_ascii_uppercase().as_str(),
+            "PR" | "SR" | "RAW" | "KO" | "REG"
+        )
+    }) {
+        return true;
+    }
+    !(fields.rows.is_some()
+        || fields.cols.is_some()
+        || fields.pixel_spacing.is_some()
+        || fields.image_position.is_some()
+        || fields.image_orientation.is_some()
+        || fields.bits_allocated.is_some()
+        || fields.samples_per_pixel.is_some())
+}
+
+fn push_unique_warnings(target: &mut Vec<String>, extra: impl IntoIterator<Item = String>) {
+    for warning in extra {
+        if !target.contains(&warning) {
+            target.push(warning);
+        }
+    }
+}
+
+fn hash_digest_bytes(hash: &mut (u64, u64), bytes: &[u8]) {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
+        hash.0 = (hash.0 ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        hash.1 = (hash.1 ^ word.rotate_left(29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+    for &byte in remainder {
+        hash.0 = (hash.0 ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        hash.1 = (hash.1 ^ u64::from(byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+fn bytes_digest(parts: &[&[u8]], params: &[u64]) -> u128 {
+    let mut hash = (0xcbf2_9ce4_8422_2325_u64, 0x243f_6a88_85a3_08d3_u64);
+    for &param in params {
+        hash_digest_bytes(&mut hash, &param.to_le_bytes());
+    }
+    for part in parts {
+        hash_digest_bytes(&mut hash, part);
+    }
+    (u128::from(hash.0) << 64) | u128::from(hash.1)
 }
 
 fn validate_uncompressed_pixel_data(
@@ -2359,6 +3033,13 @@ fn validate_image_fields(
     memory_budget_bytes: usize,
     data: &[u8],
 ) -> Result<ValidatedImage, Error> {
+    if let Some(sop_class) = fields.sop_class_uid.as_deref()
+        && is_known_non_image_sop_class(sop_class)
+    {
+        return Err(Error::NotImage(format!(
+            "SOP Class UID {sop_class} identifies a non-image DICOM object (not a supported grayscale image)"
+        )));
+    }
     if fields.has_modality_lut_sequence {
         return Err(Error::Unsupported(
             "Modality LUT Sequence (0028,3000) is not supported; refusing to report un-LUTed values"
@@ -2389,6 +3070,12 @@ fn validate_image_fields(
         )));
     }
     if fields.pixel_data.is_none() {
+        if is_non_image_object(&fields) {
+            return Err(Error::NotImage(
+                "missing PixelData (7FE0,0010); file is not a supported DICOM image object"
+                    .to_string(),
+            ));
+        }
         return Err(parse_error(
             "missing PixelData (7FE0,0010); file is not a supported image object",
         ));
@@ -2611,12 +3298,146 @@ fn validate_image_fields(
             }
         }
     }
+    let mut logical_rows = rows;
+    let mut logical_cols = cols;
+    let mut logical_number_of_frames = number_of_frames;
+    let mut mosaic = None;
     let frame_metadata = if has_functional_groups {
         resolve_enhanced_frames(&fields, number_of_frames)?
     } else {
         let template = frame_metadata_from_group(&top_level_functional_group(&fields), None)?;
-        vec![template; number_of_frames]
+        if let Some(spec) = detect_mosaic(&fields, rows, cols, number_of_frames, &template)? {
+            logical_rows = spec.tile_rows;
+            logical_cols = spec.tile_cols;
+            logical_number_of_frames = spec.slices;
+            let mut frames_metadata = Vec::with_capacity(spec.slices);
+            for index in 0..spec.slices {
+                let mut metadata = template.clone();
+                metadata.image_position = offset_position(
+                    template.image_position,
+                    spec.slice_step,
+                    index as f64 * spec.spacing_mm,
+                );
+                metadata.spacing_between_slices_mm = Some(spec.spacing_mm);
+                frames_metadata.push(metadata);
+            }
+            mosaic = Some(spec);
+            frames_metadata
+        } else {
+            vec![template; number_of_frames]
+        }
     };
+    let digest_params = [
+        logical_rows as u64,
+        logical_cols as u64,
+        u64::from(bits_allocated),
+        u64::from(bits_stored),
+        u64::from(high_bit),
+        u64::from(pixel_representation),
+    ];
+    let stored_pixel_digests: Vec<Option<u128>> =
+        match (transfer_syntax, pixel_data_ref, number_of_frames) {
+            (
+                TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
+                PixelDataRaw::Defined { .. },
+                frame_count,
+            ) => {
+                let bytes = defined_pixel_bytes(pixel_data_ref, data)?;
+                let bytes_per_sample = usize::from(bits_allocated / 8);
+                let frame_bytes = samples_per_frame
+                    .checked_mul(bytes_per_sample)
+                    .ok_or_else(|| parse_error("frame byte count overflow"))?;
+                (0..frame_count)
+                    .map(|frame_index| {
+                        let start = frame_index.checked_mul(frame_bytes)?;
+                        let end = start.checked_add(frame_bytes)?;
+                        let frame_bytes = bytes.get(start..end)?;
+                        Some(bytes_digest(&[frame_bytes], &digest_params))
+                    })
+                    .collect()
+            }
+            (transfer_syntax, PixelDataRaw::Encapsulated { fragments, .. }, frame_count) => {
+                if frame_count == 1 {
+                    let mut hash = (
+                        0xcbff_2c9f_8422_2325_u64 ^ u64::from(bits_allocated),
+                        0x243f_6a88_85a3_08d3_u64 ^ u64::from(bits_stored),
+                    );
+                    for &param in &digest_params {
+                        hash_digest_bytes(&mut hash, &param.to_le_bytes());
+                    }
+                    hash_digest_bytes(&mut hash, transfer_syntax.uid().as_bytes());
+                    for fragment in fragments {
+                        hash_digest_bytes(&mut hash, &fragment.data);
+                    }
+                    vec![Some((u128::from(hash.0) << 64) | u128::from(hash.1))]
+                } else {
+                    vec![None; frame_count]
+                }
+            }
+            _ => vec![None; number_of_frames],
+        };
+    let pixel_digests = if let Some(spec) = &mosaic {
+        match (transfer_syntax, pixel_data_ref) {
+            (
+                TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
+                PixelDataRaw::Defined { .. },
+            ) => {
+                let bytes = defined_pixel_bytes(pixel_data_ref, data)?;
+                let bytes_per_sample = usize::from(bits_allocated / 8);
+                let row_bytes = spec
+                    .tile_cols
+                    .checked_mul(bytes_per_sample)
+                    .ok_or_else(|| parse_error("mosaic tile row byte count overflow"))?;
+                let mut digests = Vec::with_capacity(spec.slices);
+                for slice_index in 0..spec.slices {
+                    let tile_row = slice_index / spec.grid;
+                    let tile_col = slice_index % spec.grid;
+                    let mut hash = (0xcbf2_9ce4_8422_2325_u64, 0x243f_6a88_85a3_08d3_u64);
+                    for &param in &digest_params {
+                        hash_digest_bytes(&mut hash, &param.to_le_bytes());
+                    }
+                    for row in 0..spec.tile_rows {
+                        let stored_row = tile_row * spec.tile_rows + row;
+                        let start = stored_row
+                            .checked_mul(cols)
+                            .and_then(|base| base.checked_add(tile_col * spec.tile_cols))
+                            .and_then(|base| base.checked_mul(bytes_per_sample))
+                            .ok_or_else(|| parse_error("mosaic tile byte offset overflow"))?;
+                        let end = start
+                            .checked_add(row_bytes)
+                            .ok_or_else(|| parse_error("mosaic tile byte end overflow"))?;
+                        let row_slice = bytes
+                            .get(start..end)
+                            .ok_or_else(|| parse_error("mosaic tile exceeds PixelData bounds"))?;
+                        hash_digest_bytes(&mut hash, row_slice);
+                    }
+                    digests.push(Some((u128::from(hash.0) << 64) | u128::from(hash.1)));
+                }
+                digests
+            }
+            _ => stored_pixel_digests.first().copied().flatten().map_or_else(
+                || vec![None; spec.slices],
+                |digest| vec![Some(digest); spec.slices],
+            ),
+        }
+    } else {
+        stored_pixel_digests
+    };
+    if let Some(spec) = &mosaic {
+        let logical_metadata_bytes = spec
+            .slices
+            .checked_mul(std::mem::size_of::<FrameMetadata>())
+            .and_then(|bytes| bytes.checked_mul(2))
+            .ok_or_else(|| parse_error("mosaic frame metadata memory requirement overflow"))?;
+        let required = required_bytes
+            .checked_add(logical_metadata_bytes)
+            .ok_or_else(|| parse_error("mosaic memory requirement overflow"))?;
+        if required > memory_budget_bytes {
+            return Err(parse_error(format!(
+                "decoded memory requirement {required} bytes for the mosaic exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+            )));
+        }
+    }
     let first_metadata = frame_metadata
         .first()
         .ok_or_else(|| parse_error("image has no frames"))?;
@@ -2637,6 +3458,26 @@ fn validate_image_fields(
         }
     }
     let series_description = fields.series_description.clone();
+    let mut warnings = fields.warnings.clone();
+    push_unique_warnings(&mut warnings, fields.top_descriptors.warnings.clone());
+    if let Some(shared) = &fields.shared_functional_groups {
+        push_unique_warnings(&mut warnings, shared.warnings.clone());
+    }
+    for frame in &fields.per_frame_functional_groups {
+        push_unique_warnings(&mut warnings, frame.warnings.clone());
+    }
+    for definition in &fields.dimension_indices {
+        push_unique_warnings(&mut warnings, definition.warnings.clone());
+    }
+    if let Some(spec) = &mosaic {
+        push_unique_warnings(
+            &mut warnings,
+            vec![format!(
+                "Siemens mosaic image unpacked into {} slices of {}x{} pixels from a {}x{} stored mosaic",
+                spec.slices, spec.tile_rows, spec.tile_cols, rows, cols
+            )],
+        );
+    }
     let pixel_data = fields
         .pixel_data
         .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
@@ -2647,6 +3488,9 @@ fn validate_image_fields(
         modality,
         rows,
         cols,
+        logical_rows,
+        logical_cols,
+        logical_number_of_frames,
         samples_per_pixel,
         bits_allocated,
         bits_stored,
@@ -2669,6 +3513,9 @@ fn validate_image_fields(
         instance_number: fields.instance_number,
         monochrome1,
         lossy_image_compression,
+        warnings,
+        pixel_digests,
+        mosaic,
         pixel_data,
         samples_per_frame,
     })
@@ -3008,6 +3855,57 @@ fn parse_part10_fields(data: &[u8]) -> Result<(TransferSyntax, RawFields), Error
     Ok((transfer_syntax, fields))
 }
 
+fn extract_mosaic_tile<T: Copy>(
+    samples: &[T],
+    stored_cols: usize,
+    spec: &MosaicSpec,
+    slice_index: usize,
+) -> Result<Vec<T>, Error> {
+    let tile_row = slice_index / spec.grid;
+    let tile_col = slice_index % spec.grid;
+    let mut out = Vec::with_capacity(spec.tile_rows.saturating_mul(spec.tile_cols));
+    for row in 0..spec.tile_rows {
+        let stored_row = tile_row
+            .checked_mul(spec.tile_rows)
+            .and_then(|base| base.checked_add(row))
+            .ok_or_else(|| parse_error("mosaic tile row overflow"))?;
+        let start = stored_row
+            .checked_mul(stored_cols)
+            .and_then(|base| base.checked_add(tile_col.checked_mul(spec.tile_cols)?))
+            .ok_or_else(|| parse_error("mosaic tile offset overflow"))?;
+        let end = start
+            .checked_add(spec.tile_cols)
+            .ok_or_else(|| parse_error("mosaic tile end overflow"))?;
+        let row_samples = samples
+            .get(start..end)
+            .ok_or_else(|| parse_error("mosaic tile exceeds decoded frame bounds"))?;
+        out.extend_from_slice(row_samples);
+    }
+    Ok(out)
+}
+
+fn expand_mosaic_frames(
+    validated: &ValidatedImage,
+    stored_frames: Vec<Frame>,
+) -> Result<Vec<Frame>, Error> {
+    let Some(spec) = &validated.mosaic else {
+        return Ok(stored_frames);
+    };
+    if stored_frames.len() != 1 {
+        return Err(parse_error(
+            "internal error: mosaic decoding did not produce one stored frame",
+        ));
+    }
+    let source = &stored_frames[0].samples;
+    let mut frames = Vec::with_capacity(spec.slices);
+    for slice_index in 0..spec.slices {
+        frames.push(Frame {
+            samples: extract_mosaic_tile(source, validated.cols, spec, slice_index)?,
+        });
+    }
+    Ok(frames)
+}
+
 /// Parse a DICOM Part 10 file from memory using an explicit decoded-sample
 /// memory budget in bytes.
 pub fn parse_dicom_with_memory_limit(
@@ -3028,7 +3926,8 @@ pub fn parse_dicom_with_memory_limit(
         "the fully decoded image",
     )?;
     let mut image = validated.metadata_image();
-    image.frames = decode_frames(&validated, data)?;
+    let decoded = decode_frames(&validated, data)?;
+    image.frames = expand_mosaic_frames(&validated, decoded)?;
     Ok(image)
 }
 
@@ -3054,15 +3953,18 @@ pub(crate) fn parse_dicom_selected_frames(
     sorted.sort_unstable();
     sorted.dedup();
     for &frame_index in &sorted {
-        if frame_index >= validated.number_of_frames {
+        if frame_index >= validated.logical_number_of_frames {
             return Err(parse_error(format!(
                 "frame index {frame_index} is out of range 0..{}",
-                validated.number_of_frames
+                validated.logical_number_of_frames
             )));
         }
     }
-    let decode_samples = validated
-        .samples_per_frame
+    let logical_samples_per_frame = validated
+        .logical_rows
+        .checked_mul(validated.logical_cols)
+        .ok_or_else(|| parse_error("logical frame sample count overflow"))?;
+    let decode_samples = logical_samples_per_frame
         .checked_mul(sorted.len())
         .ok_or_else(|| parse_error("selected frame sample count overflow"))?;
     ensure_decode_memory_budget(
@@ -3072,7 +3974,23 @@ pub(crate) fn parse_dicom_selected_frames(
         "selected frames",
     )?;
     let image = validated.metadata_image();
-    let frames = decode_selected_compact_frames(&validated, data, &sorted)?;
+    let frames = if let Some(spec) = &validated.mosaic {
+        let stored = decode_selected_compact_frames(&validated, data, &[0])?;
+        let source = stored
+            .first()
+            .map(|(_, samples)| samples.as_slice())
+            .ok_or_else(|| parse_error("mosaic stored frame was not decoded"))?;
+        let mut frames = Vec::with_capacity(sorted.len());
+        for &slice_index in &sorted {
+            frames.push((
+                slice_index,
+                extract_mosaic_tile(source, validated.cols, spec, slice_index)?,
+            ));
+        }
+        frames
+    } else {
+        decode_selected_compact_frames(&validated, data, &sorted)?
+    };
     Ok((image, frames))
 }
 

@@ -1690,3 +1690,113 @@ it supersedes it.
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D47 — Public-study robustness: per-item isolation, exact duplicates, size
+## splitting, mixed spacing, and Siemens mosaics (2026-12-24)
+
+The theme was "one oddity must never take down a whole series, and never
+produce a silently wrong result." Tests were added first in `tests/fix12.rs`
+and observed failing before each corresponding implementation (the initial
+run was `0 passed; 3 failed` for items 1-3, then `3 passed; 3 failed` for
+items 4-6, then `6 passed; 3 failed` for item 7, and all nine passed after
+implementation). No crates were added, everything is offline, and no git
+commands were run.
+
+1. **Multi-valued WindowCenter/WindowWidth:** VM 1-n window tags (common in
+   CT colonography, NLST and Philips CT) previously failed because the DS
+   decoder required exactly one value. Top-level and per-frame functional-group
+   `WindowCenter`/`WindowWidth` now decode via `decode_optional_ds_first`,
+   taking the first value of the backslash-separated list (the first
+   center/width pair).
+2. **Malformed optional/display metadata:** parsing now distinguishes values
+   needed for pixels or geometry from optional metadata. Optional/display
+   values (window/level, InstanceNumber, SeriesDescription, echo/effective
+   echo/echo numbers, inversion/trigger/frame-reference times,
+   diffusion b-value/gradient, acquisition/temporal identifiers, stack ID,
+   in-stack/temporal positions, dimension index values and dimension
+   descriptors, frame/image type, cardiac cycle position,
+   LossyImageCompression, and SliceThickness/SpacingBetweenSlices hints) that
+   are malformed are ignored and reported as deduplicated `Volume` warnings
+   (visible in `series` JSON, CLI `slice`/`mip` stderr, and MCP metadata).
+   Required pixel/geometry values (SeriesInstanceUID, Modality, Rows/Columns,
+   PixelSpacing, ImagePositionPatient, ImageOrientationPatient, bit layout,
+   photometric interpretation, rescale slope/intercept, PixelData, and
+   transition syntax/structure errors) remain strict errors.
+3. **Non-image objects sharing a SeriesInstanceUID:** added `Error::NotImage`
+   for well-formed DICOM non-image objects (known presentation-state, Raw
+   Data, registration/segmentation, structured-report, radiotherapy, and other
+   non-image SOP classes, or objects with no image module/geometry, with
+   missing PixelData). Directory scans report them as file-level skipped
+   entries only; they no longer enter the series-poisoning UID map and do not
+   prevent real images sharing their UID from listing, rendering, or probing.
+   Selection ignores non-image objects when image files exist; if a UID has
+   only non-image object(s), selecting it still fails with the skipped reason
+   (preserving the existing structured-report selection contract). Malformed
+   or truncated image files whose UID is readable still poison the series as
+   before.
+4. **Exact duplicate slices:** the parser computes a deterministic 128-bit
+   pixel-content digest per frame (uncompressed frame bytes with pixel-format
+   parameters; single-frame compressed fragment payload with syntax/format;
+   per-tile digests for uncompressed mosaics). Before splitting/assembly,
+   candidates at the same position (within 0.01 mm) with the same geometry,
+   modality, polarity, spacing, rescale values, identity/grouping features,
+   and identical pixel digest are deduplicated: the later copy is dropped and
+   a `dropped duplicate slice ... (identical pixels and position)` warning is
+   added. Differing pixels at the same position are never merged: they still
+   fail as duplicates or split only when real distinguishing temporal/echo/
+   dimension attributes exist. Duplicate pruning is bucketed by digest and is
+   linear for the common distinct-pixel case.
+5. **Different image sizes (MPR exports):** candidate splitting now includes a
+   `dimensions=<rows>x<cols>` feature, and group validity requires matching
+   rows/columns as well as consistent orientation and unique positions. A
+   series mixing image sizes now splits into one volume per size with stable
+   derived UIDs and a dimensions description instead of being refused whole.
+   Equal-size behavior and existing derived-UID output are unchanged.
+6. **Mixed 4 mm / 7 mm slice intervals (GE head CT):** conflicting
+   `SpacingBetweenSlices` or `SliceThickness` hints across slices are no longer
+   geometry errors. The conflicting hint is ignored with an explicit
+   `inconsistent ... hint ... using true slice positions` warning, and
+   assembly continues from the actual slice positions with non-uniform spacing
+   warnings as appropriate. Invalid/non-positive hints remain ignored with a
+   warning; true slice positions stay authoritative.
+7. **Siemens mosaic images:** added a bounds-checked Siemens CSA Image/Series
+   Header Info `(0029,1010)`/`(0029,1020)` parser (CSA1 and CSA2 `SV10`, with
+   item-padding fallback and printable tag-name validation) in
+   `src/dicom/csa.rs`, extracting `NumberOfImagesInMosaic`, optional
+   `SliceNormalVector`, and slice-spacing/thickness fields. Private
+   `(0019,100A)` supplies a fallback count (text or US/binary, including
+   implicit VR), and disagreement between CSA and private counts is refused
+   rather than guessed. Mosaics are detected from `ImageType` containing
+   `MOSAIC` or a count > 1. Standard single-frame mosaics are unpacked using
+   `grid = ceil(sqrt(N))` (stored rows/columns must divide evenly), Siemens
+   row-major tile order, and a logical frame per tile with per-slice
+   `ImagePositionPatient = first_IPP + index * spacing * slice_normal`
+   (CSA `SliceNormalVector` sign honored when aligned with the DICOM
+   orientation normal; spacing from DICOM SpacingBetweenSlices, CSA spacing,
+   SliceThickness, or CSA thickness). Unpacked frames flow through the normal
+   enhanced-frame candidate/splitting/selected-frame pipeline, including
+   compact selected-frame decoding by extracting the requested tile(s), and
+   add a `Siemens mosaic image unpacked into N slices...` warning. Missing or
+   malformed CSA/count, indivisible grids, unavailable slice spacing,
+   nonzero-spacing failures, and stored multi-frame mosaics are skipped with a
+   clear `Siemens mosaic` reason instead of displaying a tiled 2D image.
+   Limitations: the CSA `ASCCONV`/`MrPhoenixProtocol` text block is not
+   interpreted; geometry must come from top-level DICOM tags or the parsed CSA
+   fields above. Rectangular/custom tile layouts and ambiguous multi-frame
+   mosaics are refused rather than guessed.
+
+## D48 — Verification record after public-study robustness fixes (2026-12-24)
+
+- `cargo test --offline` passed: 182 integration tests across CLI (19), fix12
+  (9), JPEG Lossless (12), JPEG DCT (7), JPEG-LS (10), parser (18), RLE (6),
+  sequences (7), enhanced (21), lossy labels (2), MCP (15), rendering (25),
+  render pinning (2), review2 (6), and volume assembly (23); 0 failed, 2
+  ignored (opt-in release performance/profile tests). Doc-tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies, no network, and no git commands were used. All tests
+  use synthetic DICOM bytes generated at run time; no real patient data was
+  added to the repository. The Siemens mosaic implementation was not validated
+  against clinical files in this repository, and CSA ASCCONV-only geometry
+  remains out of scope (such mosaics are skipped with a clear reason).
