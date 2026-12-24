@@ -1,6 +1,9 @@
 use std::fs;
 use std::path::Path;
 
+use crate::dicom::jpeg_lossless::{
+    JpegLosslessInfo, decode_jpeg_lossless_frames, validate_jpeg_lossless_frames,
+};
 use crate::dicom::rle::{EncapsulatedFragment, decode_rle_frames, decode_sample};
 use crate::error::Error;
 
@@ -10,6 +13,8 @@ pub enum TransferSyntax {
     ExplicitVrLittleEndian,
     ImplicitVrLittleEndian,
     RleLossless,
+    JpegLosslessProcess14,
+    JpegLosslessSv1,
 }
 
 impl TransferSyntax {
@@ -18,6 +23,8 @@ impl TransferSyntax {
             TransferSyntax::ExplicitVrLittleEndian => "1.2.840.10008.1.2.1",
             TransferSyntax::ImplicitVrLittleEndian => "1.2.840.10008.1.2",
             TransferSyntax::RleLossless => "1.2.840.10008.1.2.5",
+            TransferSyntax::JpegLosslessProcess14 => "1.2.840.10008.1.2.4.57",
+            TransferSyntax::JpegLosslessSv1 => "1.2.840.10008.1.2.4.70",
         }
     }
 
@@ -26,10 +33,14 @@ impl TransferSyntax {
             "1.2.840.10008.1.2.1" => Ok(TransferSyntax::ExplicitVrLittleEndian),
             "1.2.840.10008.1.2" => Ok(TransferSyntax::ImplicitVrLittleEndian),
             "1.2.840.10008.1.2.5" => Ok(TransferSyntax::RleLossless),
+            "1.2.840.10008.1.2.4.57" => Ok(TransferSyntax::JpegLosslessProcess14),
+            "1.2.840.10008.1.2.4.70" => Ok(TransferSyntax::JpegLosslessSv1),
             other => Err(Error::Unsupported(format!(
                 "unsupported transfer syntax UID {other}; supported transfer syntaxes are \
                  Explicit VR Little Endian (1.2.840.10008.1.2.1), Implicit VR Little Endian \
-                 (1.2.840.10008.1.2), and RLE Lossless (1.2.840.10008.1.2.5)"
+                 (1.2.840.10008.1.2), RLE Lossless (1.2.840.10008.1.2.5), JPEG Lossless \
+                 Process 14 (1.2.840.10008.1.2.4.57), and JPEG Lossless SV1 \
+                 (1.2.840.10008.1.2.4.70)"
             ))),
         }
     }
@@ -956,7 +967,91 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
     Ok(fields)
 }
 
-fn build_image(transfer_syntax: TransferSyntax, fields: RawFields) -> Result<DicomImage, Error> {
+struct ValidatedImage {
+    transfer_syntax: TransferSyntax,
+    series_uid: String,
+    modality: String,
+    rows: usize,
+    cols: usize,
+    samples_per_pixel: usize,
+    bits_allocated: u16,
+    bits_stored: u16,
+    high_bit: u16,
+    pixel_representation: u16,
+    number_of_frames: usize,
+    pixel_spacing_mm: [f64; 2],
+    image_position: [f64; 3],
+    image_orientation: [f64; 6],
+    rescale_slope: f64,
+    rescale_intercept: f64,
+    spacing_between_slices_mm: Option<f64>,
+    slice_thickness_mm: Option<f64>,
+    instance_number: Option<i32>,
+    pixel_data: PixelDataRaw,
+    samples_per_frame: usize,
+}
+
+impl ValidatedImage {
+    fn metadata_image(&self) -> DicomImage {
+        DicomImage {
+            transfer_syntax: self.transfer_syntax,
+            series_uid: self.series_uid.clone(),
+            modality: self.modality.clone(),
+            rows: self.rows,
+            cols: self.cols,
+            samples_per_pixel: self.samples_per_pixel,
+            bits_allocated: self.bits_allocated,
+            bits_stored: self.bits_stored,
+            high_bit: self.high_bit,
+            pixel_representation: self.pixel_representation,
+            number_of_frames: self.number_of_frames,
+            pixel_spacing_mm: self.pixel_spacing_mm,
+            image_position: self.image_position,
+            image_orientation: self.image_orientation,
+            rescale_slope: self.rescale_slope,
+            rescale_intercept: self.rescale_intercept,
+            spacing_between_slices_mm: self.spacing_between_slices_mm,
+            slice_thickness_mm: self.slice_thickness_mm,
+            instance_number: self.instance_number,
+            frames: Vec::new(),
+        }
+    }
+}
+
+fn validate_uncompressed_pixel_data(
+    bytes: &[u8],
+    bits_allocated: u16,
+    rows: usize,
+    cols: usize,
+    number_of_frames: usize,
+    total_samples: usize,
+) -> Result<(), Error> {
+    if bytes.is_empty() {
+        return Err(parse_error("PixelData (7FE0,0010) is empty"));
+    }
+    let bytes_per_sample = usize::from(bits_allocated / 8);
+    let expected_bytes = total_samples
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(|| parse_error("pixel byte count overflow"))?;
+    let actual_bytes = bytes.len();
+    let length_ok = actual_bytes == expected_bytes
+        || (expected_bytes % 2 == 1
+            && actual_bytes == expected_bytes + 1
+            && actual_bytes.is_multiple_of(2));
+    if !length_ok {
+        return Err(parse_error(format!(
+            "PixelData length {} does not match expected {} bytes for {}x{}x{}",
+            actual_bytes, expected_bytes, rows, cols, number_of_frames
+        )));
+    }
+    Ok(())
+}
+
+fn validate_image_fields(
+    transfer_syntax: TransferSyntax,
+    fields: RawFields,
+    validate_payload_structure: bool,
+) -> Result<ValidatedImage, Error> {
     if fields.pixel_data.is_none() {
         return Err(parse_error(
             "missing PixelData (7FE0,0010); file is not a supported image object",
@@ -1034,7 +1129,6 @@ fn build_image(transfer_syntax: TransferSyntax, fields: RawFields) -> Result<Dic
             "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
         )));
     }
-
     let samples_per_frame = rows
         .checked_mul(cols)
         .ok_or_else(|| parse_error("Rows*Columns overflow"))?;
@@ -1048,75 +1142,68 @@ fn build_image(transfer_syntax: TransferSyntax, fields: RawFields) -> Result<Dic
     }
     let signed = pixel_representation == 1;
 
-    let frames: Vec<Frame> = match (transfer_syntax, pixel_data) {
-        (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
-            let decoded = decode_rle_frames(
-                number_of_frames,
-                samples_per_frame,
-                bits_allocated,
-                bits_stored,
-                signed,
-                &bot,
-                &fragments,
-            )?;
-            decoded
-                .into_iter()
-                .map(|samples| Frame { samples })
-                .collect()
-        }
+    match (transfer_syntax, &pixel_data) {
         (TransferSyntax::RleLossless, PixelDataRaw::Defined(_)) => {
             return Err(parse_error(
                 "RLE Lossless requires encapsulated Pixel Data with undefined length",
             ));
         }
-        (_, PixelDataRaw::Encapsulated { .. }) => {
+        (
+            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
+            PixelDataRaw::Defined(_),
+        ) => {
+            return Err(parse_error(
+                "JPEG Lossless requires encapsulated Pixel Data with undefined length",
+            ));
+        }
+        (
+            TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
+            PixelDataRaw::Encapsulated { .. },
+        ) => {
             return Err(Error::Unsupported(
-                "encapsulated Pixel Data is only supported with RLE Lossless transfer syntax"
+                "encapsulated Pixel Data requires RLE Lossless or JPEG Lossless transfer syntax"
                     .to_string(),
             ));
         }
-        (_, PixelDataRaw::Defined(bytes)) => {
-            if bytes.is_empty() {
-                return Err(parse_error("PixelData (7FE0,0010) is empty"));
-            }
-            let bytes_per_sample = usize::from(bits_allocated / 8);
-            let expected_bytes = total_samples
-                .checked_mul(bytes_per_sample)
-                .ok_or_else(|| parse_error("pixel byte count overflow"))?;
-            let actual_bytes = bytes.len();
-            let length_ok = actual_bytes == expected_bytes
-                || (expected_bytes % 2 == 1
-                    && actual_bytes == expected_bytes + 1
-                    && actual_bytes % 2 == 0);
-            if !length_ok {
-                return Err(parse_error(format!(
-                    "PixelData length {} does not match expected {} bytes for {}x{}x{}",
-                    actual_bytes, expected_bytes, rows, cols, number_of_frames
-                )));
-            }
-            let mut frames = Vec::with_capacity(number_of_frames);
-            for f in 0..number_of_frames {
-                let mut samples = Vec::with_capacity(samples_per_frame);
-                let base = f * samples_per_frame * bytes_per_sample;
-                for i in 0..samples_per_frame {
-                    let off = base + i * bytes_per_sample;
-                    let raw = match bits_allocated {
-                        8 => u32::from(bytes[off]),
-                        16 => {
-                            let word = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
-                            u32::from(word)
-                        }
-                        _ => return Err(parse_error("BitsAllocated must be 8 or 16")),
-                    };
-                    samples.push(decode_sample(raw, bits_stored, signed));
-                }
-                frames.push(Frame { samples });
-            }
-            frames
+        (
+            TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
+            PixelDataRaw::Defined(bytes),
+        ) => {
+            validate_uncompressed_pixel_data(
+                bytes,
+                bits_allocated,
+                rows,
+                cols,
+                number_of_frames,
+                total_samples,
+            )?;
         }
-    };
+        (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { fragments, .. }) => {
+            if validate_payload_structure && fragments.is_empty() {
+                return Err(parse_error(
+                    "encapsulated RLE Pixel Data contains no pixel fragments",
+                ));
+            }
+        }
+        (
+            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            if validate_payload_structure {
+                let info = JpegLosslessInfo {
+                    frames: number_of_frames,
+                    rows,
+                    cols,
+                    bits_allocated,
+                    bits_stored,
+                    signed,
+                };
+                validate_jpeg_lossless_frames(&info, bot, fragments)?;
+            }
+        }
+    }
 
-    Ok(DicomImage {
+    Ok(ValidatedImage {
         transfer_syntax,
         series_uid,
         modality,
@@ -1136,12 +1223,82 @@ fn build_image(transfer_syntax: TransferSyntax, fields: RawFields) -> Result<Dic
         spacing_between_slices_mm: fields.spacing_between_slices,
         slice_thickness_mm: fields.slice_thickness,
         instance_number: fields.instance_number,
-        frames,
+        pixel_data,
+        samples_per_frame,
     })
 }
 
-/// Parse a DICOM Part 10 file from memory.
-pub fn parse_dicom(data: &[u8]) -> Result<DicomImage, Error> {
+fn decode_frames(validated: &ValidatedImage) -> Result<Vec<Frame>, Error> {
+    let signed = validated.pixel_representation == 1;
+    let frames: Vec<Frame> = match (validated.transfer_syntax, &validated.pixel_data) {
+        (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
+            let decoded = decode_rle_frames(
+                validated.number_of_frames,
+                validated.samples_per_frame,
+                validated.bits_allocated,
+                validated.bits_stored,
+                signed,
+                bot,
+                fragments,
+            )?;
+            decoded
+                .into_iter()
+                .map(|samples| Frame { samples })
+                .collect()
+        }
+        (
+            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = JpegLosslessInfo {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                bits_allocated: validated.bits_allocated,
+                bits_stored: validated.bits_stored,
+                signed,
+            };
+            let decoded = decode_jpeg_lossless_frames(&info, bot, fragments)?;
+            decoded
+                .into_iter()
+                .map(|samples| Frame { samples })
+                .collect()
+        }
+        (
+            TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian,
+            PixelDataRaw::Defined(bytes),
+        ) => {
+            let bytes_per_sample = usize::from(validated.bits_allocated / 8);
+            let mut frames = Vec::with_capacity(validated.number_of_frames);
+            for frame_index in 0..validated.number_of_frames {
+                let mut samples = Vec::with_capacity(validated.samples_per_frame);
+                let base = frame_index * validated.samples_per_frame * bytes_per_sample;
+                for sample_index in 0..validated.samples_per_frame {
+                    let offset = base + sample_index * bytes_per_sample;
+                    let raw = match validated.bits_allocated {
+                        8 => u32::from(bytes[offset]),
+                        16 => {
+                            let word = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+                            u32::from(word)
+                        }
+                        _ => return Err(parse_error("BitsAllocated must be 8 or 16")),
+                    };
+                    samples.push(decode_sample(raw, validated.bits_stored, signed));
+                }
+                frames.push(Frame { samples });
+            }
+            frames
+        }
+        _ => {
+            return Err(parse_error(
+                "invalid PixelData / transfer syntax combination",
+            ));
+        }
+    };
+    Ok(frames)
+}
+
+fn parse_part10_fields(data: &[u8]) -> Result<(TransferSyntax, RawFields), Error> {
     if data.len() < 132 {
         return Err(parse_error(
             "not a DICOM Part 10 file: truncated before the 128-byte preamble and DICM magic",
@@ -1155,13 +1312,29 @@ pub fn parse_dicom(data: &[u8]) -> Result<DicomImage, Error> {
             "not a DICOM Part 10 file: missing DICM magic at byte offset 128",
         ));
     }
-
     let mut pos = 132usize;
     let transfer_syntax_uid = parse_transfer_syntax_uid(data, &mut pos)?;
     let transfer_syntax = TransferSyntax::from_uid(&transfer_syntax_uid)?;
     let implicit = transfer_syntax == TransferSyntax::ImplicitVrLittleEndian;
     let fields = parse_dataset(data, pos, implicit)?;
-    build_image(transfer_syntax, fields)
+    Ok((transfer_syntax, fields))
+}
+
+/// Parse a DICOM Part 10 file from memory.
+pub fn parse_dicom(data: &[u8]) -> Result<DicomImage, Error> {
+    let (transfer_syntax, fields) = parse_part10_fields(data)?;
+    let validated = validate_image_fields(transfer_syntax, fields, false)?;
+    let mut image = validated.metadata_image();
+    image.frames = decode_frames(&validated)?;
+    Ok(image)
+}
+
+/// Parse and validate DICOM metadata and pixel-payload structure without
+/// decoding pixel samples. The returned image has an empty `frames` vector.
+pub(crate) fn parse_dicom_metadata(data: &[u8]) -> Result<DicomImage, Error> {
+    let (transfer_syntax, fields) = parse_part10_fields(data)?;
+    let validated = validate_image_fields(transfer_syntax, fields, true)?;
+    Ok(validated.metadata_image())
 }
 
 /// Best-effort extraction of SeriesInstanceUID for reporting *why* a file was

@@ -182,3 +182,28 @@
 - **Current verification (D21):** `cargo test --offline` — exit 0, 73 passed,
   0 failed; `cargo clippy --offline --all-targets -- -D warnings` — exit 0;
   `cargo fmt --check` — exit 0. No git, no new crates.
+
+## JPEG Lossless and Performance Addendum (2026-12-24)
+
+- **JPEG Lossless (RED→GREEN):** an independent synthetic T.81 lossless
+  encoder in `tests/common/jpeg.rs` and 11 tests in `tests/dicom_jpeg.rs` were
+  written first and observed failing 0/11. Implemented SOF3 lossless decoding
+  for `.57` and `.70`: predictors 1–7, precisions 2–16, point transform,
+  restart intervals/predictor reset/RST cycling, `0xFF00` stuffing,
+  category-16 differences, fragmented frames with/without BOT, DICOM
+  BitsStored/sign extension, and clear rejection of colour/multi-component
+  streams. Hostile header/table/dimension/scan tests, CLI JPEG integration
+  tests, and skipped-entry coverage were added. Rules are recorded in
+  `docs/decisions.md` D22.
+- **Performance cleanup (RED→GREEN):** `tests/perf.rs` generates a synthetic
+  512x512x300 12-bit JPEG Lossless series and benchmarks release `series`,
+  `slice`, and `mip`. Split metadata validation from decoding, made the
+  directory scan metadata-only for `series` and selective per-UID for
+  `slice`/`mip`/`probe`, loaded only required native slices, added an 8-bit
+  JPEG Huffman fast table, and optimized aligned sampling/MIP. Baseline
+  release timings (10.748 s / 6.788 s / 12.389 s) improved to representative
+  0.131 s / 0.216 s / 4.499 s (faster-load run 0.138 / 0.124 / 3.604 s).
+  Full run records are in D23.
+- **Current verification (D24):** `cargo test --offline` — exit 0, 85 passed,
+  1 ignored (opt-in perf bench); `cargo clippy --offline --all-targets -- -D
+  warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new crates.

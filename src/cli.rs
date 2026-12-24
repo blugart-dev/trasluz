@@ -8,8 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::Error;
-use crate::render::{Plane, Window, render_mip, render_slice, write_png};
-use crate::volume::{SeriesSummary, SkippedEntry, Volume, load_volume, scan_directory};
+use crate::render::{
+    Plane, Window, render_mip, render_slice, slice_required_native_slices, write_png,
+};
+use crate::volume::{
+    SeriesSummary, SkippedEntry, Volume, load_selected_series_metadata, scan_series_metadata,
+};
 
 const USAGE: &str = "usage:
   voxel series <dir>
@@ -132,7 +136,7 @@ fn write_stdout_line(line: &str) -> Result<(), Error> {
 }
 
 fn command_series(dir: &Path) -> Result<(), Error> {
-    let scan = scan_directory(dir)?;
+    let scan = scan_series_metadata(dir)?;
     let series = scan.volumes.iter().map(Volume::summary).collect();
     let payload = SeriesJson {
         series,
@@ -151,8 +155,10 @@ fn command_slice(dir: &Path, options: &mut Options) -> Result<(), Error> {
     let out = required_os(options, "out")?;
     ensure_no_unknown(options)?;
 
-    let volume = load_volume(dir, &series_uid)?;
-    let image = render_slice(&volume, plane, index, window)?;
+    let mut selected = load_selected_series_metadata(dir, &series_uid)?;
+    let required = slice_required_native_slices(&selected.volume, plane, index)?;
+    selected.load_native_slices(&required)?;
+    let image = render_slice(&selected.volume, plane, index, window)?;
     write_png(&image, Path::new(&out))
 }
 
@@ -163,8 +169,10 @@ fn command_mip(dir: &Path, options: &mut Options) -> Result<(), Error> {
     let out = required_os(options, "out")?;
     ensure_no_unknown(options)?;
 
-    let volume = load_volume(dir, &series_uid)?;
-    let image = render_mip(&volume, plane, window)?;
+    let mut selected = load_selected_series_metadata(dir, &series_uid)?;
+    let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
+    selected.load_native_slices(&all_slices)?;
+    let image = render_mip(&selected.volume, plane, window)?;
     write_png(&image, Path::new(&out))
 }
 
@@ -173,8 +181,11 @@ fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
     let (x, y, z) = parse_voxel(&required_string(options, "voxel")?)?;
     ensure_no_unknown(options)?;
 
-    let volume = load_volume(dir, &series_uid)?;
-    let result = volume.probe(x, y, z)?;
+    let mut selected = load_selected_series_metadata(dir, &series_uid)?;
+    if z < selected.volume.slices {
+        selected.load_native_slices(&[z])?;
+    }
+    let result = selected.volume.probe(x, y, z)?;
     let json = serde_json::to_string(&result)
         .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
     write_stdout_line(&json)

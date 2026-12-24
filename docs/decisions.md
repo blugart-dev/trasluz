@@ -13,7 +13,8 @@ consequence are stated explicitly.
   are added.
 - The library is split by responsibility:
   - `src/error.rs`: one public error type with clear categories.
-  - `src/dicom/`: Part 10 parser, transfer-syntax dispatch, RLE/PackBits.
+  - `src/dicom/`: Part 10 parser, transfer-syntax dispatch, RLE/PackBits,
+    JPEG Lossless (SOF3) decoding.
   - `src/volume.rs`: directory loading, series grouping, geometry, assembly,
     probe.
   - `src/render.rs`: reslicing, MIP, window/level, PNG encoding.
@@ -29,16 +30,20 @@ consequence are stated explicitly.
 - File Meta Information (group `0002`) is always parsed as Explicit VR Little
   Endian, as required by Part 10. The dataset uses the syntax named by
   `(0002,0010) TransferSyntaxUID`.
-- Exactly three transfer syntax UIDs are accepted:
+- Five transfer syntax UIDs are accepted:
   - `1.2.840.10008.1.2` — Implicit VR Little Endian
   - `1.2.840.10008.1.2.1` — Explicit VR Little Endian
   - `1.2.840.10008.1.2.5` — RLE Lossless
-- Any other transfer syntax (JPEG, JPEG-LS, JPEG 2000, Deflated, Big Endian,
-  etc.) fails with a clear unsupported-transfer-syntax error naming the UID.
+  - `1.2.840.10008.1.2.4.57` — JPEG Lossless Process 14
+  - `1.2.840.10008.1.2.4.70` — JPEG Lossless Selection Value 1
+- Any other transfer syntax (baseline/lossy JPEG, JPEG-LS, JPEG 2000,
+  Deflated, Big Endian, etc.) fails with a clear unsupported-transfer-syntax
+  error naming the UID. JPEG Lossless details are in D22.
 - RLE Lossless uses Explicit VR Little Endian for its dataset and encapsulated
   (undefined-length) Pixel Data. Defined-length Pixel Data under RLE is
   rejected; encapsulated Pixel Data under either uncompressed syntax is
-  rejected.
+  rejected. JPEG Lossless likewise requires encapsulated undefined-length
+  Pixel Data; defined-length JPEG Lossless is rejected.
 
 ## D3 — Sequences and malformed input
 
@@ -73,7 +78,8 @@ consequence are stated explicitly.
 - Parsed samples are stored as `i32` raw values; rescale slope (default 1) and
   intercept (default 0) are stored per image/slice as finite `f64`s.
 - `NumberOfFrames` defaults to 1. The parser supports multi-frame uncompressed
-  and RLE pixel data and exposes all frames. Volume assembly accepts only
+  RLE, and JPEG Lossless pixel data and exposes all frames. Volume assembly
+  accepts only
   single-frame files; a multi-frame file in a series is rejected with a clear
   error rather than silently treated as one slice. Enhanced multi-frame
   per-frame geometry is out of v1 scope. `NumberOfFrames` above 65,535 is
@@ -140,6 +146,11 @@ Superseded and clarified by D18 after the independent check; current rules:
   bounds-checked like the main parser. Big Endian and Deflated datasets are
   not UID-scanned, so those skipped files are still listed by file name but
   cannot be mapped to a selectable UID.
+- **Update (D23):** `voxel series` uses a metadata-only scan that structurally
+  validates payloads without reconstructing samples; `slice`/`mip`/`probe`
+  reuse the metadata scan to choose and fully decode only the selected series
+  and, where possible, only the needed native slice(s). The skipped-entry
+  contract and selection-error messages are unchanged.
 
 ## D7 — Geometry, ordering, duplicates, missing slices, tilt
 
@@ -425,8 +436,10 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
     `PixelData` is reported specifically as not a supported image object),
   - colour/multi-sample secondary captures (reason names `SamplesPerPixel` and
     color/grayscale),
-  - unsupported transfer syntaxes such as JPEG (reason names "transfer syntax"
-    and the UID).
+  - unsupported transfer syntaxes such as baseline JPEG or JPEG 2000 (reason
+    names "transfer syntax" and the UID). JPEG Lossless is supported (D22);
+    invalid JPEG Lossless headers/tables/dimensions/colour/missing-EOI are
+    skipped with the underlying parse/unsupported reason.
 - Series-level failures (a parsed group that cannot be assembled without
   distorting geometry) become `{"uid": "...", "reason": "..."}`; e.g. a
   two-file localizer with two orientations in one series, duplicate slices,
@@ -506,6 +519,133 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
 - `cargo test --offline` passed: 73 integration tests across CLI (13), parser
   (13), RLE (6), sequences (7), rendering (18), and volume assembly (16);
   0 failed, 0 ignored.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.
+
+## D22 — JPEG Lossless Process 14 / SV1 (2026-12-24)
+
+- **Scope:** ITU-T T.81 lossless Huffman (SOF3) decoding for DICOM transfer
+  syntaxes `1.2.840.10008.1.2.4.57` and `.70`. Both UIDs use the same decoder
+  (predictors 1-7 accepted for both; Selection Value 1 files commonly use
+  predictor 1, but accepting all valid predictors is tolerant and harmless).
+  Baseline DCT, arithmetic, hierarchical, progressive/differential, and other
+  JPEG processes are rejected with a clear unsupported/parse reason.
+- **Supported codestream features:** single component with 1x1 sampling,
+  precision 2..=16 bits, predictors 1-7, point transform `Al < P`, restart
+  intervals whose MCU count is a multiple of the row width (single 1x1
+  component => MCU = 1 sample), reset of prediction at each restart interval
+  with RST0..RST7 cycling, and `0xFF00` entropy byte stuffing. Reconstructed
+  differences use modulo-2^16 arithmetic; category 16 has no extra bits and
+  adds 32,768 (equivalent to -32,768 mod 2^16), matching Table H.2.
+- **Boundary prediction:** first sample of a scan/restart interval uses
+  `1 << (P - Pt - 1)`; the rest of the first row of an interval uses the
+  horizontal predictor (Ra) regardless of selected predictor; the first
+  column of subsequent rows uses Rb; remaining samples use the selected
+  predictor. Point transform shifts reconstructed transformed samples left by
+  `Al` and masks to 16 bits.
+- **DICOM sample mapping:** the JPEG stream precision does not have to equal
+  DICOM `BitsStored`. After lossless reconstruction the existing DICOM
+  mask/sign-extension rule (`BitsStored`, `HighBit`, `PixelRepresentation`) is
+  applied. This covers real-world files with P=16 codestreams carrying 12-bit
+  signed stored samples. `P > BitsAllocated` is rejected as inconsistent.
+- **Frame and fragment assembly:** encapsulated undefined-length Pixel Data is
+  parsed with the existing BOT/fragment bounds (max 65,536 fragments). Empty
+  BOT concatenates fragments and splits sequential JPEG streams by parsing
+  SOI..EOI for the expected frame count; non-empty BOT requires one entry per
+  frame, first offset 0, strictly increasing entries each pointing at a
+  fragment item start, and decodes each grouped frame as exactly one stream.
+  Frames may be split across arbitrary fragments; trailing zero/FF padding
+  after EOI is accepted, while extra frames or non-padding trailing bytes are
+  errors. Multi-frame single-component bitstreams are exposed by the parser;
+  volume assembly still refuses multi-frame files as before.
+- **Colour/multi-component:** DICOM `SamplesPerPixel != 1` is rejected by the
+  common image validation (reason names `SamplesPerPixel` and color/
+  grayscale). JPEG SOF3 with `Nf != 1` or SOS with multiple components returns
+  `Error::Unsupported` naming multi-component/color and "not supported"; in a
+  directory scan this becomes a skipped file entry with that reason.
+- **Hostile input / Huffman validation:** DHT validates class/id, code-count
+  truncation, empty tables, >256 symbols, code-space oversubscription, and
+  lossless DC symbols outside 0..=16 (AC tables are structurally validated
+  and ignored). Missing tables, invalid Huffman codes, malformed segment
+  lengths, truncated markers/scans, missing/wrong restart markers, predictor
+  outside 1..=7, `Al >= P`, precision outside 2..=16, sampling other than
+  1x1, dimension mismatch between SOF3 and DICOM Rows/Columns, malformed BOT
+  entries, and trailing garbage are errors, never panics or loops. Allocation
+  remains bounded by existing pixel/frame/fragment caps. All-ones codewords
+  are accepted when canonical code space allows them.
+- **Structural metadata validation (performance):** `parse_dicom_metadata`
+  validates all metadata, uncompressed pixel length, RLE non-empty fragments,
+  and JPEG Lossless headers/tables/dimensions/colour/BOT/fragment mapping and
+  scans to a well-formed EOI without reconstructing samples. `voxel series`
+  uses this for speed. Full Huffman decoding (and any entropy-code-level error
+  not visible from structure) happens when `slice`/`mip`/`probe` decode the
+  needed frames. Full `parse_dicom` always performs complete decoding; every
+  hostile JPEG test exercises `parse_dicom`.
+- **Test-first evidence:** the independent synthetic encoder in
+  `tests/common/jpeg.rs` and 11 tests in `tests/dicom_jpeg.rs` were added and
+  observed failing (`0 passed; 11 failed`) before the production decoder and
+  transfer-syntax integration were implemented. Tests cover predictors 1-7,
+  precisions 2-16, both UIDs, signed/Pt/BitsStored combinations, category 16,
+  FF00 stuffing, restart cycling/reset, BOT and no-BOT fragmented multi-frame,
+  colour/multi-component rejection, bad/missing/truncated DHT, invalid codes,
+  every truncated prefix, dimension/header/scan validation, malformed restart
+  markers/BOT, and no panics.
+
+## D23 — Performance cleanup and release measurements (2026-12-24)
+
+- **Workload:** `tests/perf.rs` (ignored by default) generates 300 synthetic
+  512x512 slices (78,643,200 samples) as a 12-bit JPEG Lossless Process 14 CT
+  series with the test encoder, then times the release binary for `series`,
+  `slice --plane axial --index 150`, and `mip --plane axial`. All test data is
+  generated at run time; nothing is committed. Reproduce with:
+  `cargo test --release --offline --test perf -- --ignored --nocapture`.
+- **Host:** Windows x86_64 (`rustc 1.98.1`, Intel64 Family 6 Model 167,
+  16 logical processors), shared machine whose background load varied (the
+  test's own synthetic generation time varied 1.6-7.8 s across runs, so host
+  load is not constant). Timings are wall-clock from the integration test.
+- **Baseline (before this cleanup, full scan/decode for every command):**
+  `series` 10.748 s, `slice` 6.788 s, `mip` 12.389 s.
+- **Optimized representative runs:**
+  - Faster-load run (generation 1.634 s): `series` 0.138 s, `slice` 0.124 s,
+    `mip` 3.604 s.
+  - Moderate-load run (generation 2.585 s): `series` 0.131 s, `slice`
+    0.216 s, `mip` 4.499 s.
+  - Under heavy background contention (generation ~4.7-4.9 s) timings rose to
+    roughly `series` 0.8-1.0 s, `slice` 1.0-1.2 s, `mip` 18-21 s; this tracks
+    host load, not a code path change. The relative improvements are
+    nevertheless clear: `series` avoids all pixel decoding, `slice` decodes
+    one native slice instead of 300, and `mip` avoids the previous redundant
+    resampling work and bit-by-bit Huffman loop.
+- **Obvious waste removed:**
+  1. Split parser validation from pixel decoding (`parse_dicom_metadata`);
+     `series` now validates metadata and JPEG payload structure without
+     reconstructing samples.
+  2. Directory metadata scan groups series once and records source file paths
+     per ordered native slice; `slice`/`mip`/`probe` fully decode only the
+     selected series instead of every series and file in the folder.
+  3. `slice` and `probe` with the slices axis as plane normal load/decode only
+     the selected native slice (other slices are left unloaded); cross-plane
+     slices and MIP load all selected-series slices as required. `Volume`
+     validation allows unloaded empty slices, and sampling skips zero-weight
+     interpolation neighbours so it never touches unloaded slices when aligned.
+  4. JPEG Huffman decoding uses an 8-bit prefix lookup table with fallback
+     bit-by-bit for codes >8 bits or near marker boundaries; bit-buffer
+     loading/consuming is inlined.
+  5. MIP loops depth-slices outermost so each native slice is streamed once
+     and maxima are updated in an output buffer; `sample_native` has aligned/
+     zero-fraction fast paths avoiding redundant neighbor fetches.
+- **Remaining cost:** MIP necessarily decodes all 300 frames (78.6M samples)
+  and evaluates 78.6M depth samples; its run remains slower than single-slice
+  work. No new dependencies were added.
+
+## D24 — Verification record after JPEG Lossless and performance cleanup
+
+- `cargo test --offline` passed: 85 integration tests across CLI (14), JPEG
+  Lossless (11), parser (13), RLE (6), sequences (7), rendering (18), and
+  volume assembly (16); 0 failed, 1 ignored (the opt-in release performance
+  measurement in `tests/perf.rs`).
 - `cargo clippy --offline --all-targets -- -D warnings` passed with no
   warnings.
 - `cargo fmt --check` passed.

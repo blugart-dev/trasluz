@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::dicom::{DicomImage, extract_series_uid, parse_dicom};
+use crate::dicom::{DicomImage, extract_series_uid, parse_dicom, parse_dicom_metadata};
 use crate::error::Error;
 
 const ORIENTATION_EPS: f64 = 1e-4;
@@ -467,17 +467,19 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
                 image.rows, image.cols
             )));
         }
-        if image.number_of_frames != 1 || image.frames.len() != 1 {
+        if image.number_of_frames != 1 || image.frames.len() > 1 {
             return Err(geometry_error(format!(
                 "multi-frame DICOM files are not supported for volume assembly (NumberOfFrames={}, decoded frames={})",
                 image.number_of_frames,
                 image.frames.len()
             )));
         }
-        if image.frames[0].samples.len() != rows * cols {
+        if let Some(frame) = image.frames.first()
+            && frame.samples.len() != rows * cols
+        {
             return Err(geometry_error(format!(
                 "decoded pixel count {} does not match declared dimensions {rows}x{cols}",
-                image.frames[0].samples.len()
+                frame.samples.len()
             )));
         }
         if !image.image_position.iter().all(|v| v.is_finite()) {
@@ -605,7 +607,11 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         .map(|&index| {
             let image = &images[index];
             SliceData {
-                raw: image.frames[0].samples.clone(),
+                raw: image
+                    .frames
+                    .first()
+                    .map(|frame| frame.samples.clone())
+                    .unwrap_or_default(),
                 slope: image.rescale_slope,
                 intercept: image.rescale_intercept,
             }
@@ -629,13 +635,18 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     })
 }
 
+struct ScannedFile {
+    path: PathBuf,
+    image: DicomImage,
+}
+
 struct ParsedDirectoryFiles {
-    images: Vec<DicomImage>,
+    files: Vec<ScannedFile>,
     file_skips: Vec<SkippedEntry>,
     skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
 }
 
-fn collect_directory_files(dir: &Path) -> Result<ParsedDirectoryFiles, Error> {
+fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDirectoryFiles, Error> {
     let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
     let mut paths = Vec::new();
     let mut non_file_skips: Vec<(String, String)> = Vec::new();
@@ -660,7 +671,7 @@ fn collect_directory_files(dir: &Path) -> Result<ParsedDirectoryFiles, Error> {
         }
     }
     paths.sort();
-    let mut images = Vec::with_capacity(paths.len());
+    let mut files = Vec::with_capacity(paths.len());
     let mut file_skips = non_file_skips;
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in paths {
@@ -684,8 +695,13 @@ fn collect_directory_files(dir: &Path) -> Result<ParsedDirectoryFiles, Error> {
             ));
             continue;
         }
-        match parse_dicom(&bytes) {
-            Ok(image) => images.push(image),
+        let parsed = if metadata_only {
+            parse_dicom_metadata(&bytes)
+        } else {
+            parse_dicom(&bytes)
+        };
+        match parsed {
+            Ok(image) => files.push(ScannedFile { path, image }),
             Err(err) => {
                 let reason = err.to_string();
                 if let Some(uid) = extract_series_uid(&bytes) {
@@ -704,7 +720,7 @@ fn collect_directory_files(dir: &Path) -> Result<ParsedDirectoryFiles, Error> {
         .map(|(file, reason)| SkippedEntry::file(file, reason))
         .collect();
     Ok(ParsedDirectoryFiles {
-        images,
+        files,
         file_skips,
         skip_reasons_by_uid,
     })
@@ -713,7 +729,11 @@ fn collect_directory_files(dir: &Path) -> Result<ParsedDirectoryFiles, Error> {
 /// Load valid image objects from `dir`, skipping unusable files. Use
 /// [`scan_directory`] when the skipped entries are needed too.
 pub fn load_images_from_dir(dir: &Path) -> Result<Vec<DicomImage>, Error> {
-    Ok(collect_directory_files(dir)?.images)
+    Ok(collect_directory_files(dir, false)?
+        .files
+        .into_iter()
+        .map(|file| file.image)
+        .collect())
 }
 
 /// Group parsed images by SeriesInstanceUID in ascending UID order.
@@ -728,15 +748,55 @@ pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomIma
     grouped
 }
 
-/// Scan `dir` and assemble every usable series, reporting all skipped files
-/// and series instead of aborting on the first unusable object.
-pub fn scan_directory(dir: &Path) -> Result<DirectoryScan, Error> {
-    let parsed = collect_directory_files(dir)?;
-    let grouped = group_by_series(parsed.images);
+struct ScanOutput {
+    scan: DirectoryScan,
+    sources: BTreeMap<String, Vec<PathBuf>>,
+}
+
+fn order_source_paths(
+    images: &[DicomImage],
+    paths: &[PathBuf],
+    volume: &Volume,
+) -> Result<Vec<PathBuf>, Error> {
+    if images.len() != paths.len() || images.len() != volume.slices {
+        return Err(geometry_error(
+            "series source paths do not match assembled slice count",
+        ));
+    }
+    let mut order: Vec<usize> = (0..images.len()).collect();
+    order.sort_by(|&a, &b| {
+        dot(images[a].image_position, volume.normal)
+            .total_cmp(&dot(images[b].image_position, volume.normal))
+    });
+    let base = dot(images[order[0]].image_position, volume.normal);
+    for (slice_index, &image_index) in order.iter().enumerate() {
+        let z = dot(images[image_index].image_position, volume.normal) - base;
+        if (z - volume.z_positions_mm[slice_index]).abs() > 1e-6 {
+            return Err(geometry_error(
+                "series source ordering does not match assembled slice positions",
+            ));
+        }
+    }
+    Ok(order
+        .into_iter()
+        .map(|image_index| paths[image_index].clone())
+        .collect())
+}
+
+fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<ScanOutput, Error> {
+    let parsed = collect_directory_files(dir, metadata_only)?;
+    let mut grouped: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
+    for file in parsed.files {
+        grouped
+            .entry(file.image.series_uid.clone())
+            .or_default()
+            .push(file);
+    }
     let mut volumes = Vec::new();
     let mut series_skips = Vec::new();
     let mut skipped_reasons = parsed.skip_reasons_by_uid;
-    for (uid, images) in grouped {
+    let mut sources: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for (uid, files) in grouped {
         let file_problems = skipped_reasons.get(&uid).cloned().unwrap_or_default();
         if !file_problems.is_empty() {
             // Never assemble a partial series whose other member files were
@@ -749,22 +809,62 @@ pub fn scan_directory(dir: &Path) -> Result<DirectoryScan, Error> {
             skipped_reasons.insert(uid, vec![reason]);
             continue;
         }
-        match assemble_series(&images) {
-            Ok(volume) => volumes.push(volume),
-            Err(err) => {
-                let reason = err.to_string();
-                series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                skipped_reasons.insert(uid, vec![reason]);
+        if metadata_only {
+            let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+            let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
+            match assemble_series(&images) {
+                Ok(volume) => match order_source_paths(&images, &paths, &volume) {
+                    Ok(ordered) => {
+                        sources.insert(uid.clone(), ordered);
+                        volumes.push(volume);
+                    }
+                    Err(err) => {
+                        let reason = err.to_string();
+                        series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                        skipped_reasons.insert(uid, vec![reason]);
+                    }
+                },
+                Err(err) => {
+                    let reason = err.to_string();
+                    series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                    skipped_reasons.insert(uid, vec![reason]);
+                }
+            }
+        } else {
+            let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
+            match assemble_series(&images) {
+                Ok(volume) => volumes.push(volume),
+                Err(err) => {
+                    let reason = err.to_string();
+                    series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                    skipped_reasons.insert(uid, vec![reason]);
+                }
             }
         }
     }
     let mut skipped = parsed.file_skips;
     skipped.extend(series_skips);
-    Ok(DirectoryScan {
-        volumes,
-        skipped,
-        skipped_reasons,
+    Ok(ScanOutput {
+        scan: DirectoryScan {
+            volumes,
+            skipped,
+            skipped_reasons,
+        },
+        sources,
     })
+}
+
+/// Scan `dir` and assemble every usable series, reporting all skipped files
+/// and series instead of aborting on the first unusable object.
+pub fn scan_directory(dir: &Path) -> Result<DirectoryScan, Error> {
+    Ok(scan_directory_with_mode(dir, false)?.scan)
+}
+
+/// Fast metadata-only directory scan used by the `series` command. Pixel
+/// payloads are structurally validated (including JPEG Lossless headers/tables
+/// and EOI presence) but not decoded. Returned volumes have empty slice data.
+pub(crate) fn scan_series_metadata(dir: &Path) -> Result<DirectoryScan, Error> {
+    Ok(scan_directory_with_mode(dir, true)?.scan)
 }
 
 /// Load and assemble every usable series in `dir`, sorted by UID, ignoring
@@ -783,6 +883,82 @@ pub fn load_volume(dir: &Path, series_uid: &str) -> Result<Volume, Error> {
         .find(|volume| volume.series_uid == series_uid)
     {
         return Ok(volume);
+    }
+    if let Some(reason) = skipped_reason {
+        return Err(Error::Usage(format!(
+            "series '{series_uid}' was skipped: {reason}"
+        )));
+    }
+    Err(Error::Usage(format!(
+        "series '{series_uid}' was not found in directory {}",
+        dir.display()
+    )))
+}
+
+/// Metadata-only selected series plus the source file path for each ordered
+/// native slice. Pixel data is decoded lazily only for slices actually needed.
+pub(crate) struct SelectedSeries {
+    pub(crate) volume: Volume,
+    slice_files: Vec<PathBuf>,
+}
+
+impl SelectedSeries {
+    pub(crate) fn load_native_slices(&mut self, indices: &[usize]) -> Result<(), Error> {
+        if self.slice_files.len() != self.volume.slices
+            || self.volume.data.len() != self.volume.slices
+        {
+            return Err(geometry_error(
+                "series source paths do not match assembled slice count",
+            ));
+        }
+        for &index in indices {
+            let Some(path) = self.slice_files.get(index) else {
+                return Err(geometry_error(format!(
+                    "native slice index {index} is out of range 0..{}",
+                    self.volume.slices
+                )));
+            };
+            let bytes = fs::read(path).map_err(|err| Error::Io(err).with_path(path))?;
+            let image = parse_dicom(&bytes).map_err(|err| err.with_path(path))?;
+            let frame = image.frames.first().ok_or_else(|| {
+                Error::Parse(format!("{}: decoded image has no frame", path.display()))
+            })?;
+            let slice = self.volume.data.get_mut(index).ok_or_else(|| {
+                geometry_error("internal error: selected slice table is too short")
+            })?;
+            slice.raw = frame.samples.clone();
+            slice.slope = image.rescale_slope;
+            slice.intercept = image.rescale_intercept;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn load_selected_series_metadata(
+    dir: &Path,
+    series_uid: &str,
+) -> Result<SelectedSeries, Error> {
+    let ScanOutput { scan, sources } = scan_directory_with_mode(dir, true)?;
+    let skipped_reason = scan.skipped_reason(series_uid);
+    let selected_volume = scan
+        .volumes
+        .into_iter()
+        .find(|volume| volume.series_uid == series_uid);
+    if let Some(volume) = selected_volume {
+        let Some(slice_files) = sources.get(series_uid).cloned() else {
+            return Err(geometry_error(format!(
+                "series '{series_uid}': internal missing source paths"
+            )));
+        };
+        if slice_files.len() != volume.slices {
+            return Err(geometry_error(format!(
+                "series '{series_uid}': internal source path count mismatch"
+            )));
+        }
+        return Ok(SelectedSeries {
+            volume,
+            slice_files,
+        });
     }
     if let Some(reason) = skipped_reason {
         return Err(Error::Usage(format!(

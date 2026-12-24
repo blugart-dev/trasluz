@@ -227,7 +227,7 @@ fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
         .checked_mul(volume.cols)
         .ok_or_else(|| render_error("volume row*column count overflow"))?;
     for (index, slice) in volume.data.iter().enumerate() {
-        if slice.raw.len() != expected_samples {
+        if !slice.raw.is_empty() && slice.raw.len() != expected_samples {
             return Err(render_error(format!(
                 "slice {index} has {} samples, expected {expected_samples}",
                 slice.raw.len()
@@ -387,6 +387,24 @@ fn canonical_plane_native_index(
     }
 }
 
+/// Native slice indices that must be pixel-loaded before `render_slice`.
+/// When the plane normal is the volume slices axis, only the selected native
+/// slice is needed; otherwise the plane spans the slices axis and needs all.
+pub(crate) fn slice_required_native_slices(
+    volume: &Volume,
+    plane: Plane,
+    index: usize,
+) -> Result<Vec<usize>, Error> {
+    let geometry = prepare_geometry(volume)?;
+    let config = plane_config(&geometry, plane)?;
+    let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
+    if config.normal_axis == AXIS_K {
+        Ok(vec![native_index])
+    } else {
+        Ok((0..volume.slices).collect())
+    }
+}
+
 fn axis_center_coordinate(
     volume: &Volume,
     geometry: &Geometry,
@@ -489,6 +507,17 @@ fn sample_native(volume: &Volume, geometry: &Geometry, coords: [f64; 3]) -> f64 
 
     let bilinear = |k: usize| -> f64 {
         let v00 = volume.rescaled_at(i0, j0, k);
+        if fi == 0.0 && fj == 0.0 {
+            return v00;
+        }
+        if fj == 0.0 {
+            let v10 = volume.rescaled_at(i1, j0, k);
+            return v00 + (v10 - v00) * fi;
+        }
+        if fi == 0.0 {
+            let v01 = volume.rescaled_at(i0, j1, k);
+            return v00 + (v01 - v00) * fj;
+        }
         let v10 = volume.rescaled_at(i1, j0, k);
         let v01 = volume.rescaled_at(i0, j1, k);
         let v11 = volume.rescaled_at(i1, j1, k);
@@ -496,8 +525,10 @@ fn sample_native(volume: &Volume, geometry: &Geometry, coords: [f64; 3]) -> f64 
         let far_row = v01 + (v11 - v01) * fi;
         near_row + (far_row - near_row) * fj
     };
-    if k0 == k1 {
+    if k0 == k1 || fz <= 0.0 {
         bilinear(k0)
+    } else if fz >= 1.0 {
+        bilinear(k1)
     } else {
         let a = bilinear(k0);
         let b = bilinear(k1);
@@ -561,24 +592,32 @@ pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<Rende
     if depth.is_empty() {
         return Err(render_error("MIP has no depth samples"));
     }
-    let mut pixels = Vec::with_capacity(total);
-    for row in 0..config.height {
-        let v_coord = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
-        for col in 0..config.width {
-            let h_coord = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
-            let mut base = [0.0; 3];
-            base[config.h_axis] = h_coord;
-            base[config.v_axis] = v_coord;
-            let mut maximum = f64::NEG_INFINITY;
-            for &depth_coord in &depth {
-                base[config.normal_axis] = depth_coord;
-                let value = sample_native(volume, &geometry, base);
-                if value > maximum {
-                    maximum = value;
+    let h_coords: Vec<f64> = (0..config.width)
+        .map(|col| screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign))
+        .collect();
+    let v_coords: Vec<f64> = (0..config.height)
+        .map(|row| screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign))
+        .collect();
+    let mut maxima = vec![f64::NEG_INFINITY; total];
+    for &depth_coord in &depth {
+        for (row, &v_coord) in v_coords.iter().enumerate() {
+            let row_offset = row * config.width;
+            for (col, &h_coord) in h_coords.iter().enumerate() {
+                let mut coords = [0.0; 3];
+                coords[config.h_axis] = h_coord;
+                coords[config.v_axis] = v_coord;
+                coords[config.normal_axis] = depth_coord;
+                let value = sample_native(volume, &geometry, coords);
+                let slot = &mut maxima[row_offset + col];
+                if value > *slot {
+                    *slot = value;
                 }
             }
-            pixels.push(window.level(maximum));
         }
+    }
+    let mut pixels = Vec::with_capacity(total);
+    for maximum in maxima {
+        pixels.push(window.level(maximum));
     }
     Ok(RenderedImage {
         width: config.width,

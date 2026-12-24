@@ -7,11 +7,11 @@
 > misleading, especially for data outside the supported scope below.
 
 `voxel` is a small Rust medical-volume engine built from scratch: a DICOM
-Part 10 parser (Explicit/Implicit VR Little Endian and RLE Lossless),
-geometry-aware series assembly, CPU axial/coronal/sagittal reslicing and MIP,
-window/level display, voxel probing, and deterministic 8-bit grayscale PNG
-output. It is both a library crate (`voxel`) and a command-line binary
-(`voxel`).
+Part 10 parser (Explicit/Implicit VR Little Endian, RLE Lossless, and JPEG
+Lossless Process 14 / Selection Value 1), geometry-aware series assembly, CPU
+axial/coronal/sagittal reslicing and MIP, window/level display, voxel probing,
+and deterministic 8-bit grayscale PNG output. It is both a library crate
+(`voxel`) and a command-line binary (`voxel`).
 
 No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
 and `serde_json`. All repository tests generate synthetic DICOM bytes at run
@@ -56,7 +56,9 @@ Writes compact JSON to stdout:
     non-DICOM files (including PNG outputs written beside the DICOM files),
     unreadable files, malformed/truncated DICOM files, non-image DICOM objects
     such as structured reports or `DICOMDIR`, colour/multi-sample secondary
-    captures, and unsupported transfer syntaxes (for example JPEG).
+    captures, unsupported transfer syntaxes, and JPEG Lossless files whose
+    frame header, Huffman tables, dimensions, colour components, or EOI
+    structure are invalid.
   - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
     parsed series refused during assembly for geometry/format reasons
     (inconsistent orientation such as a mixed localizer, gantry tilt,
@@ -70,6 +72,14 @@ Writes compact JSON to stdout:
   reason. If a skipped file claims the same UID as parsed image files, the
   whole series is skipped as incomplete (reported as both the file entry and a
   UID entry) rather than assembling partial geometry.
+- `series` validates image metadata and pixel payload structure without
+  reconstructing pixels, so it is fast even for large series. For JPEG
+  Lossless this checks frame headers, dimensions, precision, predictors,
+  Huffman tables, point transform, restart interval alignment, fragment/BOT
+  mapping, colour/multi-component constraints, and the presence of a
+  well-formed EOI-terminated scan. Full Huffman entropy decoding (and any
+  sample-level error it reveals) happens lazily when `slice`/`mip`/`probe`
+  actually decodes the selected slice(s).
 - A nonexistent or non-directory `<dir>` is an error. An empty directory prints
   `{"series":[],"skipped":[]}`. A readable directory containing only unusable
   files still succeeds and reports `"series":[]` plus the skipped entries.
@@ -152,9 +162,11 @@ same directory from being selected or rendered.
 
 - **Part 10 formats:** Explicit VR Little Endian
   (`1.2.840.10008.1.2.1`), Implicit VR Little Endian (`1.2.840.10008.1.2`),
-  and RLE Lossless (`1.2.840.10008.1.2.5`). Any other transfer syntax is
-  rejected with an error naming the UID (and reported in `skipped` when
-  scanning a directory).
+  RLE Lossless (`1.2.840.10008.1.2.5`), JPEG Lossless Non-Hierarchical
+  Process 14 (`1.2.840.10008.1.2.4.57`), and JPEG Lossless Non-Hierarchical,
+  First-Order Prediction / Selection Value 1 (`1.2.840.10008.1.2.4.70`). Any
+  other transfer syntax is rejected with an error naming the UID (and reported
+  in `skipped` when scanning a directory).
 - **VR validation:** Explicit VR expectations are audited against DICOM
   PS3.6 (for example `SeriesInstanceUID` is `UI`, not `LO`; see
   `docs/decisions.md` D17 for the full tag/VR table). Synthetic test fixtures
@@ -167,6 +179,17 @@ same directory from being selected or rendered.
   8 or 16, `BitsStored <= BitsAllocated`, `HighBit == BitsStored - 1`,
   unsigned and signed (`PixelRepresentation` 0/1), per-slice rescale
   slope/intercept. RLE follows MSB-first 16-bit segment order and PackBits.
+- **JPEG Lossless:** ITU-T T.81 lossless Huffman (SOF3) only, written in-house.
+  Supported: single component, precision 2-16 bits, predictors 1-7, point
+  transform, restart intervals aligned to whole MCU rows with predictor reset
+  and RST0..RST7 cycling, `0xFF00` byte stuffing, category-16 differences with
+  no extra bits and modulo-2^16 reconstruction, multi-frame bitstreams,
+  frames split across fragments, and encapsulated Pixel Data with or without a
+  Basic Offset Table. Decoded stream samples are then masked/sign-extended
+  according to DICOM `BitsStored`/`HighBit`/`PixelRepresentation` (including
+  real-world P=16 codestreams carrying 12-bit stored samples). Colour or
+  multi-component frames are rejected/skipped with a clear reason; baseline
+  DCT, arithmetic, hierarchical, and other JPEG processes are rejected.
 - **Ordering:** slices are sorted by their projection onto the slice normal
   (`cross(row_dir, col_dir)`), never by filename or `InstanceNumber`. The
   ordering normal is oriented toward the positive direction of the patient
@@ -216,15 +239,46 @@ same directory from being selected or rendered.
 - `docs/superpowers/plans/2026-12-24-medical-volume-engine-plan.md` — TDD
   implementation plan and checkboxes.
 
+## Performance
+
+The ignored integration test `tests/perf.rs` generates a synthetic
+512x512x300, 12-bit JPEG Lossless (Process 14) CT series and times the release
+binary:
+
+```text
+cargo test --release --offline --test perf -- --ignored --nocapture
+```
+
+Measured on Windows x86_64 (`rustc 1.98.1`, Intel64 16 logical CPUs; shared-host
+load varied noticeably between runs). Representative optimized release
+timings:
+
+| Command | Baseline (before optimization) | Optimized representative |
+|---|---:|---:|
+| `voxel series <dir>` | 10.748 s | 0.131 s (0.138 s in a faster run) |
+| `voxel slice ... --plane axial --index 150` | 6.788 s | 0.216 s (0.124 s in a faster run) |
+| `voxel mip ... --plane axial` | 12.389 s | 4.499 s (3.604 s in a faster run) |
+
+See `docs/decisions.md` D23 for the full run record and optimizations. In
+short: `series` is metadata-only, `slice`/`probe` decode only the needed
+slice(s), `mip`/cross-plane selection decodes only the selected series, the
+JPEG Huffman decoder uses an 8-bit fast lookup, and MIP uses a depth-outer,
+aligned-grid fast path. The remaining MIP cost is dominated by decoding all
+300 lossless frames (78.6 million samples) and is necessarily larger than
+single-slice work.
+
 ## What is not covered (honest limitations)
 
 - **No clinical validation and no regulatory clearance.** This is not a
   medical device. No real clinical DICOM files, scanners, or patient data were
   included or tested here; all repository tests use generated synthetic files
   written with standard DICOM VRs.
-- **Other transfer syntaxes:** no JPEG, JPEG-LS, JPEG 2000, Deflated Explicit
-  VR, Big Endian, or other compressed syntaxes. RLE Lossless is the only
-  encapsulation supported. In directory scans unsupported files are reported
+- **Other transfer syntaxes:** baseline JPEG, JPEG-LS, JPEG 2000, Deflated
+  Explicit VR, Big Endian, or other compressed syntaxes. JPEG Lossless
+  Process 14 / SV1 and RLE Lossless are the supported
+  encapsulations; baseline JPEG, JPEG arithmetic coding, hierarchical/
+  progressive/differential lossless processes, and multi-scan/multi-component
+  JPEG are not supported. In directory scans unsupported files are reported
   as skipped file entries with a reason naming the transfer syntax; a skipped
   file's `SeriesInstanceUID` is recovered for selection-error reporting when
   its dataset uses Explicit VR Little Endian (the norm for compressed
@@ -233,7 +287,8 @@ same directory from being selected or rendered.
   32-bit pixels, no 32-bit float pixels, and no `PhotometricInterpretation`
   handling (for example `MONOCHROME1` is not inverted; raw stored values are
   used). No pixel padding values, modality LUTs, VOI LUTs, or presentation
-  LUTs.
+  LUTs. JPEG Lossless supports only single-component SOF3 streams; colour or
+  multi-component streams are skipped with a clear reason.
 - **Multi-frame:** the parser decodes multi-frame uncompressed and RLE pixel
   data, but volume assembly refuses files with more than one frame. Enhanced
   multi-frame objects with per-frame functional groups are not supported.
@@ -265,9 +320,12 @@ same directory from being selected or rendered.
   trilinear only), no window presets, and no annotation/scale overlays.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
-  malformed RLE, and extreme dimensions. There has been no exhaustive fuzzing
-  campaign, formal verification, sanitizer run, 32-bit-platform test, or
-  performance/memory benchmark. Memory limits are fixed caps, not streaming.
+  malformed RLE/JPEG, bad JPEG Huffman tables, truncated JPEG scans, JPEG/DICOM
+  dimension mismatches, and extreme dimensions. There has been no exhaustive
+  fuzzing campaign, formal verification, sanitizer run, 32-bit-platform test,
+  or benchmark across many machines. Memory limits are fixed caps, not
+  streaming; the release timings above are from one synthetic series and a
+  shared host, not a general performance guarantee.
 
 ## Licence
 
