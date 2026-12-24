@@ -1,16 +1,28 @@
 //! CPU reslicing, MIP, window/level, and deterministic 8-bit grayscale PNG
 //! encoding.
+//!
+//! Reslicing works along the volume's own orthogonal axes rather than rotating
+//! the volume into patient space. Each volume axis is assigned one-to-one to
+//! the closest patient axis; `axial`, `coronal`, and `sagittal` select the
+//! volume plane closest to that patient plane. Output grids therefore align
+//! with native volume axes (possibly flipped/transposed to satisfy the
+//! radiological screen convention), so a tilted acquisition does not receive
+//! an extra rotation interpolation.
 
 use std::fmt;
 use std::fs;
 use std::path::Path;
 
 use crate::error::Error;
-use crate::volume::Volume;
+use crate::volume::{AxisAssignment, Volume, assign_axes, unit_patient_axis};
 
-const ORIENTATION_EPS: f64 = 1e-4;
+const BASIS_EPS: f64 = 1e-4;
 const MAX_IMAGE_DIM: usize = 16_384;
 const MAX_IMAGE_PIXELS: usize = 33_554_432;
+
+const AXIS_I: usize = 0; // native columns, row_dir
+const AXIS_J: usize = 1; // native rows, col_dir
+const AXIS_K: usize = 2; // native slices, normal
 
 /// Canonical orthogonal planes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,24 +130,24 @@ pub struct RenderedImage {
 }
 
 struct Geometry {
-    origin: [f64; 3],
-    row_dir: [f64; 3],
-    col_dir: [f64; 3],
-    dx: f64,
-    dy: f64,
+    axes: [[f64; 3]; 3],
+    counts: [usize; 3],
+    spacing: [f64; 3],
+    /// Footprint bounds in millimetres along each native volume axis,
+    /// relative to the first voxel center.
+    lower: [f64; 3],
+    upper: [f64; 3],
     s: f64,
-    min_x: f64,
-    min_y: f64,
-    max_z: f64,
-    dim_x: usize,
-    dim_y: usize,
-    dim_z: usize,
-    /// True when native columns (row_dir) align with patient X, so native
-    /// rows (col_dir) align with patient Y. False for the swapped case.
-    x_axis_is_row: bool,
+    assignment: AxisAssignment,
 }
 
-struct PlaneGrid {
+#[derive(Debug, Clone, Copy)]
+struct PlaneConfig {
+    normal_axis: usize,
+    h_axis: usize,
+    v_axis: usize,
+    h_sign: f64,
+    v_sign: f64,
     width: usize,
     height: usize,
 }
@@ -144,20 +156,12 @@ fn render_error(message: impl Into<String>) -> Error {
     Error::Render(message.into())
 }
 
-fn clean_zero(value: f64) -> f64 {
-    if value == 0.0 { 0.0 } else { value }
-}
-
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn is_axis_aligned_horizontal(v: [f64; 3]) -> bool {
-    if !v.iter().all(|c| c.is_finite()) || v[2].abs() > ORIENTATION_EPS {
-        return false;
-    }
-    (v[0].abs() >= 1.0 - ORIENTATION_EPS && v[1].abs() <= ORIENTATION_EPS)
-        || (v[1].abs() >= 1.0 - ORIENTATION_EPS && v[0].abs() <= ORIENTATION_EPS)
+fn direction_sign(value: f64) -> f64 {
+    if value >= 0.0 { 1.0 } else { -1.0 }
 }
 
 fn output_dim(span: f64, s: f64, axis: &str) -> Result<usize, Error> {
@@ -253,35 +257,26 @@ fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
         }
     }
 
-    let normal = volume.normal;
-    let row_dir = volume.row_dir;
-    let col_dir = volume.col_dir;
-    let normal_ok = normal.iter().all(|v| v.is_finite())
-        && normal[0].abs() <= ORIENTATION_EPS
-        && normal[1].abs() <= ORIENTATION_EPS
-        && normal[2] >= 1.0 - ORIENTATION_EPS;
-    if !normal_ok
-        || !is_axis_aligned_horizontal(row_dir)
-        || !is_axis_aligned_horizontal(col_dir)
-        || dot(row_dir, col_dir).abs() > ORIENTATION_EPS
-    {
-        return Err(render_error(
-            "oblique or non-axial orientation is not supported for rendering; \
-             v1 renders only axis-aligned axial slice stacks (slice normal +Z, \
-             row/column directions aligned with patient X/Y)",
-        ));
-    }
-    let x_axis_is_row = row_dir[0].abs() >= 1.0 - ORIENTATION_EPS;
-    if x_axis_is_row {
-        if col_dir[1].abs() < 1.0 - ORIENTATION_EPS {
-            return Err(render_error(
-                "row and column directions must align one-to-one with patient X and Y",
-            ));
+    let axes = [volume.row_dir, volume.col_dir, volume.normal];
+    for (index, axis) in axes.iter().enumerate() {
+        if !axis.iter().all(|value| value.is_finite()) {
+            return Err(render_error(format!(
+                "volume orientation axis {index} contains non-finite values"
+            )));
         }
-    } else if row_dir[1].abs() < 1.0 - ORIENTATION_EPS || col_dir[0].abs() < 1.0 - ORIENTATION_EPS {
-        return Err(render_error(
-            "row and column directions must align one-to-one with patient X and Y",
-        ));
+        let length = dot(*axis, *axis).sqrt();
+        if !length.is_finite() || (length - 1.0).abs() > BASIS_EPS {
+            return Err(render_error(format!(
+                "volume orientation basis is not orthonormal: axis {index} has length {length}"
+            )));
+        }
+    }
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        if dot(axes[a], axes[b]).abs() > BASIS_EPS {
+            return Err(render_error(format!(
+                "volume orientation basis is not orthonormal: axes {a} and {b} are not orthogonal"
+            )));
+        }
     }
 
     let dx = volume.spacing_mm[2];
@@ -294,76 +289,124 @@ fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
         ));
     }
 
-    let origin = volume.image_position;
-    let i_edges = [-dx * 0.5, volume.cols as f64 * dx - dx * 0.5];
-    let j_edges = [-dy * 0.5, volume.rows as f64 * dy - dy * 0.5];
-    let mut min_x = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for &i_edge in &i_edges {
-        for &j_edge in &j_edges {
-            let px = origin[0] + row_dir[0] * i_edge + col_dir[0] * j_edge;
-            let py = origin[1] + row_dir[1] * i_edge + col_dir[1] * j_edge;
-            min_x = min_x.min(px);
-            max_x = max_x.max(px);
-            min_y = min_y.min(py);
-            max_y = max_y.max(py);
-        }
+    let first_z = volume.z_positions_mm[0];
+    let last_z = volume.z_positions_mm[volume.slices - 1];
+    let lower = [-dx * 0.5, -dy * 0.5, first_z - dz * 0.5];
+    let upper = [
+        volume.cols as f64 * dx - dx * 0.5,
+        volume.rows as f64 * dy - dy * 0.5,
+        last_z + dz * 0.5,
+    ];
+    if lower
+        .iter()
+        .chain(upper.iter())
+        .any(|value| !value.is_finite())
+    {
+        return Err(render_error("volume physical extents are not finite"));
     }
-    let z_first = origin[2] + volume.z_positions_mm[0];
-    let z_last = origin[2] + volume.z_positions_mm[volume.slices - 1];
-    let min_z = z_first - dz * 0.5;
-    let max_z = z_last + dz * 0.5;
 
-    let dim_x = output_dim(max_x - min_x, s, "x")?;
-    let dim_y = output_dim(max_y - min_y, s, "y")?;
-    let _ = min_z;
-    let dim_z = output_dim(max_z - min_z, s, "z")?;
-
+    let assignment = assign_axes(axes);
     Ok(Geometry {
-        origin: [
-            clean_zero(origin[0]),
-            clean_zero(origin[1]),
-            clean_zero(origin[2]),
-        ],
-        row_dir: [
-            clean_zero(row_dir[0]),
-            clean_zero(row_dir[1]),
-            clean_zero(row_dir[2]),
-        ],
-        col_dir: [
-            clean_zero(col_dir[0]),
-            clean_zero(col_dir[1]),
-            clean_zero(col_dir[2]),
-        ],
-        dx,
-        dy,
+        axes,
+        counts: [volume.cols, volume.rows, volume.slices],
+        spacing: [dx, dy, dz],
+        lower,
+        upper,
         s,
-        min_x,
-        min_y,
-        max_z,
-        dim_x,
-        dim_y,
-        dim_z,
-        x_axis_is_row,
+        assignment,
     })
 }
 
-fn grid_for(plane: Plane, geometry: &Geometry) -> PlaneGrid {
+/// Returns (patient normal axis, patient horizontal axis and desired screen
+/// direction sign, patient vertical axis and desired screen-down sign).
+fn plane_definition(plane: Plane) -> (usize, usize, f64, usize, f64) {
     match plane {
-        Plane::Axial => PlaneGrid {
-            width: geometry.dim_x,
-            height: geometry.dim_y,
-        },
-        Plane::Coronal => PlaneGrid {
-            width: geometry.dim_x,
-            height: geometry.dim_z,
-        },
-        Plane::Sagittal => PlaneGrid {
-            width: geometry.dim_y,
-            height: geometry.dim_z,
-        },
+        // Axial: right on screen left (+X), anterior at top (+Y down).
+        Plane::Axial => (2, 0, 1.0, 1, 1.0),
+        // Coronal: right on screen left (+X), superior at top (-Z down).
+        Plane::Coronal => (1, 0, 1.0, 2, -1.0),
+        // Sagittal: anterior on screen left (+Y), superior at top (-Z down).
+        Plane::Sagittal => (0, 1, 1.0, 2, -1.0),
+    }
+}
+
+fn plane_config(geometry: &Geometry, plane: Plane) -> Result<PlaneConfig, Error> {
+    let (normal_patient, h_patient, h_desired, v_patient, v_desired) = plane_definition(plane);
+    let normal_axis = geometry.assignment.axis_of_patient[normal_patient];
+    let h_axis = geometry.assignment.axis_of_patient[h_patient];
+    let v_axis = geometry.assignment.axis_of_patient[v_patient];
+    let h_sign =
+        direction_sign(dot(geometry.axes[h_axis], unit_patient_axis(h_patient)) * h_desired);
+    let v_sign =
+        direction_sign(dot(geometry.axes[v_axis], unit_patient_axis(v_patient)) * v_desired);
+    let width = output_dim(
+        geometry.upper[h_axis] - geometry.lower[h_axis],
+        geometry.s,
+        "screen horizontal",
+    )?;
+    let height = output_dim(
+        geometry.upper[v_axis] - geometry.lower[v_axis],
+        geometry.s,
+        "screen vertical",
+    )?;
+    Ok(PlaneConfig {
+        normal_axis,
+        h_axis,
+        v_axis,
+        h_sign,
+        v_sign,
+        width,
+        height,
+    })
+}
+
+fn canonical_plane_native_index(
+    geometry: &Geometry,
+    config: &PlaneConfig,
+    plane: Plane,
+    index: usize,
+) -> Result<usize, Error> {
+    let count = geometry.counts[config.normal_axis];
+    if index >= count {
+        return Err(render_error(format!(
+            "{} index {index} is out of range 0..{count}",
+            plane.as_str()
+        )));
+    }
+    let (normal_patient, _, _, _, _) = plane_definition(plane);
+    let component = geometry.axes[config.normal_axis][normal_patient];
+    // Canonical plane ordering: index 0 is the minimum patient coordinate
+    // along the plane's normal axis (most inferior / anterior / patient-right
+    // for axial / coronal / sagittal), increasing along the positive patient
+    // axis. If the native volume axis runs opposite that patient axis, reverse
+    // the native plane index.
+    if component >= 0.0 {
+        Ok(index)
+    } else {
+        Ok(count - 1 - index)
+    }
+}
+
+fn axis_center_coordinate(
+    volume: &Volume,
+    geometry: &Geometry,
+    axis: usize,
+    native_index: usize,
+) -> f64 {
+    match axis {
+        AXIS_I => native_index as f64 * geometry.spacing[AXIS_I],
+        AXIS_J => native_index as f64 * geometry.spacing[AXIS_J],
+        AXIS_K => volume.z_positions_mm[native_index],
+        _ => 0.0,
+    }
+}
+
+fn screen_axis_coordinate(geometry: &Geometry, axis: usize, pixel_index: usize, sign: f64) -> f64 {
+    let offset = (pixel_index as f64 + 0.5) * geometry.s;
+    if sign >= 0.0 {
+        geometry.lower[axis] + offset
+    } else {
+        geometry.upper[axis] - offset
     }
 }
 
@@ -387,17 +430,14 @@ fn checked_pixel_count(width: usize, height: usize) -> Result<usize, Error> {
     Ok(pixels)
 }
 
-fn sample_patient(volume: &Volume, geometry: &Geometry, point: [f64; 3]) -> f64 {
-    let rel_x = point[0] - geometry.origin[0];
-    let rel_y = point[1] - geometry.origin[1];
-    let rel_z = point[2] - geometry.origin[2];
-
-    let ui_raw =
-        (rel_x * geometry.row_dir[0] + rel_y * geometry.row_dir[1] + rel_z * geometry.row_dir[2])
-            / geometry.dx;
-    let uj_raw =
-        (rel_x * geometry.col_dir[0] + rel_y * geometry.col_dir[1] + rel_z * geometry.col_dir[2])
-            / geometry.dy;
+/// Sample the volume at continuous native-axis coordinates (millimetres along
+/// row_dir, col_dir, and normal relative to the first voxel center). Clamped
+/// trilinear interpolation uses actual slice positions for non-uniform z.
+fn sample_native(volume: &Volume, geometry: &Geometry, coords: [f64; 3]) -> f64 {
+    let dx = geometry.spacing[AXIS_I];
+    let dy = geometry.spacing[AXIS_J];
+    let ui_raw = coords[AXIS_I] / dx;
+    let uj_raw = coords[AXIS_J] / dy;
     let max_i = (volume.cols - 1) as f64;
     let max_j = (volume.rows - 1) as f64;
     let ui = if ui_raw.is_nan() {
@@ -419,10 +459,11 @@ fn sample_patient(volume: &Volume, geometry: &Geometry, point: [f64; 3]) -> f64 
 
     let first_z = volume.z_positions_mm[0];
     let last_z = volume.z_positions_mm[volume.slices - 1];
-    let z_clamped = if rel_z.is_nan() {
+    let z_input = coords[AXIS_K];
+    let z_clamped = if z_input.is_nan() {
         first_z
     } else {
-        rel_z.clamp(first_z, last_z)
+        z_input.clamp(first_z, last_z)
     };
     let (k0, k1, fz) = if volume.slices == 1 || z_clamped <= first_z {
         (0, 0, 0.0)
@@ -464,99 +505,16 @@ fn sample_patient(volume: &Volume, geometry: &Geometry, point: [f64; 3]) -> f64 
     }
 }
 
-fn axial_point(geometry: &Geometry, col: usize, row: usize, z: f64) -> [f64; 3] {
-    [
-        geometry.min_x + (col as f64 + 0.5) * geometry.s,
-        geometry.min_y + (row as f64 + 0.5) * geometry.s,
-        z,
-    ]
-}
-
-fn coronal_point(geometry: &Geometry, col: usize, row: usize, y: f64) -> [f64; 3] {
-    [
-        geometry.min_x + (col as f64 + 0.5) * geometry.s,
-        y,
-        geometry.max_z - (row as f64 + 0.5) * geometry.s,
-    ]
-}
-
-fn sagittal_point(geometry: &Geometry, col: usize, row: usize, x: f64) -> [f64; 3] {
-    [
-        x,
-        geometry.min_y + (col as f64 + 0.5) * geometry.s,
-        geometry.max_z - (row as f64 + 0.5) * geometry.s,
-    ]
-}
-
-fn plane_index_count(volume: &Volume, geometry: &Geometry, plane: Plane) -> usize {
-    match plane {
-        Plane::Axial => volume.slices,
-        Plane::Coronal => {
-            if geometry.x_axis_is_row {
-                volume.rows
-            } else {
-                volume.cols
-            }
-        }
-        Plane::Sagittal => {
-            if geometry.x_axis_is_row {
-                volume.cols
-            } else {
-                volume.rows
-            }
-        }
-    }
-}
-
-fn plane_coordinate(volume: &Volume, geometry: &Geometry, plane: Plane, index: usize) -> f64 {
-    match plane {
-        Plane::Axial => geometry.origin[2] + volume.z_positions_mm[index],
-        Plane::Coronal => {
-            if geometry.x_axis_is_row {
-                geometry.origin[1] + index as f64 * geometry.dy * geometry.col_dir[1]
-            } else {
-                geometry.origin[1] + index as f64 * geometry.dx * geometry.row_dir[1]
-            }
-        }
-        Plane::Sagittal => {
-            if geometry.x_axis_is_row {
-                geometry.origin[0] + index as f64 * geometry.dx * geometry.row_dir[0]
-            } else {
-                geometry.origin[0] + index as f64 * geometry.dy * geometry.col_dir[0]
-            }
-        }
-    }
-}
-
-fn depth_coordinates(volume: &Volume, geometry: &Geometry, plane: Plane) -> Vec<f64> {
-    match plane {
-        Plane::Axial => volume
-            .z_positions_mm
-            .iter()
-            .map(|&z| geometry.origin[2] + z)
+fn depth_coordinates(volume: &Volume, geometry: &Geometry, axis: usize) -> Vec<f64> {
+    match axis {
+        AXIS_I => (0..volume.cols)
+            .map(|i| i as f64 * geometry.spacing[AXIS_I])
             .collect(),
-        Plane::Coronal => {
-            if geometry.x_axis_is_row {
-                (0..volume.rows)
-                    .map(|j| geometry.origin[1] + j as f64 * geometry.dy * geometry.col_dir[1])
-                    .collect()
-            } else {
-                (0..volume.cols)
-                    .map(|i| geometry.origin[1] + i as f64 * geometry.dx * geometry.row_dir[1])
-                    .collect()
-            }
-        }
-        Plane::Sagittal => {
-            if geometry.x_axis_is_row {
-                (0..volume.cols)
-                    .map(|i| geometry.origin[0] + i as f64 * geometry.dx * geometry.row_dir[0])
-                    .collect()
-            } else {
-                (0..volume.rows)
-                    .map(|j| geometry.origin[0] + j as f64 * geometry.dy * geometry.col_dir[0])
-                    .collect()
-            }
-        }
+        AXIS_J => (0..volume.rows)
+            .map(|j| j as f64 * geometry.spacing[AXIS_J])
+            .collect(),
+        AXIS_K => volume.z_positions_mm.clone(),
+        _ => Vec::new(),
     }
 }
 
@@ -569,55 +527,52 @@ pub fn render_slice(
 ) -> Result<RenderedImage, Error> {
     validate_window(window)?;
     let geometry = prepare_geometry(volume)?;
-    let count = plane_index_count(volume, &geometry, plane);
-    if index >= count {
-        return Err(render_error(format!(
-            "{} index {index} is out of range 0..{count}",
-            plane.as_str()
-        )));
-    }
-    let grid = grid_for(plane, &geometry);
-    let total = checked_pixel_count(grid.width, grid.height)?;
-    let fixed = plane_coordinate(volume, &geometry, plane, index);
+    let config = plane_config(&geometry, plane)?;
+    let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
+    let total = checked_pixel_count(config.width, config.height)?;
+    let fixed = axis_center_coordinate(volume, &geometry, config.normal_axis, native_index);
     let mut pixels = Vec::with_capacity(total);
-    for row in 0..grid.height {
-        for col in 0..grid.width {
-            let point = match plane {
-                Plane::Axial => axial_point(&geometry, col, row, fixed),
-                Plane::Coronal => coronal_point(&geometry, col, row, fixed),
-                Plane::Sagittal => sagittal_point(&geometry, col, row, fixed),
-            };
-            pixels.push(window.level(sample_patient(volume, &geometry, point)));
+    for row in 0..config.height {
+        let v_coord = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
+        for col in 0..config.width {
+            let h_coord = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
+            let mut coords = [0.0; 3];
+            coords[config.h_axis] = h_coord;
+            coords[config.v_axis] = v_coord;
+            coords[config.normal_axis] = fixed;
+            pixels.push(window.level(sample_native(volume, &geometry, coords)));
         }
     }
     Ok(RenderedImage {
-        width: grid.width,
-        height: grid.height,
+        width: config.width,
+        height: config.height,
         pixels,
     })
 }
 
-/// Render a maximum-intensity projection along the plane normal.
+/// Render a maximum-intensity projection along the selected volume plane's
+/// normal axis.
 pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<RenderedImage, Error> {
     validate_window(window)?;
     let geometry = prepare_geometry(volume)?;
-    let grid = grid_for(plane, &geometry);
-    let total = checked_pixel_count(grid.width, grid.height)?;
-    let depth = depth_coordinates(volume, &geometry, plane);
+    let config = plane_config(&geometry, plane)?;
+    let total = checked_pixel_count(config.width, config.height)?;
+    let depth = depth_coordinates(volume, &geometry, config.normal_axis);
     if depth.is_empty() {
         return Err(render_error("MIP has no depth samples"));
     }
     let mut pixels = Vec::with_capacity(total);
-    for row in 0..grid.height {
-        for col in 0..grid.width {
+    for row in 0..config.height {
+        let v_coord = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
+        for col in 0..config.width {
+            let h_coord = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
+            let mut base = [0.0; 3];
+            base[config.h_axis] = h_coord;
+            base[config.v_axis] = v_coord;
             let mut maximum = f64::NEG_INFINITY;
-            for &coordinate in &depth {
-                let point = match plane {
-                    Plane::Axial => axial_point(&geometry, col, row, coordinate),
-                    Plane::Coronal => coronal_point(&geometry, col, row, coordinate),
-                    Plane::Sagittal => sagittal_point(&geometry, col, row, coordinate),
-                };
-                let value = sample_patient(volume, &geometry, point);
+            for &depth_coord in &depth {
+                base[config.normal_axis] = depth_coord;
+                let value = sample_native(volume, &geometry, base);
                 if value > maximum {
                     maximum = value;
                 }
@@ -626,8 +581,8 @@ pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<Rende
         }
     }
     Ok(RenderedImage {
-        width: grid.width,
-        height: grid.height,
+        width: config.width,
+        height: config.height,
         pixels,
     })
 }

@@ -150,11 +150,14 @@ Superseded and clarified by D18 after the independent check; current rules:
 - Orientation row and column direction cosines must be unit length and
   orthogonal within `1e-4`; normal is `cross(row_dir, col_dir)`.
 - All slices in a series must share orientation within `1e-4` per component.
-- For an axial slice stack (normal parallel to the patient Z axis, and row /
-  column directions horizontal), the ordering normal is flipped if necessary
-  to point superiorly (+Z). This makes ascending projection order equal
-  inferior-to-superior, so axial index 0 is always the most inferior slice as
-  required. For non-axial stacks, ordering uses the cross-product normal.
+- The three native volume axes (columns/row_dir, rows/col_dir, slices/normal)
+  are assigned one-to-one to the closest patient axes (see D9). The slice
+  ordering normal is oriented toward the positive direction of the patient
+  axis assigned to the slice axis: +Z for axial stacks (so axial/probe slice
+  index 0 is most inferior), +Y for coronal stacks (most anterior), +X for
+  sagittal stacks (most patient-right), and the assigned positive patient axis
+  for oblique stacks. Sorting is ascending projection along that oriented
+  normal.
 - Slice positions are projections of ImagePositionPatient onto the ordering
   normal, sorted ascending. Filenames and InstanceNumber are ignored.
 - Duplicate detection: two slices whose projected positions differ by less
@@ -186,6 +189,13 @@ Superseded and clarified by D18 after the independent check; current rules:
 - Optional `SpacingBetweenSlices` / `SliceThickness` values must be positive
   and finite and consistent across slices; an invalid or conflicting hint is a
   geometry error rather than a silently ignored inconsistency.
+- Tilt warning (D20): compute the maximum angle between each volume axis and
+  its assigned patient axis. If that maximum exceeds 0.5 degrees (with a
+  `1e-6` degree tolerance), append
+  `volume is tilted <angle to 3 decimals> degrees from the patient axes (maximum axis deviation exceeds the 0.5 degree threshold)`
+  to the series `warnings`. Missing/non-uniform spacing warnings come first,
+  then the tilt warning. Tilted volumes are never refused by `series`; they
+  remain assembled and renderable.
 - Duplicate slices and gantry tilt are **refused** (non-zero exit, stderr
   message). A duplicate cannot be removed without guessing which data is
   authoritative; a sheared stack cannot be rendered without choosing an
@@ -196,8 +206,11 @@ Superseded and clarified by D18 after the independent check; current rules:
 ## D8 — Probe semantics
 
 - `--voxel x,y,z` uses integer zero-based indices: x = column (`0..cols`),
-  y = row (`0..rows`), z = ordered slice index (`0..slices`, 0 most inferior
-  for axial stacks).
+  y = row (`0..rows`), z = ordered slice index (`0..slices`). Slices are
+  ordered along the canonical oriented slice normal (D7): z=0 is the minimum
+  patient coordinate along the assigned patient axis (most inferior for axial
+  stacks, most anterior for coronal stacks, most patient-right for sagittal
+  stacks).
 - `value` = raw sample at that voxel scaled by that slice's own slope and
   intercept, as `f64` (`raw * slope + intercept`), with `-0.0` normalized to
   `0.0`.
@@ -205,51 +218,77 @@ Superseded and clarified by D18 after the independent check; current rules:
   z_positions[z]*ordering_normal`. This is a patient-coordinate position in
   millimetres in the DICOM LPS frame (x left, y posterior, z superior).
 
-## D9 — Rendering orientation, planes, and indices
+## D9 — Rendering arbitrary orientations along volume axes (D20)
 
-- Rendering supports axial slice stacks whose row and column directions are
-  each aligned with a patient axis and whose normal is parallel to patient Z.
-  This includes 180-degree flips and 90-degree in-plane axis swaps; orientation
-  is handled by sampling in patient coordinates, so displayed anatomy always
-  follows radiological convention regardless of stored row/column signs.
-- Oblique orientations and non-axial acquisitions are assembled and can be
-  probed and listed, but reslicing refuses them with a clear error rather than
-  showing a misleading image. This is a documented v1 limitation.
-- Canonical screen convention:
-  - Axial: screen left = patient right (screen columns increase with patient
-    X / toward patient left); screen top = anterior (rows increase posteriorly).
-  - Coronal: screen left = patient right; screen top = superior.
-  - Sagittal: screen left = anterior (columns increase posteriorly); screen
-    top = superior.
-- Slice index semantics:
-  - Axial `index` = ordered slice index `0..slices`, 0 most inferior.
-  - Coronal `index` = native index along the volume axis aligned with patient
-    Y (for standard axial IOP, row index `0..rows`, starting at the first row /
-    anterior side).
-  - Sagittal `index` = native index along the volume axis aligned with patient
-    X (for standard axial IOP, column index `0..cols`, starting at the first
-    column / patient-right side).
-  - Out-of-range indices are errors.
-- MIP uses the same output grid and screen orientation as the corresponding
-  slice plane, projecting along the plane normal (Z for axial, Y for coronal,
-  X for sagittal). It takes the maximum rescaled value across all native
-  planes along the depth axis, then applies window/level.
+- **Supported orientations:** every orthonormal `row_dir`/`col_dir`/`normal`
+  basis is renderable: axial, sagittal, and coronal acquisitions, small tilts,
+  and fully oblique orientations. Non-orthonormal bases are still rejected as
+  geometry errors at assembly (and render validates a manual `Volume`).
+- **Axis assignment:** each native volume axis (I=columns/row_dir,
+  J=rows/col_dir, K=slices/normal) is assigned one-to-one to a patient axis
+  (X, Y, Z) by maximizing the sum of absolute dot products over all six
+  permutations. Exact or near ties (within `1e-12` in the score) choose the
+  lexicographically first permutation of patient assignments for axes
+  [I,J,K]; this makes the 45-degree boundary deterministic (for a 45-degree
+  rotation about Z, I→X and J→Y win over the swapped assignment).
+- **Plane selection:** `axial`/`coronal`/`sagittal` mean the volume plane
+  closest to that patient plane. The plane's normal volume axis is the axis
+  assigned to patient Z / Y / X respectively; the two remaining volume axes
+  span the image. Reslicing stays on these native volume axes: no rotation
+  into patient space and no extra rotation interpolation.
+- **Screen orientation:** flipped/transposed from native axes so that the
+  existing radiological convention holds:
+  - axial: screen columns increase along patient +X (patient right on screen
+    left), screen rows increase along patient +Y (anterior top);
+  - coronal: screen columns increase along +X, screen rows increase along -Z
+    (superior top);
+  - sagittal: screen columns increase along +Y (anterior left, posterior
+    right), screen rows increase along -Z (superior top).
+  Screen horizontal/vertical use the volume axes assigned to those patient
+  axes, with sign flips when the native axis runs opposite the desired screen
+  direction.
+- **Slice index semantics (canonical anatomical order):**
+  - `axial` index 0 = minimum patient Z (most inferior); increases toward +Z.
+  - `coronal` index 0 = minimum patient Y (most anterior); increases toward
+    +Y (posterior).
+  - `sagittal` index 0 = minimum patient X (most patient-right); increases
+    toward +X (patient-left).
+  - For each plane the index range is `0..count` of the selected normal volume
+    axis, which may be `slices`, `rows`, or `cols` depending on the
+    acquisition. If that native axis runs opposite the patient axis, canonical
+    index `i` maps to native index `count-1-i`. Pre-existing standard axial
+    series render identically; this stated rule also defines flipped and
+    non-axial acquisitions.
+- **MIP:** same plane grids/orientation/indices as `slice`; projects along the
+  selected volume normal axis over its native plane centers (z positions for
+  the slices axis, uniform centers for columns/rows), takes the maximum
+  rescaled value, then windows it.
 
 ## D10 — Resampling grid and interpolation
 
 - The output pixel spacing `s` is the smallest positive nominal spacing among
-  `[z, y, x]` of the series. Every output pixel is square with physical side
-  exactly `s` mm.
-- Output grids cover the physical voxel-footprint extent of the volume:
-  each axis extent is `count * spacing` (z extent uses actual extreme slice
-  positions plus half nominal spacing at each end, so missing gaps remain
-  gaps). Output dimension along an axis is `ceil(extent / s - 1e-9)`, at least
-  1. This makes physical aspect = output width/height ratio.
-- Interpolation is clamped trilinear sampling of per-slice rescaled values in
-  patient coordinates, using actual slice z positions for non-uniform z.
-  Samples outside the volume clamp to the nearest edge sample (edge
-  replication). Native-grid-aligned output samples reproduce native values
-  exactly.
+  the three native volume axis spacings (`dx=spacing_mm[2]`,
+  `dy=spacing_mm[1]`, `dz=spacing_mm[0]`). Every output pixel is square with
+  physical side exactly `s` mm, in every plane, preserving physical aspect for
+  anisotropic voxels.
+- Output grids run along the two native volume axes spanning the selected
+  plane. Each axis extent is its voxel-footprint extent: `count * spacing` for
+  uniform columns/rows, and actual extreme slice positions plus half nominal
+  spacing at each end for the slices axis (so missing gaps remain gaps).
+  Output dimension along a screen axis is `ceil(extent / s - 1e-9)`, at least
+  1; screen pixel centers start half a pixel inside the native footprint and
+  step by `s` in the screen direction (reversed for negative screen sign).
+- Coordinate mapping is directly in native volume-axis millimetres relative to
+  the first voxel center: `coord_I/dx`, `coord_J/dy`, and actual
+  `z_positions_mm` for K. No patient-space rotation is applied before
+  sampling. Interpolation is clamped trilinear sampling of per-slice rescaled
+  values, with actual slice positions used for non-uniform K and edge
+  replication outside extents. Native-grid-aligned samples reproduce native
+  values exactly; a tilted acquisition therefore produces the same native
+  resampling as its un-tilted native-axis equivalent rather than an extra
+  rotation interpolation.
+- Missing-slice gaps remain real physical gaps in K extents and are
+  interpolated across actual slice positions.
 - To keep hostile/anisotropic input from exhausting memory, rendered images
   are limited to 16384 pixels per dimension and 33,554,432 pixels total; larger
   requests fail with a clear render error.
@@ -277,9 +316,10 @@ Superseded and clarified by D18 after the independent check; current rules:
 - Flags may be given in any order after `<dir>`; both `--flag value` and
   `--flag=value` are accepted. Missing, duplicate, unknown, or invalid options
   are usage errors.
-- `series` writes compact JSON with exactly the contract fields in order:
-  `{"series":[{"uid","modality","rows","cols","slices","spacing_mm":[z,y,x],"warnings":[]}]}`
-  followed by a newline.
+- `series` writes compact JSON with exactly the contract fields in order plus
+  the top-level skipped list:
+  `{"series":[{"uid","modality","rows","cols","slices","spacing_mm":[z,y,x],"warnings":[]}],"skipped":[]}`
+  followed by a newline (see D18).
 - `probe` writes `{"value":<number>,"patient_mm":[x,y,z]}` followed by a
   newline.
 - `slice` and `mip` write only the PNG to `--out` and nothing to stdout on
@@ -310,10 +350,9 @@ Superseded and clarified by D18 after the independent check; current rules:
 - Directory files that are not valid grayscale image objects are reported as
   skipped entries instead of aborted or silently ignored; good series remain
   available. See D6/D18 for the superseding policy.
-- Reslicing supports axis-aligned axial stacks including sign flips and
-  90-degree in-plane row/column axis swaps, plus the normal `-Z` case
-  (reoriented to `+Z` for ordering). Arbitrary oblique or non-axial
-  acquisitions are refused by `render` with a clear error.
+- Reslicing is no longer restricted to axis-aligned axial stacks; D20
+  supersedes this bullet and defines general volume-axis reslicing for any
+  orthonormal orientation.
 - A single-slice series has no inferable gap; nominal z spacing falls back in
   order to `SpacingBetweenSlices`, `SliceThickness`, then `1.0 mm` (D7).
 - `series` on an empty directory succeeds with `{"series":[],"skipped":[]}`; a
@@ -422,3 +461,52 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
   regression was observed RED (`unexpected VR UI for tag (0020,000E)`) before
   the fix; the skip-reporting/selection tests were observed RED against the old
   strict directory loader before the new behavior was implemented.
+
+## D20 — Arbitrary orthonormal orientations and tilt warnings (2026-12-24)
+
+- **Blocking finding:** real MR studies with `ImageOrientationPatient` such as
+  `[1, -0.002, 0, 0.002, 1, 0]` (~0.1 degree head turn) listed correctly but
+  `slice`/`mip` refused them because `render.rs` required the normal to be +Z
+  and row/column directions to be exactly patient-axis aligned, and sampled in
+  patient coordinates. Sagittal/coronal acquisitions hit the same restriction.
+- **Root-cause fix:** rendering was rewritten to resample along the volume's
+  own orthogonal axes. The three native axes are assigned one-to-one to the
+  closest patient axes (maximum total |dot product|; lexicographic tie-break
+  near 45 degrees); `axial`/`coronal`/`sagittal` select the volume plane whose
+  normal axis is assigned to patient Z/Y/X. Output grids use native axes,
+  flipped/transposed to the radiological screen convention, with no rotation
+  into patient space and thus no extra rotation interpolation.
+- **Canonical ordering:** assembly orients the slice normal toward the positive
+  assigned patient axis, so native slices are canonically ordered (axial stacks
+  still 0 = most inferior). Plane indices follow the canonical rule in D9:
+  axial 0 = most inferior (min Z), coronal 0 = most anterior (min Y), sagittal
+  0 = most patient-right (min X), increasing along +Z/+Y/+X. The displayed
+  index range is the count of the selected normal volume axis.
+- **Tilt warning:** series compute max angular deviation between volume axes
+  and assigned patient axes; >0.5 degrees (plus `1e-6` degree tolerance) emits
+  a warning containing the angle in degrees to three decimals (D7). A 0.1
+  degree study does not warn; 0.4 does not; 0.6, 2, 30, and 45-degree cases do,
+  tested via library and CLI `series` JSON.
+- **Invariants preserved:** pixels remain square at the smallest native spacing
+  with physical aspect in all planes for anisotropic voxels; MIP projects
+  along the selected volume normal axis on the same grid; gantry tilt/shear
+  and duplicate slices remain refused; non-orthonormal orientations refused;
+  standard axis-aligned axial rendering output remains byte-identical
+  (existing tests unchanged). D9/D10 supersede the previous axis-aligned-only
+  rendering rules.
+- **Failing tests first:** new tests for the reported 0.1-degree MR IOP, fully
+  oblique and 45-degree ties, sagittal and coronal acquisitions (all planes and
+  MIPs), flipped-IOP coronal/sagittal index-0 rules, anisotropic sagittal
+  acquisition extents, tilt-warning threshold/angle, and CLI tilted
+  slice/mip/series were observed RED against the old renderer before
+  implementation.
+
+## D21 — Verification record after volume-axis rendering (2026-12-24)
+
+- `cargo test --offline` passed: 73 integration tests across CLI (13), parser
+  (13), RLE (6), sequences (7), rendering (18), and volume assembly (16);
+  0 failed, 0 ignored.
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

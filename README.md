@@ -75,18 +75,33 @@ Writes compact JSON to stdout:
   files still succeeds and reports `"series":[]` plus the skipped entries.
 - Missing slices are reported in `warnings`; actual slice positions are kept
   for geometry, so gaps are not compressed.
+- A series whose orientation departs from the patient axes by more than
+  0.5 degrees gets a tilt warning in `warnings`, including the angle in
+  degrees (maximum angular deviation of any volume axis from its assigned
+  patient axis). Tilted series still assemble and render normally.
 
 ### `voxel slice ...`
 
-Renders one canonical reslice to an 8-bit grayscale PNG at `--out`. Nothing is
-written to stdout on success.
+Renders one volume-axis-aligned reslice to an 8-bit grayscale PNG at `--out`.
+Nothing is written to stdout on success.
 
-- `axial` index is the ordered slice index; index `0` is the most inferior
-  slice.
-- `coronal` index selects a native plane along patient Y (for a standard axial
-  stack, row index `0..rows`, starting at the anterior side).
-- `sagittal` index selects a native plane along patient X (for a standard
-  axial stack, column index `0..cols`, starting at the patient-right side).
+- Each of the three native volume axes (columns, rows, slices) is assigned
+  one-to-one to the patient axis it is closest to by maximum total absolute
+  dot product. Near/exact 45-degree ties use the lexicographically first
+  assignment (columns→X, rows→Y, slices→Z considered first).
+- `axial`, `coronal`, and `sagittal` select the volume plane closest to that
+  patient plane: the plane normal is the volume axis assigned to patient Z,
+  Y, or X respectively. The displayed plane is flipped/transposed from its
+  native grid as needed to preserve the radiological screen convention; it is
+  never rotated into patient space and receives no extra rotation
+  interpolation.
+- Slice index order is canonical along the positive patient axis for each
+  plane: `axial` index 0 is the most inferior plane (minimum patient Z),
+  `coronal` index 0 is the most anterior plane (minimum patient Y), and
+  `sagittal` index 0 is the most patient-right plane (minimum patient X).
+  Indices then increase toward superior / posterior / patient-left. The index
+  range is the length of the selected volume normal axis (`0..slices` for a
+  native axial stack).
 - `--window C,W` uses a linear window centered at `C` with width `W > 0`:
   `low = C - W/2`, `high = C + W/2`. Values at or below `low` map to 0,
   values at or above `high` map to 255, and interior values map linearly to
@@ -94,10 +109,11 @@ written to stdout on success.
 
 ### `voxel mip ...`
 
-Maximum-intensity projection using the same plane grids and orientation as
-`slice`, projecting along the plane normal (Z for axial, Y for coronal, X for
-sagittal). The maximum rescaled value along each ray is windowed and written
-as an 8-bit grayscale PNG. Nothing is written to stdout on success.
+Maximum-intensity projection using the same plane grids, plane selection, and
+orientation as `slice`, projecting along the selected volume normal axis (the
+axis assigned to patient Z/Y/X for axial/coronal/sagittal). The maximum
+rescaled value along each ray is windowed and written as an 8-bit grayscale
+PNG. Nothing is written to stdout on success.
 
 ### `voxel probe ...`
 
@@ -108,8 +124,10 @@ Writes JSON:
 ```
 
 - `x,y,z` are zero-based integer indices: `x` column (`0..cols`), `y` row
-  (`0..rows`), `z` ordered slice (`0..slices`, with 0 most inferior for axial
-  stacks).
+  (`0..rows`), `z` ordered slice (`0..slices`). Slices are ordered along the
+  slice normal oriented toward the positive direction of the patient axis
+  assigned to the slice axis, so for axial stacks z=0 is most inferior; for
+  native sagittal/coronal stacks it is the minimum-X/minimum-Y slice.
 - `value` is the raw sample multiplied by that slice's `RescaleSlope` plus
   `RescaleIntercept`.
 - `patient_mm` is in DICOM patient coordinates (LPS: X left, Y posterior,
@@ -150,27 +168,41 @@ same directory from being selected or rendered.
   unsigned and signed (`PixelRepresentation` 0/1), per-slice rescale
   slope/intercept. RLE follows MSB-first 16-bit segment order and PackBits.
 - **Ordering:** slices are sorted by their projection onto the slice normal
-  (`cross(row_dir, col_dir)`), never by filename or `InstanceNumber`. For an
-  axial stack the ordering normal is oriented superiorly so axial index 0 is
-  most inferior. Duplicate slices and in-plane drift (gantry tilt / sheared
+  (`cross(row_dir, col_dir)`), never by filename or `InstanceNumber`. The
+  ordering normal is oriented toward the positive direction of the patient
+  axis closest to the slice axis (superior +Z for axial stacks, +Y for
+  coronal stacks, +X for sagittal stacks; oblique stacks follow the assigned
+  patient axis). Duplicate slices and in-plane drift (gantry tilt / sheared
   stack) are refused; inconsistent geometry, spacing, dimensions, orientation,
   or modality are refused.
 - **Gaps:** missing slices are warned about (using `SpacingBetweenSlices` as a
   hint when consistent, otherwise the smallest actual gap). Real slice
   positions are preserved for probing and interpolation; the missing gap is
   not collapsed.
+- **Tilt warning:** compute the maximum angle between the three volume axes
+  and their assigned patient axes. If that maximum exceeds 0.5 degrees (with a
+  small `1e-6` degree tolerance), append a warning containing the angle to
+  three decimal places, for example:
+  `volume is tilted 2.000 degrees from the patient axes (maximum axis
+  deviation exceeds the 0.5 degree threshold)`.
 - **Screen orientation:** radiological convention, independent of sign flips
-  or 90-degree in-plane axis swaps in `ImageOrientationPatient`:
+  or 90-degree in-plane axis swaps in `ImageOrientationPatient`, and independent
+  of whether the volume was acquired axially, sagittally, coronally, or
+  obliquely:
   - axial: patient right on screen left, anterior at the top;
   - coronal: patient right on screen left, superior at the top;
   - sagittal: anterior on screen left, superior at the top.
 - **Resampling:** output pixel spacing is the smallest positive nominal
-  spacing among `[z, y, x]`. Output grids cover voxel-footprint extents
-  (`count * spacing`, with actual z extremes plus half nominal spacing) and use
+  spacing among `[z, y, x]`, so pixels are square with correct physical aspect
+  for anisotropic voxels in every plane. Output grids run along the volume's
+  own axes and cover voxel-footprint extents (`count * spacing`, with actual
+  slice extremes plus half nominal spacing), using
   `ceil(extent / smallest_spacing)` pixels per axis. Sampling is clamped
-  trilinear interpolation of per-slice rescaled values in patient coordinates;
-  missing-slice gaps are interpolated across their real physical span.
-  Native-grid-aligned output samples reproduce native values exactly.
+  trilinear interpolation of per-slice rescaled values in native volume-axis
+  coordinates, using actual slice positions for non-uniform z; missing-slice
+  gaps are interpolated across their real physical span. Native-grid-aligned
+  output samples reproduce native values exactly, and a small tilt does not
+  add a rotation interpolation.
 - **PNG:** 8-bit grayscale, no ancillary metadata, deterministic bytes for the
   same input and dependency version. Rendered images are capped at 16384
   pixels per dimension and 33,554,432 pixels total.
@@ -214,22 +246,23 @@ same directory from being selected or rendered.
   sufficient for the tags needed here). Structured reports, colour secondary
   captures, and other non-grayscale-image objects are skipped and reported,
   not converted.
-- **Geometry:** only axial slice stacks with axis-aligned patient X/Y row and
-  column directions can be rendered. Oblique orientations and non-axial
-  acquisitions can be listed/assembled/probed but reslicing refuses them
-  explicitly. Gantry tilt is refused, not corrected. Duplicate slices are
-  refused, not resolved. In directory scans these series-level refusals appear
-  in `skipped` with the UID and reason, and selecting that UID fails with the
-  same reason. Missing slices are warned about and interpolated across, not
-  reconstructed; a uniformly sparse or single-slice stack cannot reveal
-  missing slices without a spacing hint, and missing leading or trailing
-  slices outside the present slice positions are not detectable. Slice
-  thickness/overlap, irregular acquisition gaps beyond the nominal-spacing
-  heuristic, and slice-to-slice motion are not modeled.
-- **Rendering:** no GPU, no multi-planar oblique reformatting, no curved
-  reformatting, no volume rendering, no anti-aliasing, no alternative
-  interpolation kernels (clamped trilinear only), no window presets, and no
-  annotation/scale overlays.
+- **Geometry:** any orthonormal orientation is supported for `slice`/`mip`,
+  including small tilts, fully oblique volumes, and sagittal/coronal
+  acquisitions. Reslicing stays along the volume's own axes; it does not
+  perform a patient-space rotation interpolation to produce a plane strictly
+  between volume axes. Near 45-degree axis-assignment ties use the documented
+  lexicographic rule. Gantry tilt is refused, not corrected. Duplicate slices
+  are refused, not resolved. In directory scans these series-level refusals
+  appear in `skipped` with the UID and reason, and selecting that UID fails
+  with the same reason. Missing slices are warned about and interpolated
+  across, not reconstructed; a uniformly sparse or single-slice stack cannot
+  reveal missing slices without a spacing hint, and missing leading or
+  trailing slices outside the present slice positions are not detectable.
+  Slice thickness/overlap, irregular acquisition gaps beyond the
+  nominal-spacing heuristic, and slice-to-slice motion are not modeled.
+- **Rendering:** no GPU, no patient-space oblique/curved reformatting, no volume
+  rendering, no anti-aliasing, no alternative interpolation kernels (clamped
+  trilinear only), no window presets, and no annotation/scale overlays.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
   malformed RLE, and extreme dimensions. There has been no exhaustive fuzzing

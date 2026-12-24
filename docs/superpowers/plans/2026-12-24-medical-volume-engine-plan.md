@@ -168,3 +168,17 @@
 - **Current verification (D19):** `cargo test --offline` — exit 0, 63 passed,
   0 failed; `cargo clippy --offline --all-targets -- -D warnings` — exit 0;
   `cargo fmt --check` — exit 0. No git, no new crates.
+
+## Volume-Axis Orientation Fix Addendum (2026-12-24)
+
+- **General orthonormal rendering:** tests were added first for a real-world
+  ~0.1 degree tilted MR IOP, fully oblique/45-degree orientations, native
+  sagittal and coronal acquisitions, flipped-IOP index-0 rules, anisotropic
+  square-pixel aspect in all planes, and tilt warnings (0.1/0.4 vs 0.6/2/30/45
+  degrees) via library and CLI. They failed against the axis-aligned patient-
+  space resampler and passed after rewriting rendering to volume-axis
+  resampling with one-to-one patient-axis assignment and canonical plane
+  ordering (D9/D10/D20).
+- **Current verification (D21):** `cargo test --offline` — exit 0, 73 passed,
+  0 failed; `cargo clippy --offline --all-targets -- -D warnings` — exit 0;
+  `cargo fmt --check` — exit 0. No git, no new crates.

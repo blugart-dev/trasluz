@@ -15,6 +15,74 @@ const DUPLICATE_EPS: f64 = 1e-4;
 const TILT_EPS: f64 = 1e-3;
 const SPACING_REL_TOL: f64 = 1e-3;
 const SPACING_ABS_TOL: f64 = 1e-4;
+const TILT_WARNING_DEGREES: f64 = 0.5;
+const TILT_WARNING_EPS: f64 = 1e-6;
+
+/// One-to-one assignment of native volume axes (I=columns, J=rows,
+/// K=slices) to patient axes (X, Y, Z), plus the maximum axis misalignment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AxisAssignment {
+    /// For each volume axis [I, J, K], the assigned patient axis [X=0,Y=1,Z=2].
+    pub patient_of_axis: [usize; 3],
+    /// For each patient axis [X,Y,Z], the assigned volume axis [I=0,J=1,K=2].
+    pub axis_of_patient: [usize; 3],
+    /// Maximum angle in degrees between any volume axis and its assigned
+    /// patient axis.
+    pub max_tilt_deg: f64,
+}
+
+pub(crate) fn unit_patient_axis(patient_axis: usize) -> [f64; 3] {
+    match patient_axis {
+        0 => [1.0, 0.0, 0.0],
+        1 => [0.0, 1.0, 0.0],
+        _ => [0.0, 0.0, 1.0],
+    }
+}
+
+/// Assign native volume axes to patient axes by maximum total absolute dot
+/// product over all six one-to-one permutations. Exact/near ties use the
+/// lexicographically first permutation (I->X, J->Y, K->Z before swapped
+/// alternatives), which makes the 45-degree boundary deterministic.
+pub(crate) fn assign_axes(axes: [[f64; 3]; 3]) -> AxisAssignment {
+    const PERMUTATIONS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let mut best = PERMUTATIONS[0];
+    let mut best_score = f64::NEG_INFINITY;
+    for permutation in PERMUTATIONS {
+        let score = (0..3)
+            .map(|axis| dot(axes[axis], unit_patient_axis(permutation[axis])).abs())
+            .sum::<f64>();
+        if score > best_score + 1e-12 {
+            best_score = score;
+            best = permutation;
+        }
+    }
+    let patient_of_axis = best;
+    let mut axis_of_patient = [0usize; 3];
+    for (axis, &patient) in patient_of_axis.iter().enumerate() {
+        axis_of_patient[patient] = axis;
+    }
+    let max_tilt_deg = (0..3)
+        .map(|axis| {
+            dot(axes[axis], unit_patient_axis(patient_of_axis[axis]))
+                .abs()
+                .clamp(0.0, 1.0)
+                .acos()
+                .to_degrees()
+        })
+        .fold(0.0_f64, f64::max);
+    AxisAssignment {
+        patient_of_axis,
+        axis_of_patient,
+        max_tilt_deg,
+    }
+}
 
 /// Summary emitted by `voxel series`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -197,12 +265,6 @@ fn validated_orientation(iop: &[f64; 6]) -> Result<Orientation, Error> {
     Ok(Orientation { row, col, normal })
 }
 
-fn is_axial_normal(normal: [f64; 3]) -> bool {
-    normal[0].abs() <= ORIENTATION_EPS
-        && normal[1].abs() <= ORIENTATION_EPS
-        && normal[2].abs() >= 1.0 - ORIENTATION_EPS
-}
-
 fn spacing_close(a: f64, b: f64) -> bool {
     (a - b).abs() <= SPACING_ABS_TOL + SPACING_REL_TOL * a.abs().max(b.abs())
 }
@@ -364,7 +426,9 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     let row0 = orientation0.row;
     let col0 = orientation0.col;
     let raw_normal0 = orientation0.normal;
-    let oriented_normal = if is_axial_normal(raw_normal0) && raw_normal0[2] < 0.0 {
+    let initial_assignment = assign_axes([row0, col0, raw_normal0]);
+    let slice_patient_axis = initial_assignment.patient_of_axis[2];
+    let oriented_normal = if dot(raw_normal0, unit_patient_axis(slice_patient_axis)) < 0.0 {
         scale(raw_normal0, -1.0)
     } else {
         raw_normal0
@@ -526,6 +590,14 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
                 nominal_z
             ));
         }
+    }
+
+    let final_assignment = assign_axes([row0, col0, oriented_normal]);
+    if final_assignment.max_tilt_deg > TILT_WARNING_DEGREES + TILT_WARNING_EPS {
+        warnings.push(format!(
+            "volume is tilted {:.3} degrees from the patient axes (maximum axis deviation exceeds the 0.5 degree threshold)",
+            final_assignment.max_tilt_deg
+        ));
     }
 
     let data: Vec<SliceData> = order

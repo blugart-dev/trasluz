@@ -393,7 +393,17 @@ fn oblique_stack_assembles_and_probes_along_slice_normal() {
         s
     };
     let volume = assemble_specs(&[s1, s0]).expect("assemble oblique stack");
-    assert!(volume.warnings.is_empty());
+    assert_eq!(volume.warnings.len(), 1, "{:?}", volume.warnings);
+    assert!(
+        volume.warnings[0].to_lowercase().contains("tilted"),
+        "warning: {}",
+        volume.warnings[0]
+    );
+    assert!(
+        volume.warnings[0].contains("30.000"),
+        "warning should include angle: {}",
+        volume.warnings[0]
+    );
     assert_eq!(volume.spacing_mm, [1.0, 1.0, 1.0]);
     let p = volume.probe(0, 0, 1).unwrap();
     assert_eq!(p.value, 20.0);
@@ -477,4 +487,80 @@ fn directory_scan_reports_skipped_files_and_keeps_good_series() {
     assert_eq!(scan.volumes[0].series_uid, SERIES_A);
     assert_eq!(scan.skipped.len(), 1);
     assert_eq!(scan.skipped[0].file.as_deref(), Some("notes.txt"));
+}
+
+#[test]
+fn tilt_warning_threshold_is_about_half_a_degree() {
+    let make_rotated_about_z = |angle_degrees: f64| {
+        let angle = angle_degrees.to_radians();
+        let (sin, cos) = angle.sin_cos();
+        let iop = [cos, sin, 0.0, -sin, cos, 0.0];
+        let mut s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+        s0.iop = iop;
+        let mut s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 1.0]);
+        s1.iop = iop;
+        assemble_specs(&[s0, s1]).expect("assemble rotated stack")
+    };
+
+    let below = make_rotated_about_z(0.4);
+    assert!(
+        !below
+            .warnings
+            .iter()
+            .any(|warning| warning.to_lowercase().contains("tilt")),
+        "0.4 degrees should not trigger tilt warning: {:?}",
+        below.warnings
+    );
+
+    let above = make_rotated_about_z(0.6);
+    assert_eq!(above.warnings.len(), 1, "{:?}", above.warnings);
+    let warning = &above.warnings[0];
+    assert!(
+        warning.to_lowercase().contains("tilted"),
+        "warning: {warning}"
+    );
+    assert!(warning.contains("0.600"), "warning: {warning}");
+    assert!(
+        warning.to_lowercase().contains("degrees"),
+        "warning: {warning}"
+    );
+}
+
+#[test]
+fn prompt_small_tilt_is_below_warning_threshold() {
+    let iop = [1.0, -0.002, 0.0, 0.002, 1.0, 0.0];
+    let mut s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    s0.iop = iop;
+    let mut s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 1.0]);
+    s1.iop = iop;
+    let volume = assemble_specs(&[s0, s1]).expect("assemble 0.1 degree tilted stack");
+    assert!(
+        !volume
+            .warnings
+            .iter()
+            .any(|warning| warning.to_lowercase().contains("tilt")),
+        "{:?}",
+        volume.warnings
+    );
+}
+
+#[test]
+fn flipped_sagittal_slice_axis_is_canonically_ordered_for_probe() {
+    // row=-Y, col=+Z gives raw normal -X; canonical ordering flips the slice
+    // axis to +X so z index 0 is the most patient-right slice (minimum X).
+    let iop = [0.0, -1.0, 0.0, 0.0, 0.0, 1.0];
+    let mut right = base_spec(SERIES_A, 1, 1, vec![7], [1.0, 1.0], [-1.0, 0.0, 0.0]);
+    right.iop = iop;
+    let mut left = base_spec(SERIES_A, 1, 1, vec![9], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    left.iop = iop;
+    let volume = assemble_specs(&[left, right]).expect("assemble flipped sagittal stack");
+
+    assert_eq!(volume.normal, [1.0, 0.0, 0.0]);
+    assert!(volume.warnings.is_empty(), "{:?}", volume.warnings);
+    let p0 = volume.probe(0, 0, 0).unwrap();
+    assert_eq!(p0.value, 7.0);
+    assert_eq!(p0.patient_mm, [-1.0, 0.0, 0.0]);
+    let p1 = volume.probe(0, 0, 1).unwrap();
+    assert_eq!(p1.value, 9.0);
+    assert_eq!(p1.patient_mm, [0.0, 0.0, 0.0]);
 }

@@ -1168,3 +1168,121 @@ fn series_with_unusable_member_file_is_skipped_as_incomplete() {
     );
     assert_skipped_selection_fails(dir.path(), uid, reason, "poisoned_selected");
 }
+
+#[test]
+fn tilted_mr_series_warns_over_half_degree_and_renders_slice_and_mip() {
+    let dir = TempDir::new("cli_tilt");
+    let small_uid = "1.2.3.95";
+    let small_iop = [1.0, -0.002, 0.0, 0.002, 1.0, 0.0];
+    let big_uid = "1.2.3.96";
+    let angle = 2.0_f64.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let big_iop = [cos, sin, 0.0, -sin, cos, 0.0];
+
+    let make_pair = |uid: &str, iop: [f64; 6]| {
+        let mut s0 = spec(
+            uid,
+            "MR",
+            2,
+            3,
+            vec![10, 20, 30, 40, 50, 60],
+            [1.0, 1.0],
+            [0.0, 0.0, 0.0],
+        );
+        s0.iop = iop;
+        let mut s1 = spec(
+            uid,
+            "MR",
+            2,
+            3,
+            vec![110, 120, 130, 140, 150, 160],
+            [1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        );
+        s1.iop = iop;
+        [s0, s1]
+    };
+    for (prefix, uid, iop) in [("small", small_uid, small_iop), ("big", big_uid, big_iop)] {
+        for (index, slice) in make_pair(uid, iop).iter().enumerate() {
+            dir.write(&format!("{prefix}_{index}.dcm"), &image_bytes(slice));
+        }
+    }
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let series = parsed["series"].as_array().expect("series array");
+    assert_eq!(series.len(), 2);
+    let small = series
+        .iter()
+        .find(|entry| entry["uid"] == json!(small_uid))
+        .unwrap();
+    assert_eq!(small["warnings"], json!([]));
+    let big = series
+        .iter()
+        .find(|entry| entry["uid"] == json!(big_uid))
+        .unwrap();
+    let warnings = big["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(warning.to_lowercase().contains("tilted"), "{warning}");
+    assert!(warning.contains("2.000"), "{warning}");
+    assert!(warning.to_lowercase().contains("degrees"), "{warning}");
+    assert_eq!(parsed["skipped"], json!([]));
+
+    for (series_uid, stem) in [(small_uid, "small"), (big_uid, "big")] {
+        let slice_path = dir.path().join(format!("{stem}_axial.png"));
+        let output = voxel(&[
+            s("slice"),
+            dir_arg(dir.path()),
+            s("--series"),
+            s(series_uid),
+            s("--plane"),
+            s("axial"),
+            s("--index"),
+            s("0"),
+            s("--window"),
+            s("127.5,255"),
+            s("--out"),
+            path_arg(&slice_path),
+        ]);
+        assert!(
+            output.status.success(),
+            "{stem} slice stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        let (width, height, color, depth, pixels) =
+            decode_png(&std::fs::read(&slice_path).unwrap());
+        assert_eq!((width, height), (3, 2));
+        assert_eq!(color, png::ColorType::Grayscale);
+        assert_eq!(depth, png::BitDepth::Eight);
+        assert_eq!(pixels, vec![10, 20, 30, 40, 50, 60]);
+
+        let mip_path = dir.path().join(format!("{stem}_mip.png"));
+        let output = voxel(&[
+            s("mip"),
+            dir_arg(dir.path()),
+            s("--series"),
+            s(series_uid),
+            s("--plane"),
+            s("axial"),
+            s("--window"),
+            s("127.5,255"),
+            s("--out"),
+            path_arg(&mip_path),
+        ]);
+        assert!(
+            output.status.success(),
+            "{stem} mip stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        let (_, _, _, _, mip_pixels) = decode_png(&std::fs::read(&mip_path).unwrap());
+        assert_eq!(mip_pixels, vec![110, 120, 130, 140, 150, 160]);
+    }
+}
