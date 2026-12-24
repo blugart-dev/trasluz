@@ -20,6 +20,8 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
     ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub(crate) const DEFAULT_MAX_IMAGE_SIZE: usize = 768;
 const MAX_IMAGE_SIZE: usize = 16_384;
+pub(crate) const DEFAULT_MAX_VOLUME_MB: usize = 512;
+pub(crate) const DEFAULT_MAX_CACHE_MB: usize = 1024;
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
 const LIST_SERIES_TOOL: &str = "list_series";
@@ -281,15 +283,25 @@ fn negotiate_protocol_version(requested: &str) -> &'static str {
         .unwrap_or(LATEST_PROTOCOL_VERSION)
 }
 
+fn voxel_axis_name(axis: usize) -> &'static str {
+    match axis {
+        0 => "x",
+        1 => "y",
+        _ => "z",
+    }
+}
+
 fn render_metadata_json(
     plane: Plane,
     index: Option<usize>,
     image: &RenderedImage,
     metadata: &RenderMetadata,
     window_info: &WindowInfo,
+    warnings: &[String],
 ) -> Value {
     let edge_json = |edge: crate::render::EdgeDirection| json!({"direction": edge.direction, "code": edge.code});
     let edges = metadata.screen_edges;
+    let mapping = &metadata.image_mapping;
     let size = json!({"width": image.width, "height": image.height});
     json!({
         "plane": plane.as_str(),
@@ -316,6 +328,37 @@ fn render_metadata_json(
             "right": edges.right.direction,
             "top": edges.top.direction,
             "bottom": edges.bottom.direction
+        },
+        "warnings": warnings,
+        "image_mapping": {
+            "pixel_center_convention": "integer (col,row) coordinates are pixel centers; col increases left-to-right, row increases top-to-bottom",
+            "width": image.width,
+            "height": image.height,
+            "mm_per_pixel": metadata.mm_per_pixel,
+            "column_axis": voxel_axis_name(mapping.column_axis),
+            "row_axis": voxel_axis_name(mapping.row_axis),
+            "normal_axis": voxel_axis_name(mapping.normal_axis),
+            "column_direction": mapping.column_direction,
+            "row_direction": mapping.row_direction,
+            "normal_projection": mapping.normal_projection,
+            "fixed_normal_voxel_index": mapping.fixed_normal_voxel_index,
+            "voxel_affine_exact": mapping.voxel_affine_exact,
+            "origin_voxel": mapping.origin_voxel,
+            "column_step_voxel": mapping.column_step_voxel,
+            "row_step_voxel": mapping.row_step_voxel,
+            "origin_axis_mm": mapping.origin_axis_mm,
+            "column_step_mm": mapping.column_step_mm,
+            "row_step_mm": mapping.row_step_mm,
+            "origin_patient_mm": mapping.origin_patient_mm,
+            "column_step_patient_mm": mapping.column_step_patient_mm,
+            "row_step_patient_mm": mapping.row_step_patient_mm,
+            "pixel_axis_spacing_mm": {
+                "x": mapping.pixel_axis_spacing_mm[0],
+                "y": mapping.pixel_axis_spacing_mm[1]
+            },
+            "slice_positions_mm": mapping.slice_positions_mm,
+            "voxel_formula": "voxel = origin_voxel + col * column_step_voxel + row * row_step_voxel (when voxel_affine_exact is true; for non-uniform slice positions use origin_axis_mm + col*column_step_mm + row*row_step_mm and slice_positions_mm)",
+            "patient_formula": "patient_mm = origin_patient_mm + col * column_step_patient_mm + row * row_step_patient_mm"
         }
     })
 }
@@ -544,15 +587,92 @@ fn is_link_like(metadata: &fs::Metadata) -> bool {
     false
 }
 
+fn bytes_to_mib(bytes: usize) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+fn volume_memory_bytes(volume: &Volume) -> Result<usize, String> {
+    let slice_samples = volume
+        .rows
+        .checked_mul(volume.cols)
+        .ok_or_else(|| "volume dimensions overflow while estimating memory".to_string())?;
+    let samples = slice_samples
+        .checked_mul(volume.slices)
+        .ok_or_else(|| "volume sample count overflow while estimating memory".to_string())?;
+    samples
+        .checked_mul(std::mem::size_of::<i32>())
+        .ok_or_else(|| "volume memory estimate overflow".to_string())
+}
+
+fn directory_fingerprint(dir: &Path) -> Result<u64, String> {
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("failed to revalidate directory: {err}"))?;
+    let mut records: Vec<(String, u8, u64, i64, u32)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("failed to revalidate directory: {err}"))?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|err| {
+            format!(
+                "failed to revalidate directory entry '{}': {err}",
+                entry.file_name().to_string_lossy()
+            )
+        })?;
+        let kind = if metadata.file_type().is_symlink() {
+            3
+        } else if metadata.is_file() {
+            1
+        } else if metadata.is_dir() {
+            2
+        } else {
+            4
+        };
+        let (seconds, nanos) = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| (duration.as_secs() as i64, duration.subsec_nanos()))
+            .unwrap_or((0, 0));
+        records.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            kind,
+            metadata.len(),
+            seconds,
+            nanos,
+        ));
+    }
+    records.sort();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for (name, kind, length, seconds, nanos) in records {
+        feed(name.as_bytes());
+        feed(&[0]);
+        feed(&[kind]);
+        feed(&length.to_le_bytes());
+        feed(&seconds.to_le_bytes());
+        feed(&nanos.to_le_bytes());
+    }
+    Ok(hash)
+}
+
 struct McpServer {
     root: PathBuf,
     default_max_size: usize,
     cache: HashMap<(PathBuf, String), CachedVolume>,
+    max_volume_bytes: usize,
+    max_cache_bytes: usize,
+    cache_bytes: usize,
 }
 
 struct CachedVolume {
     volume: Volume,
     auto_window: Option<AutoWindow>,
+    fingerprint: u64,
+    bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -740,10 +860,42 @@ impl McpServer {
         series_uid: &str,
     ) -> Result<&mut CachedVolume, String> {
         let dir = self.resolve_directory(directory)?;
-        let key = (dir, series_uid.to_string());
-        if !self.cache.contains_key(&key) {
+        let fingerprint = directory_fingerprint(&dir)?;
+        let key = (dir.clone(), series_uid.to_string());
+        if let Some(existing) = self.cache.get(&key)
+            && existing.fingerprint == fingerprint
+        {
+            return self
+                .cache
+                .get_mut(&key)
+                .ok_or_else(|| "internal cache error".to_string());
+        }
+        if let Some(removed) = self.cache.remove(&key) {
+            self.cache_bytes = self.cache_bytes.saturating_sub(removed.bytes);
+        }
+        {
             let mut selected =
-                load_selected_series_metadata(&key.0, series_uid).map_err(|err| err.to_string())?;
+                load_selected_series_metadata(&dir, series_uid).map_err(|err| err.to_string())?;
+            let estimated_bytes = volume_memory_bytes(&selected.volume)?;
+            if estimated_bytes > self.max_volume_bytes {
+                return Err(format!(
+                    "volume memory budget exceeded: {:.2} MiB ({estimated_bytes} bytes) for {}x{}x{} exceeds per-volume limit {:.2} MiB",
+                    bytes_to_mib(estimated_bytes),
+                    selected.volume.cols,
+                    selected.volume.rows,
+                    selected.volume.slices,
+                    bytes_to_mib(self.max_volume_bytes)
+                ));
+            }
+            let projected = self.cache_bytes.saturating_add(estimated_bytes);
+            if projected > self.max_cache_bytes {
+                return Err(format!(
+                    "volume cache memory budget exceeded: cached {:.2} MiB + requested {:.2} MiB exceeds total cache limit {:.2} MiB",
+                    bytes_to_mib(self.cache_bytes),
+                    bytes_to_mib(estimated_bytes),
+                    bytes_to_mib(self.max_cache_bytes)
+                ));
+            }
             let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
             selected
                 .load_native_slices(&all_slices)
@@ -753,8 +905,11 @@ impl McpServer {
                 CachedVolume {
                     volume: selected.volume,
                     auto_window: None,
+                    fingerprint,
+                    bytes: estimated_bytes,
                 },
             );
+            self.cache_bytes = projected;
         }
         self.cache
             .get_mut(&key)
@@ -790,8 +945,14 @@ impl McpServer {
         let (image, metadata) =
             render_slice_capped(&cached.volume, args.plane, index, window, args.max_size)
                 .map_err(|err| ToolCallError::Operational(err.to_string()))?;
-        let metadata =
-            render_metadata_json(args.plane, Some(index), &image, &metadata, &window_info);
+        let metadata = render_metadata_json(
+            args.plane,
+            Some(index),
+            &image,
+            &metadata,
+            &window_info,
+            &cached.volume.warnings,
+        );
         tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational)
     }
 
@@ -805,7 +966,14 @@ impl McpServer {
         let (image, metadata) =
             render_mip_capped(&cached.volume, args.plane, window, args.max_size)
                 .map_err(|err| ToolCallError::Operational(err.to_string()))?;
-        let metadata = render_metadata_json(args.plane, None, &image, &metadata, &window_info);
+        let metadata = render_metadata_json(
+            args.plane,
+            None,
+            &image,
+            &metadata,
+            &window_info,
+            &cached.volume.warnings,
+        );
         tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational)
     }
 
@@ -984,11 +1152,38 @@ impl McpServer {
 
 /// Run the MCP stdio server against `root` until stdin reaches EOF.
 pub fn serve_stdio(root: &Path, default_max_size: usize) -> Result<(), Error> {
+    serve_stdio_with_limits(
+        root,
+        default_max_size,
+        DEFAULT_MAX_VOLUME_MB,
+        DEFAULT_MAX_CACHE_MB,
+    )
+}
+
+/// Run the MCP stdio server with explicit per-volume and total cache budgets
+/// (in MiB).
+pub fn serve_stdio_with_limits(
+    root: &Path,
+    default_max_size: usize,
+    max_volume_mb: usize,
+    max_cache_mb: usize,
+) -> Result<(), Error> {
     if default_max_size == 0 || default_max_size > MAX_IMAGE_SIZE {
         return Err(Error::Usage(format!(
             "maximum MCP image size must be in 1..={MAX_IMAGE_SIZE}, found {default_max_size}"
         )));
     }
+    if max_volume_mb == 0 || max_cache_mb == 0 {
+        return Err(Error::Usage(
+            "MCP memory budgets must be positive MiB values".to_string(),
+        ));
+    }
+    let max_volume_bytes = max_volume_mb
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| Error::Usage("MCP max-volume budget overflow".to_string()))?;
+    let max_cache_bytes = max_cache_mb
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| Error::Usage("MCP max-cache budget overflow".to_string()))?;
     let canonical_root = fs::canonicalize(root).map_err(|err| Error::Io(err).with_path(root))?;
     let metadata = fs::metadata(&canonical_root).map_err(|err| Error::Io(err).with_path(root))?;
     if !metadata.is_dir() {
@@ -1001,6 +1196,9 @@ pub fn serve_stdio(root: &Path, default_max_size: usize) -> Result<(), Error> {
         root: canonical_root,
         default_max_size,
         cache: HashMap::new(),
+        max_volume_bytes,
+        max_cache_bytes,
+        cache_bytes: 0,
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -1668,16 +1866,13 @@ fn region_statistics_json(
     }
     let variance = (m2 / count as f64).max(0.0);
     let standard_deviation = variance.sqrt();
-    let (area_mm2, shape_name) = match shape {
-        RegionShape::Rectangle { width, height, .. } => {
-            (*width as f64 * *height as f64 * dx * dy, "rectangle")
-        }
-        RegionShape::CirclePixels { radius, .. } => {
-            (std::f64::consts::PI * radius * radius * dx * dy, "circle")
-        }
-        RegionShape::CircleMm { radius_mm, .. } => {
-            (std::f64::consts::PI * radius_mm * radius_mm, "circle")
-        }
+    // Area is the physical area of the pixels actually measured, so a circle
+    // clipped by the slice edge (or sampled on a discrete grid) reports the
+    // area of its sampled pixels rather than the unclipped analytic circle.
+    let area_mm2 = count as f64 * dx * dy;
+    let shape_name = match shape {
+        RegionShape::Rectangle { .. } => "rectangle",
+        RegionShape::CirclePixels { .. } | RegionShape::CircleMm { .. } => "circle",
     };
     let payload = json!({
         "slice": slice,

@@ -564,3 +564,145 @@ fn flipped_sagittal_slice_axis_is_canonically_ordered_for_probe() {
     assert_eq!(p1.value, 9.0);
     assert_eq!(p1.patient_mm, [0.0, 0.0, 0.0]);
 }
+
+#[test]
+fn rounded_oblique_and_real_world_ipp_tolerances_assemble_but_real_shear_is_refused() {
+    let round2 = |value: f64| (value * 100.0).round() / 100.0;
+    let angle = 20.0_f64.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let iop = [1.0, 0.0, 0.0, 0.0, cos, sin];
+    let normal = [0.0, -sin, cos];
+    let origin = [10.0, 20.0, 30.0];
+    let mut specs = Vec::new();
+    for slice in 0..3 {
+        let offset = slice as f64 * 3.0;
+        let ipp = [
+            round2(origin[0] + normal[0] * offset),
+            round2(origin[1] + normal[1] * offset),
+            round2(origin[2] + normal[2] * offset),
+        ];
+        let mut spec = base_spec(SERIES_A, 1, 1, vec![slice + 1], [0.47, 0.47], ipp);
+        spec.iop = iop;
+        specs.push(spec);
+    }
+    let rounded_stack =
+        assemble_specs(&specs).expect("2-decimal-rounded 20 degree oblique stack is valid");
+    assert_eq!(rounded_stack.slices, 3);
+
+    // Real-world GE coronal MR: 0.0012 mm rounding residual on 0.47 mm pixels.
+    let ge = |z: f64, x: f64, value: i32| {
+        base_spec(SERIES_A, 1, 1, vec![value], [0.47, 0.47], [x, 0.0, z])
+    };
+    let ge_volume = assemble_specs(&[ge(0.0, 0.0, 1), ge(2.0, 0.0012, 2), ge(4.0, 0.0024, 3)])
+        .expect("tiny rounding residual on sub-mm pixels must assemble");
+    assert_eq!(ge_volume.slices, 3);
+
+    // A genuine shear is still rejected.
+    let shear = |z: f64, x: f64, value: i32| {
+        base_spec(SERIES_A, 1, 1, vec![value], [0.47, 0.47], [x, 0.0, z])
+    };
+    let err = assemble_specs(&[shear(0.0, 0.0, 1), shear(2.0, 0.4, 2)])
+        .expect_err("real shear must remain refused");
+    assert!(matches!(err, Error::Geometry(_)));
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("gantry tilt") || message.contains("in-plane"),
+        "message: {err}"
+    );
+}
+
+#[test]
+fn typical_gap_sets_nominal_spacing_and_warnings_are_aggregated() {
+    let mut gaps = vec![3.27; 261];
+    gaps.extend(std::iter::repeat_n(3.29, 4));
+    gaps.extend(std::iter::repeat_n(3.19, 1));
+    let mut z = 0.0;
+    let mut specs = Vec::with_capacity(gaps.len() + 1);
+    specs.push(base_spec(
+        SERIES_A,
+        1,
+        1,
+        vec![0],
+        [1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ));
+    for (index, gap) in gaps.iter().enumerate() {
+        z += gap;
+        specs.push(base_spec(
+            SERIES_A,
+            1,
+            1,
+            vec![index as i32 + 1],
+            [1.0, 1.0],
+            [0.0, 0.0, z],
+        ));
+    }
+    let volume = assemble_specs(&specs).expect("PET stack with typical gaps assembles");
+    assert_approx(volume.spacing_mm[0], 3.27, 1e-9, "typical nominal gap");
+    assert_eq!(
+        volume.warnings.len(),
+        1,
+        "warnings should be aggregated: {:?}",
+        volume.warnings
+    );
+    let warning = volume.warnings[0].to_lowercase();
+    assert!(
+        warning.contains("non-uniform") && warning.contains("3.27"),
+        "warning: {}",
+        volume.warnings[0]
+    );
+}
+
+#[test]
+fn nonpositive_slice_hints_are_ignored_with_warnings() {
+    let mut s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let mut s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 0.0, 2.0]);
+    s0.slice_spacing_hint = Some(-3.0);
+    s1.slice_spacing_hint = Some(-3.0);
+    s0.slice_thickness = Some(0.0);
+    s1.slice_thickness = Some(0.0);
+    let volume = assemble_specs(&[s0, s1]).expect("invalid hints must not refuse the series");
+    assert_approx(volume.spacing_mm[0], 2.0, 1e-9, "spacing from positions");
+    assert_eq!(volume.slices, 2);
+    assert!(
+        volume.warnings.iter().any(|warning| warning
+            .to_lowercase()
+            .contains("spacingbetweenslices")
+            || warning.to_lowercase().contains("spacing between slices")),
+        "warnings should mention SpacingBetweenSlices: {:?}",
+        volume.warnings
+    );
+    assert!(
+        volume
+            .warnings
+            .iter()
+            .any(|warning| warning.to_lowercase().contains("slicethickness")
+                || warning.to_lowercase().contains("slice thickness")),
+        "warnings should mention SliceThickness: {:?}",
+        volume.warnings
+    );
+}
+
+#[test]
+fn mixed_orientation_localizer_reports_orientation_not_spacing_hint() {
+    let mut s0 = base_spec(SERIES_A, 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    let mut s1 = base_spec(SERIES_A, 1, 1, vec![2], [1.0, 1.0], [0.0, 1.0, 0.0]);
+    let mut s2 = base_spec(SERIES_A, 1, 1, vec![3], [1.0, 1.0], [1.0, 0.0, 0.0]);
+    s0.iop = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    s1.iop = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0];
+    s2.iop = [0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    s0.slice_spacing_hint = Some(1.0);
+    s1.slice_spacing_hint = Some(2.0);
+    s2.slice_spacing_hint = Some(3.0);
+    let err = assemble_specs(&[s0, s1, s2]).expect_err("mixed orientation localizer refused");
+    assert!(matches!(err, Error::Geometry(_)));
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("orientation") || message.contains("mixed"),
+        "message should name mixed orientations: {message}"
+    );
+    assert!(
+        !message.contains("spacingbetweenslices"),
+        "message should not blame SpacingBetweenSlices: {message}"
+    );
+}

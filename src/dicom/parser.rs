@@ -74,6 +74,7 @@ pub struct DicomImage {
     pub spacing_between_slices_mm: Option<f64>,
     pub slice_thickness_mm: Option<f64>,
     pub instance_number: Option<i32>,
+    pub monochrome1: bool,
     pub frames: Vec<Frame>,
 }
 
@@ -89,6 +90,7 @@ const TAG_SAMPLES_PER_PIXEL: Tag = (0x0028, 0x0002);
 const TAG_NUMBER_OF_FRAMES: Tag = (0x0028, 0x0008);
 const TAG_ROWS: Tag = (0x0028, 0x0010);
 const TAG_COLS: Tag = (0x0028, 0x0011);
+const TAG_PHOTOMETRIC_INTERPRETATION: Tag = (0x0028, 0x0004);
 const TAG_PIXEL_SPACING: Tag = (0x0028, 0x0030);
 const TAG_BITS_ALLOCATED: Tag = (0x0028, 0x0100);
 const TAG_BITS_STORED: Tag = (0x0028, 0x0101);
@@ -99,6 +101,9 @@ const TAG_RESCALE_SLOPE: Tag = (0x0028, 0x1053);
 const TAG_SPACING_BETWEEN_SLICES: Tag = (0x0018, 0x0088);
 const TAG_SLICE_THICKNESS: Tag = (0x0018, 0x0050);
 const TAG_PIXEL_DATA: Tag = (0x7FE0, 0x0010);
+const TAG_MODALITY_LUT_SEQUENCE: Tag = (0x0028, 0x3000);
+const TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE: Tag = (0x5200, 0x9229);
+const TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE: Tag = (0x5200, 0x9230);
 
 const UNDEFINED_LENGTH: u32 = 0xFFFF_FFFF;
 const TAG_ITEM: Tag = (0xFFFE, 0xE000);
@@ -281,6 +286,19 @@ fn decode_ds_list(value: &[u8], expected_len: usize, name: &str) -> Result<Vec<f
     Ok(values)
 }
 
+fn decode_optional_ds(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
+    let text =
+        std::str::from_utf8(value).map_err(|_| parse_error(format!("{name} is not valid text")))?;
+    if text
+        .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace())
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let values = decode_ds_list(value, 1, name)?;
+    Ok(Some(values[0]))
+}
+
 fn decode_us(value: &[u8], name: &str) -> Result<u16, Error> {
     if value.len() != 2 {
         return Err(parse_error(format!(
@@ -294,6 +312,7 @@ fn decode_us(value: &[u8], name: &str) -> Result<u16, Error> {
 fn expect_vr(header: &Header, allowed: &[[u8; 2]]) -> Result<(), Error> {
     if let Some(vr) = header.vr
         && !allowed.contains(&vr)
+        && vr != *b"UN"
     {
         return Err(parse_error(format!(
             "unexpected VR {} for tag ({:04X},{:04X})",
@@ -363,6 +382,9 @@ struct RawFields {
     spacing_between_slices: Option<f64>,
     slice_thickness: Option<f64>,
     instance_number: Option<i32>,
+    photometric_interpretation: Option<String>,
+    has_modality_lut_sequence: bool,
+    has_enhanced_functional_groups: bool,
     pixel_data: Option<PixelDataRaw>,
 }
 
@@ -396,6 +418,9 @@ impl RawFields {
             spacing_between_slices: None,
             slice_thickness: None,
             instance_number: None,
+            photometric_interpretation: None,
+            has_modality_lut_sequence: false,
+            has_enhanced_functional_groups: false,
             pixel_data: None,
         }
     }
@@ -505,6 +530,18 @@ fn parse_defined_element(
                 "NumberOfFrames",
             )?;
         }
+        TAG_PHOTOMETRIC_INTERPRETATION => {
+            expect_vr(header, &[*b"CS"])?;
+            let text = decode_text(value)?;
+            if !text.is_empty() {
+                RawFields::set(
+                    &mut fields.photometric_interpretation,
+                    text,
+                    header.tag,
+                    "PhotometricInterpretation",
+                )?;
+            }
+        }
         TAG_PIXEL_SPACING => {
             expect_vr(header, &[*b"DS"])?;
             let values = decode_ds_list(value, 2, "PixelSpacing")?;
@@ -539,47 +576,49 @@ fn parse_defined_element(
         }
         TAG_RESCALE_SLOPE => {
             expect_vr(header, &[*b"DS"])?;
-            let values = decode_ds_list(value, 1, "RescaleSlope")?;
-            RawFields::set(
-                &mut fields.rescale_slope,
-                values[0],
-                header.tag,
-                "RescaleSlope",
-            )?;
+            if let Some(value) = decode_optional_ds(value, "RescaleSlope")? {
+                RawFields::set(&mut fields.rescale_slope, value, header.tag, "RescaleSlope")?;
+            }
         }
         TAG_RESCALE_INTERCEPT => {
             expect_vr(header, &[*b"DS"])?;
-            let values = decode_ds_list(value, 1, "RescaleIntercept")?;
-            RawFields::set(
-                &mut fields.rescale_intercept,
-                values[0],
-                header.tag,
-                "RescaleIntercept",
-            )?;
+            if let Some(value) = decode_optional_ds(value, "RescaleIntercept")? {
+                RawFields::set(
+                    &mut fields.rescale_intercept,
+                    value,
+                    header.tag,
+                    "RescaleIntercept",
+                )?;
+            }
         }
         TAG_SPACING_BETWEEN_SLICES => {
             expect_vr(header, &[*b"DS"])?;
-            let values = decode_ds_list(value, 1, "SpacingBetweenSlices")?;
-            RawFields::set(
-                &mut fields.spacing_between_slices,
-                values[0],
-                header.tag,
-                "SpacingBetweenSlices",
-            )?;
+            if let Some(value) = decode_optional_ds(value, "SpacingBetweenSlices")? {
+                RawFields::set(
+                    &mut fields.spacing_between_slices,
+                    value,
+                    header.tag,
+                    "SpacingBetweenSlices",
+                )?;
+            }
         }
         TAG_SLICE_THICKNESS => {
             expect_vr(header, &[*b"DS"])?;
-            let values = decode_ds_list(value, 1, "SliceThickness")?;
-            RawFields::set(
-                &mut fields.slice_thickness,
-                values[0],
-                header.tag,
-                "SliceThickness",
-            )?;
+            if let Some(value) = decode_optional_ds(value, "SliceThickness")? {
+                RawFields::set(
+                    &mut fields.slice_thickness,
+                    value,
+                    header.tag,
+                    "SliceThickness",
+                )?;
+            }
         }
         TAG_INSTANCE_NUMBER => {
             expect_vr(header, &[*b"IS"])?;
             let text = decode_text(value)?;
+            if text.is_empty() {
+                return Ok(());
+            }
             let number: i32 = text
                 .parse()
                 .map_err(|_| parse_error(format!("invalid InstanceNumber '{text}'")))?;
@@ -730,6 +769,10 @@ fn skip_element(
             Ok(())
         }
     } else if implicit && header.length == UNDEFINED_LENGTH {
+        skip_sequence(data, pos, bound, true, depth + 1, true)
+    } else if !implicit && header.vr == Some(*b"UN") && header.length == UNDEFINED_LENGTH {
+        // Legal private UN element with undefined length: contents are an
+        // Implicit VR Little Endian sequence.
         skip_sequence(data, pos, bound, true, depth + 1, true)
     } else if header.length == UNDEFINED_LENGTH {
         Err(parse_error(format!(
@@ -929,6 +972,14 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
             )?;
             continue;
         }
+        if header.tag == TAG_MODALITY_LUT_SEQUENCE {
+            fields.has_modality_lut_sequence = true;
+        }
+        if header.tag == TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE
+            || header.tag == TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE
+        {
+            fields.has_enhanced_functional_groups = true;
+        }
         let explicit_sq = !implicit && header.vr == Some(*b"SQ");
         if explicit_sq {
             if header.length == UNDEFINED_LENGTH {
@@ -951,6 +1002,10 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
             continue;
         }
         if implicit && header.length == UNDEFINED_LENGTH {
+            skip_sequence(data, &mut pos, data.len(), true, 1, true)?;
+            continue;
+        }
+        if !implicit && header.vr == Some(*b"UN") && header.length == UNDEFINED_LENGTH {
             skip_sequence(data, &mut pos, data.len(), true, 1, true)?;
             continue;
         }
@@ -987,6 +1042,7 @@ struct ValidatedImage {
     spacing_between_slices_mm: Option<f64>,
     slice_thickness_mm: Option<f64>,
     instance_number: Option<i32>,
+    monochrome1: bool,
     pixel_data: PixelDataRaw,
     samples_per_frame: usize,
 }
@@ -1013,6 +1069,7 @@ impl ValidatedImage {
             spacing_between_slices_mm: self.spacing_between_slices_mm,
             slice_thickness_mm: self.slice_thickness_mm,
             instance_number: self.instance_number,
+            monochrome1: self.monochrome1,
             frames: Vec::new(),
         }
     }
@@ -1052,6 +1109,23 @@ fn validate_image_fields(
     fields: RawFields,
     validate_payload_structure: bool,
 ) -> Result<ValidatedImage, Error> {
+    if fields.has_modality_lut_sequence {
+        return Err(Error::Unsupported(
+            "Modality LUT Sequence (0028,3000) is not supported; refusing to report un-LUTed values"
+                .to_string(),
+        ));
+    }
+    let number_of_frames = fields.number_of_frames.unwrap_or(1);
+    if fields.has_enhanced_functional_groups
+        || (number_of_frames > 1
+            && (fields.pixel_spacing.is_none()
+                || fields.image_position.is_none()
+                || fields.image_orientation.is_none()))
+    {
+        return Err(Error::Unsupported(format!(
+            "enhanced multi-frame DICOM (NumberOfFrames={number_of_frames} with per-frame/shared functional groups or missing top-level geometry) is not supported; only single-frame image series are supported"
+        )));
+    }
     if fields.pixel_data.is_none() {
         return Err(parse_error(
             "missing PixelData (7FE0,0010); file is not a supported image object",
@@ -1089,6 +1163,21 @@ fn validate_image_fields(
             "SamplesPerPixel={samples_per_pixel} is not supported; only grayscale single-sample data is supported (color/multi-sample pixel data is not supported)"
         )));
     }
+    let photometric = fields
+        .photometric_interpretation
+        .as_deref()
+        .unwrap_or("MONOCHROME2")
+        .trim()
+        .to_ascii_uppercase();
+    let monochrome1 = match photometric.as_str() {
+        "" | "MONOCHROME2" => false,
+        "MONOCHROME1" => true,
+        other => {
+            return Err(Error::Unsupported(format!(
+                "PhotometricInterpretation '{other}' is not supported; only MONOCHROME1 and MONOCHROME2 grayscale images are supported (PALETTE COLOR, RGB, YBR and other colour formats are not supported)"
+            )));
+        }
+    };
     let pixel_data = fields
         .pixel_data
         .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
@@ -1123,7 +1212,6 @@ fn validate_image_fields(
             bits_stored - 1
         )));
     }
-    let number_of_frames = fields.number_of_frames.unwrap_or(1);
     if number_of_frames > MAX_FRAMES {
         return Err(parse_error(format!(
             "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
@@ -1223,6 +1311,7 @@ fn validate_image_fields(
         spacing_between_slices_mm: fields.spacing_between_slices,
         slice_thickness_mm: fields.slice_thickness,
         instance_number: fields.instance_number,
+        monochrome1,
         pixel_data,
         samples_per_frame,
     })

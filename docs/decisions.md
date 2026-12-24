@@ -970,3 +970,117 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D31 — Independent-review defect fixes across parser, geometry, rendering, CLI, and MCP (2026-12-24)
+
+All 14 items were driven by failing regression tests added before the fixes
+(observed RED in the relevant test binaries, then GREEN). No behavior is
+silently guessed: unreadable/unassemblable data fails or is reported, and
+unsupported encodings are refused with clear reasons.
+
+1. **Unreadable selected-series files:** the specialized selected-series scan
+   now treats any regular file `fs::read` I/O error as a fatal selection error
+   (naming the file and refusing partial assembly), because its UID cannot be
+   checked. Directory scans record the file-level skip and also refuse to
+   assemble any parsed series from that directory as complete (series-level
+   skipped with the unreadable-file reason). Tests lock a selected slice and
+   require `mip`/`probe` to exit non-zero with no output/partial picture.
+2. **MCP downscale quality:** capped MCP rendering now renders the full native
+   image first and, when the long side exceeds the cap, downsamples in memory:
+   MIP uses footprint **max pooling** (preserving small bright objects), and
+   slices use weighted **area averaging** (anti-aliased, no point-sampling
+   aliasing). The target grid still comes from the capped square-spacing
+   geometry, so `mm_per_pixel` matches the returned PNG. Tests pin a single
+   bright voxel in 1024x1024 retaining max 255 at `max_size=768` and a 4x4 ->
+   3x3 slice area result (143, not point-sampled).
+3. **MONOCHROME1:** parser now reads `(0028,0004) PhotometricInterpretation`
+   (default MONOCHROME2 when absent/empty), stores `monochrome1` on parsed
+   images/volumes (mixed polarities in one series are refused), and render
+   inverts the final windowed display byte (`255 - level`) for slices and MIPs
+   (stored max is still taken before inversion for MIP). Tests cover MONOCHROME1
+   slice and MIP pixels; MONOCHROME2 paths and existing pins remain unchanged.
+4. **Circle statistics area:** `area_mm2` is now always the measured pixel area
+   `count * dx * dy` (rectangle, pixel-radius circle, and `radius_mm` circle),
+   including circles clipped by the slice border. Tests updated/added for
+   inside, `radius_mm`, and corner-clipped circles (`count=6`, area 36 mm2).
+5. **Zero-length optional values:** empty/whitespace values for `InstanceNumber`
+   (`IS`) and `SliceThickness`, `SpacingBetweenSlices`, `RescaleSlope`,
+   `RescaleIntercept` (`DS`) are treated as absent (defaults/None) in both
+   Explicit and Implicit VR. Tests parse and assemble a file with all five empty.
+6. **Oblique/rounded stack tolerance:** in-plane drift tolerance is now
+   `max(1e-3 mm, 0.03 * min(pixel_spacing), 0.01 mm rounding allowance)` so
+   rounded real stacks (2-decimal 20-degree oblique, GE coronal MR
+   0.0012 mm on 0.47 mm pixels) assemble while real shear (e.g. 0.4 mm on
+   0.47 mm pixels and existing 1 mm gantry-tilt fixture) remains refused.
+7. **Typical slice gap and aggregated warnings:** when `SpacingBetweenSlices` is
+   absent or inconsistent, nominal z spacing is the median actual gap (PET
+   gaps 3.27/3.29/3.19 -> 3.27). Missing-slice warnings aggregate when multiple
+   gaps exist; non-uniform spacing deviations produce one aggregate warning
+   (count, gap range, nominal). The 267-slice PET fixture now reports 3.27 and
+   one warning instead of 3.19 and 265 warnings. Because nominal z changes for
+   non-uniform synthetic stacks, the six non-uniform `axial_flipped_iop`
+   coronal/sagittal render-pin hashes were intentionally updated to the
+   corrected geometry; uniform/CLI PNG pins stayed byte-identical.
+8. **Modality LUT / PALETTE COLOR:** parser detects `(0028,3000) Modality LUT
+   Sequence` presence and row/photo values other than MONOCHROME1/2, returning
+   `Error::Unsupported` with clear reasons; directory scans skip those files
+   with those reasons and selecting their UID fails as skipped. Tests cover
+   parser and CLI.
+9. **Non-positive slice hints:** non-positive/non-finite `SliceThickness` or
+   `SpacingBetweenSlices` entries are ignored (positive consistent remaining
+   hints may still be used) with a warning; slice positions remain the source
+   of geometry. Tests cover both invalid hint types and expected spacing from
+   positions.
+10. **Legal UN encodings:** `expect_vr` accepts `UN` for known tags and decodes
+    the value according to the tag (including PixelData); explicit private `UN`
+    with undefined length is parsed/validated as an Implicit VR Little Endian
+    sequence in both top-level and nested skip paths. Tests cover known
+    metadata/PixelData as `UN` and a private undefined-length `UN` sequence.
+11. **MCP image-to-voxel mapping:** render metadata now includes comprehensive
+    `image_mapping`: pixel-center convention, returned width/height/mm per
+    pixel, screen axes and direction signs, fixed normal projection mode/index,
+    fractional `origin_voxel`/`column_step_voxel`/`row_step_voxel`,
+    `origin_axis_mm`/steps, patient-space affine origin/steps, native pixel
+    spacing, and `slice_positions_mm` (with `voxel_affine_exact` false when a
+    non-uniform slice stack is a screen axis). Tests pin a prone-like flipped
+    anisotropic, downscaled slice (`row_dir=-X`, 4x4 output): axes, directions,
+    origins and steps including patient-space mapping.
+12. **MCP cache revalidation and memory budgets:** each cache lookup computes a
+    deterministic directory fingerprint (entry names, kinds, sizes,
+    modification timestamps); any change removes/reloads the entry instead of
+    serving stale data (tested by in-place content update and slice removal;
+    old delete-keeps-cache expectation was replaced). Decoded-volume memory is
+    estimated as `rows*cols*slices*4` before decoding and checked against a
+    per-volume budget (default 512 MiB) and total cache budget (default
+    1024 MiB); `--max-volume-mb`, `--max-cache-mb`, and
+    `VOXEL_MCP_MAX_VOLUME_MB`/`VOXEL_MCP_MAX_CACHE_MB` configure them. Budget
+    violations return clear tool errors before allocation; cache accounting
+    subtracts invalidated entries. Tests exercise per-volume and cache-limit
+    errors and successful cache retention of another volume.
+13. **Missing-slice warnings:** CLI `slice` and `mip` now write every volume
+    warning (`warning: ...`) to stderr after successful rendering; MCP render
+    metadata text includes a top-level `warnings` array. Tests verify both
+    paths report missing-slice warnings while still producing the PNG.
+14. **Clear refusal reasons:** optional spacing-hint consistency is checked
+    after cross-slice orientation consistency, and the orientation error now
+    says “mixed orientations across slices” (3-plane localizer reports this, not
+    SpacingBetweenSlices). Enhanced multi-frame objects (per-frame/shared
+    functional groups or multiframe without top-level geometry) return an
+    explicit `Error::Unsupported` enhanced-multiframe message instead of
+    “missing PixelSpacing”; parser test covers it.
+
+- **Documentation:** README updated for all behaviors, MCP mapping/cap/budgets/
+  revalidation, per-modality windows, warnings, and honest limitations;
+  `docs/decisions.md` D31 supersedes earlier circle-area, cap-resampling,
+  gap-spacing, and cache-staleness statements where applicable.
+
+## D32 — Verification record after independent-review defect fixes (2026-12-24)
+
+- `cargo test --offline` passed: 112 integration tests across CLI (18), MCP
+  (11), JPEG Lossless (11), parser (18), RLE (6), sequences (7), rendering
+  (19), render pinning (2), and volume assembly (20); 0 failed, 2 ignored
+  (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

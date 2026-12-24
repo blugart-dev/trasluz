@@ -18,6 +18,7 @@ const SPACING_REL_TOL: f64 = 1e-3;
 const SPACING_ABS_TOL: f64 = 1e-4;
 const TILT_WARNING_DEGREES: f64 = 0.5;
 const TILT_WARNING_EPS: f64 = 1e-6;
+const TILT_ROUNDING_EPS: f64 = 0.01;
 
 /// One-to-one assignment of native volume axes (I=columns, J=rows,
 /// K=slices) to patient axes (X, Y, Z), plus the maximum axis misalignment.
@@ -159,6 +160,7 @@ pub struct SliceData {
 pub struct Volume {
     pub series_uid: String,
     pub modality: String,
+    pub monochrome1: bool,
     pub rows: usize,
     pub cols: usize,
     pub slices: usize,
@@ -287,16 +289,17 @@ fn consistent_optional_hint(
     images: &[DicomImage],
     name: &str,
     get: impl Fn(&DicomImage) -> Option<f64>,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<f64>, Error> {
     let mut value: Option<f64> = None;
+    let mut ignored_invalid = false;
     for image in images {
         let Some(current) = get(image) else {
             continue;
         };
         if !current.is_finite() || current <= 0.0 {
-            return Err(geometry_error(format!(
-                "{name} must be positive and finite, found {current}"
-            )));
+            ignored_invalid = true;
+            continue;
         }
         match value {
             None => value = Some(current),
@@ -308,7 +311,23 @@ fn consistent_optional_hint(
             Some(_) => {}
         }
     }
+    if ignored_invalid {
+        warnings.push(format!(
+            "ignoring non-positive or non-finite {name} hint in one or more slices; using slice positions instead"
+        ));
+    }
     Ok(value)
+}
+
+fn typical_gap(gaps: &[f64]) -> f64 {
+    let mut sorted = gaps.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let middle = sorted.len() / 2;
+    if sorted.len().is_multiple_of(2) {
+        (sorted[middle - 1] + sorted[middle]) * 0.5
+    } else {
+        sorted[middle]
+    }
 }
 
 impl Volume {
@@ -443,11 +462,8 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         ));
     }
 
-    let spacing_hint = consistent_optional_hint(images, "SpacingBetweenSlices", |image| {
-        image.spacing_between_slices_mm
-    })?;
-    let thickness_hint =
-        consistent_optional_hint(images, "SliceThickness", |image| image.slice_thickness_mm)?;
+    let mut warnings = Vec::new();
+    let monochrome1 = first.monochrome1;
 
     for image in images {
         if image.series_uid != series_uid {
@@ -505,10 +521,28 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         let col_matches = (0..3).all(|i| (orientation.col[i] - col0[i]).abs() <= ORIENTATION_EPS);
         if !row_matches || !col_matches {
             return Err(geometry_error(
-                "inconsistent ImageOrientationPatient across slices in series",
+                "mixed orientations across slices in series (inconsistent ImageOrientationPatient)",
+            ));
+        }
+        if image.monochrome1 != monochrome1 {
+            return Err(geometry_error(
+                "inconsistent PhotometricInterpretation across slices in series (mixed MONOCHROME1/MONOCHROME2)",
             ));
         }
     }
+
+    let spacing_hint = consistent_optional_hint(
+        images,
+        "SpacingBetweenSlices",
+        |image| image.spacing_between_slices_mm,
+        &mut warnings,
+    )?;
+    let thickness_hint = consistent_optional_hint(
+        images,
+        "SliceThickness",
+        |image| image.slice_thickness_mm,
+        &mut warnings,
+    )?;
 
     let projections: Vec<f64> = images
         .iter()
@@ -543,7 +577,8 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
             difference[2] - oriented_normal[2] * normal_component,
         ];
         let in_plane_offset = norm(in_plane);
-        if in_plane_offset > TILT_EPS {
+        let tilt_tolerance = TILT_EPS.max(0.03 * dx.min(dy)).max(TILT_ROUNDING_EPS);
+        if in_plane_offset > tilt_tolerance {
             return Err(geometry_error(format!(
                 "gantry tilt or non-orthogonal slice stack detected: slice at {:.3} mm along normal has {:.4} mm in-plane offset; refusing to assemble",
                 normal_component, in_plane_offset
@@ -557,16 +592,16 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         .windows(2)
         .map(|pair| pair[1] - pair[0])
         .collect();
-    let min_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
     let nominal_z = match spacing_hint {
         Some(hint) if gaps.is_empty() || gaps.iter().all(|&gap| is_integer_multiple(gap, hint)) => {
             hint
         }
-        _ if !gaps.is_empty() => min_gap,
+        _ if !gaps.is_empty() => typical_gap(&gaps),
         _ => thickness_hint.unwrap_or(1.0),
     };
 
-    let mut warnings = Vec::new();
+    let mut missing_gaps: Vec<(u64, f64, f64, f64)> = Vec::new();
+    let mut nonuniform_gaps: Vec<(f64, f64, f64)> = Vec::new();
     for (i, &gap) in gaps.iter().enumerate() {
         let ratio = gap / nominal_z;
         let nearest = ratio.round();
@@ -575,24 +610,53 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         if nearest >= 1.0 && residual <= tolerance {
             if nearest >= 2.0 {
                 let missing = (nearest - 1.0).round() as u64;
-                warnings.push(format!(
-                    "missing {missing} slice{} between z={:.3} mm and z={:.3} mm (gap {:.3} mm, expected {:.3} mm)",
-                    if missing == 1 { "" } else { "s" },
-                    z_positions_mm[i],
-                    z_positions_mm[i + 1],
-                    gap,
-                    nominal_z
-                ));
+                missing_gaps.push((missing, z_positions_mm[i], z_positions_mm[i + 1], gap));
             }
         } else {
-            warnings.push(format!(
-                "non-uniform slice spacing between z={:.3} mm and z={:.3} mm (gap {:.3} mm, expected {:.3} mm)",
-                z_positions_mm[i],
-                z_positions_mm[i + 1],
-                gap,
-                nominal_z
-            ));
+            nonuniform_gaps.push((z_positions_mm[i], z_positions_mm[i + 1], gap));
         }
+    }
+    if missing_gaps.len() == 1 {
+        let (missing, z0, z1, gap) = missing_gaps[0];
+        warnings.push(format!(
+            "missing {missing} slice{} between z={z0:.3} mm and z={z1:.3} mm (gap {gap:.3} mm, expected {nominal_z:.3} mm)",
+            if missing == 1 { "" } else { "s" }
+        ));
+    } else if !missing_gaps.is_empty() {
+        let total_missing: u64 = missing_gaps.iter().map(|entry| entry.0).sum();
+        let z_start = missing_gaps
+            .iter()
+            .map(|entry| entry.1)
+            .fold(f64::INFINITY, f64::min);
+        let z_end = missing_gaps
+            .iter()
+            .map(|entry| entry.2)
+            .fold(f64::NEG_INFINITY, f64::max);
+        warnings.push(format!(
+            "missing {total_missing} slice{} across {} gap(s) between z={z_start:.3} mm and z={z_end:.3} mm (expected nominal {nominal_z:.3} mm)",
+            if total_missing == 1 { "" } else { "s" },
+            missing_gaps.len()
+        ));
+    }
+    if nonuniform_gaps.len() == 1 {
+        let (z0, z1, gap) = nonuniform_gaps[0];
+        warnings.push(format!(
+            "non-uniform slice spacing between z={z0:.3} mm and z={z1:.3} mm (gap {gap:.3} mm, expected {nominal_z:.3} mm)"
+        ));
+    } else if !nonuniform_gaps.is_empty() {
+        let min_gap = nonuniform_gaps
+            .iter()
+            .map(|entry| entry.2)
+            .fold(f64::INFINITY, f64::min);
+        let max_gap = nonuniform_gaps
+            .iter()
+            .map(|entry| entry.2)
+            .fold(f64::NEG_INFINITY, f64::max);
+        warnings.push(format!(
+            "non-uniform slice spacing in {} of {} gap(s) (gaps {min_gap:.3} to {max_gap:.3} mm, expected nominal {nominal_z:.3} mm)",
+            nonuniform_gaps.len(),
+            gaps.len()
+        ));
     }
 
     let final_assignment = assign_axes([row0, col0, oriented_normal]);
@@ -622,6 +686,7 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     Ok(Volume {
         series_uid,
         modality,
+        monochrome1,
         rows,
         cols,
         slices: order.len(),
@@ -697,12 +762,14 @@ struct ParsedDirectoryFiles {
     files: Vec<ScannedFile>,
     file_skips: Vec<SkippedEntry>,
     skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
+    unreadable_files: Vec<String>,
 }
 
 struct FileOutcome {
     scanned: Option<ScannedFile>,
     skip: Option<(String, String)>,
     uid_problem: Option<(String, String)>,
+    unreadable: Option<String>,
 }
 
 fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
@@ -713,10 +780,12 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => {
+            let reason = format!("I/O error reading file: {err}");
             return FileOutcome {
                 scanned: None,
-                skip: Some((file_name, format!("I/O error reading file: {err}"))),
+                skip: Some((file_name.clone(), reason)),
                 uid_problem: None,
+                unreadable: Some(file_name),
             };
         }
     };
@@ -730,6 +799,7 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
                 "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
             )),
             uid_problem: None,
+            unreadable: None,
         };
     }
     let parsed = if metadata_only {
@@ -745,6 +815,7 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
             }),
             skip: None,
             uid_problem: None,
+            unreadable: None,
         },
         Err(err) => {
             let reason = err.to_string();
@@ -754,6 +825,7 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
                 scanned: None,
                 skip: Some((file_name, reason)),
                 uid_problem,
+                unreadable: None,
             }
         }
     }
@@ -788,6 +860,7 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
     let mut files = Vec::with_capacity(paths.len());
     let mut file_skips = non_file_skips;
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unreadable_files = Vec::new();
     for outcome in outcomes {
         if let Some(scanned) = outcome.scanned {
             files.push(scanned);
@@ -797,6 +870,9 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
         }
         if let Some(skip) = outcome.skip {
             file_skips.push(skip);
+        }
+        if let Some(file) = outcome.unreadable {
+            unreadable_files.push(file);
         }
     }
     file_skips.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -808,6 +884,7 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
         files,
         file_skips,
         skip_reasons_by_uid,
+        unreadable_files,
     })
 }
 
@@ -876,6 +953,15 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<Directory
     let mut series_skips = Vec::new();
     let mut skipped_reasons = parsed.skip_reasons_by_uid;
     for (uid, files) in grouped {
+        if !parsed.unreadable_files.is_empty() {
+            let reason = format!(
+                "directory contains unreadable file(s) ({}) that could belong to this series; refusing to assemble a possibly partial series",
+                parsed.unreadable_files.join(", ")
+            );
+            series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+            skipped_reasons.insert(uid, vec![reason]);
+            continue;
+        }
         let file_problems = skipped_reasons.get(&uid).cloned().unwrap_or_default();
         if !file_problems.is_empty() {
             // Never assemble a partial series whose other member files were
@@ -1041,12 +1127,25 @@ enum SelectedFileOutcome {
         file_name: String,
         reason: String,
     },
+    Unreadable {
+        file_name: String,
+        reason: String,
+    },
 }
 
 fn scan_selected_file(path: &Path, series_uid: &str) -> SelectedFileOutcome {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(_) => return SelectedFileOutcome::Other,
+        Err(err) => {
+            return SelectedFileOutcome::Unreadable {
+                file_name,
+                reason: err.to_string(),
+            };
+        }
     };
     if bytes.len() < 132 || bytes.get(128..132) != Some(b"DICM") {
         return SelectedFileOutcome::Other;
@@ -1054,10 +1153,6 @@ fn scan_selected_file(path: &Path, series_uid: &str) -> SelectedFileOutcome {
     if extract_series_uid(&bytes).as_deref() != Some(series_uid) {
         return SelectedFileOutcome::Other;
     }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
     match parse_dicom_metadata(&bytes) {
         Ok(image) if image.series_uid == series_uid => SelectedFileOutcome::Parsed {
             path: path.to_path_buf(),
@@ -1088,6 +1183,7 @@ pub(crate) fn load_selected_series_metadata(
     let outcomes = parallel_map(&paths, |path| scan_selected_file(path, series_uid));
     let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
+    let mut unreadable: Option<(String, String)> = None;
     for outcome in outcomes {
         match outcome {
             SelectedFileOutcome::Other => {}
@@ -1097,7 +1193,17 @@ pub(crate) fn load_selected_series_metadata(
             SelectedFileOutcome::Failed { file_name, reason } => {
                 problems.push(format!("file '{file_name}': {reason}"));
             }
+            SelectedFileOutcome::Unreadable { file_name, reason } => {
+                if unreadable.is_none() {
+                    unreadable = Some((file_name, reason));
+                }
+            }
         }
+    }
+    if let Some((file_name, reason)) = unreadable {
+        return Err(Error::Usage(format!(
+            "cannot select series '{series_uid}': file '{file_name}' could not be read ({reason}); refusing to assemble a possibly partial series"
+        )));
     }
     if !problems.is_empty() {
         let reason = if paths_and_images.is_empty() {

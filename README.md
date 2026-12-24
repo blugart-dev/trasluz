@@ -37,7 +37,7 @@ voxel series <dir>
 voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 voxel mip <dir> --series UID --plane P --window C,W --out f.png
 voxel probe <dir> --series UID --voxel x,y,z
-voxel mcp <root-dir> [--max-size N]
+voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]
 ```
 
 ### `voxel series <dir>`
@@ -49,7 +49,10 @@ Writes compact JSON to stdout:
 ```
 
 - `spacing_mm` is `[z, y, x]` in millimetres: nominal slice spacing, row
-  spacing (`PixelSpacing[0]`), column spacing (`PixelSpacing[1]`).
+  spacing (`PixelSpacing[0]`), column spacing (`PixelSpacing[1]`). The nominal
+  z spacing is `SpacingBetweenSlices` when consistent with the slice positions,
+  otherwise the typical (median) actual gap; deviations are warned about in
+  aggregated warnings rather than one warning per gap.
 - Series are grouped by `SeriesInstanceUID` and listed in ascending UID order.
 - `skipped` is always present and nothing is silently dropped. Every unusable
   file or series is reported while all usable series are still listed:
@@ -59,7 +62,9 @@ Writes compact JSON to stdout:
     such as structured reports or `DICOMDIR`, colour/multi-sample secondary
     captures, unsupported transfer syntaxes, and JPEG Lossless files whose
     frame header, Huffman tables, dimensions, colour components, or EOI
-    structure are invalid.
+    structure are invalid. Photometric values other than MONOCHROME1/
+    MONOCHROME2 (e.g. `PALETTE COLOR`) and images with a Modality LUT Sequence
+    are skipped with clear unsupported reasons.
   - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
     parsed series refused during assembly for geometry/format reasons
     (inconsistent orientation such as a mixed localizer, gantry tilt,
@@ -68,6 +73,12 @@ Writes compact JSON to stdout:
     by file name, followed by series-level entries ordered by UID. Directory
     entries (subdirectories) are reported as skipped files because scanning is
     non-recursive.
+- If any regular file in a directory cannot be read (I/O error, locked file),
+  its UID cannot be checked. `series` therefore refuses to present any parsed
+  series from that directory as complete (the parsed series are reported as
+  series-level skipped with the unreadable-file reason), and selected-series
+  commands (`slice`/`mip`/`probe`/MCP volume tools) fail with a clear error
+  instead of assembling a partial volume.
 - A skipped file whose `SeriesInstanceUID` can be read is still associated with
   that UID, so selecting it with `slice`/`mip`/`probe` fails with its skip
   reason. If a skipped file claims the same UID as parsed image files, the
@@ -85,7 +96,9 @@ Writes compact JSON to stdout:
   `{"series":[],"skipped":[]}`. A readable directory containing only unusable
   files still succeeds and reports `"series":[]` plus the skipped entries.
 - Missing slices are reported in `warnings`; actual slice positions are kept
-  for geometry, so gaps are not compressed.
+  for geometry, so gaps are not compressed. Non-uniform spacing warnings are
+  aggregated (one summary warning for many gaps); invalid non-positive
+  `SliceThickness`/`SpacingBetweenSlices` hints are ignored with a warning.
 - A series whose orientation departs from the patient axes by more than
   0.5 degrees gets a tilt warning in `warnings`, including the angle in
   degrees (maximum angular deviation of any volume axis from its assigned
@@ -94,7 +107,9 @@ Writes compact JSON to stdout:
 ### `voxel slice ...`
 
 Renders one volume-axis-aligned reslice to an 8-bit grayscale PNG at `--out`.
-Nothing is written to stdout on success.
+Nothing is written to stdout on success. Any volume warnings (for example
+missing slices) are written to stderr as `warning: ...` lines; `mip` does the
+same.
 
 - Each of the three native volume axes (columns, rows, slices) is assigned
   one-to-one to the patient axis it is closest to by maximum total absolute
@@ -161,11 +176,12 @@ same directory from being selected or rendered.
 
 ## MCP server (AI agents)
 
-`voxel mcp <root-dir> [--max-size N]` runs a headless, read-only Model Context
-Protocol server over stdio. Messages are newline-delimited JSON-RPC 2.0 (one
-compact JSON object per line on stdin/stdout; diagnostics only on startup go
-to stderr). It is written with `serde_json` only and uses no network or extra
-crates.
+`voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]`
+runs a headless, read-only Model Context Protocol server over stdio. Messages
+are newline-delimited JSON-RPC 2.0 (one compact JSON object per line on
+stdin/stdout; diagnostics only on startup go to stderr). It is written with
+`serde_json` only and uses no network or extra crates. `VOXEL_MCP_MAX_VOLUME_MB`
+and `VOXEL_MCP_MAX_CACHE_MB` are also accepted as defaults.
 
 Supported MCP methods: `initialize` (negotiates current/older protocol versions
 `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`), the
@@ -192,7 +208,10 @@ file/key name varies by client; the common `mcpServers` shape is shown):
 
 On Windows use the absolute path to `voxel.exe`. Add `"--max-size", "768"` to
 `args` if you want a server-wide default other than 768 pixels; individual
-render calls can also pass `max_size`.
+render calls can also pass `max_size`. Add `--max-volume-mb` (default 512) or
+`--max-cache-mb` (default 1024) to set decoded-volume and total-cache memory
+budgets; exceeding either returns a clear tool error before decoding/inserting
+the volume.
 
 > **Privacy warning — what the agent sees goes to the model provider.**
 > Images returned by this server are PNG renderings of the DICOM pixels and
@@ -231,7 +250,21 @@ Render JSON text includes:
 - `screen_edges`: `{left,right,top,bottom}` each with patient direction
   (`patient-right`, `patient-left`, `anterior`, `posterior`, `superior`,
   `inferior`) and DICOM orientation code (`R`, `L`, `A`, `P`, `S`, `I`), plus
-  `screen_edge_codes` and `patient_directions` shorthand maps.
+  `screen_edge_codes` and `patient_directions` shorthand maps;
+- `warnings`: volume warnings such as missing slices;
+- `image_mapping`: pixel-center-to-voxel/patient mapping for the returned image,
+  including `column_axis`/`row_axis`/`normal_axis` (`x`,`y`,`z`),
+  `column_direction`/`row_direction` (screen flips), `origin_voxel`,
+  `column_step_voxel`, `row_step_voxel`, `origin_axis_mm`, mm steps,
+  `origin_patient_mm`, patient steps, `fixed_normal_voxel_index`,
+  `normal_projection` (`slice`/`mip`), `voxel_affine_exact`,
+  `pixel_axis_spacing_mm`, and `slice_positions_mm`. For a returned image pixel
+  `(col,row)` (integer coordinates are pixel centers):
+  `voxel = origin_voxel + col*column_step_voxel + row*row_step_voxel` and
+  `patient_mm = origin_patient_mm + col*column_step_patient_mm +
+  row*row_step_patient_mm`. When `voxel_affine_exact` is false (a non-uniform
+  slice stack used as a screen axis), map through `origin_axis_mm`/steps and
+  `slice_positions_mm` instead.
 
 Window names (case-insensitive; `soft_tissue`/`soft tissue` accepted):
 
@@ -259,24 +292,31 @@ values to bound memory/time. The response reports `source: "auto"`,
 the loaded volume.
 
 Images are capped on the long side at **768 px by default** (`max_size` per
-call, or `--max-size N` at server startup; valid 1..=16384). When capping is
-needed the renderer samples at a coarser square pixel size rather than
-post-resizing, so the reported `mm_per_pixel` exactly matches the returned PNG
-pixel grid. Existing `slice`/`mip` CLI output is unaffected (its uncapped path
-remains byte-identical, verified by pin tests).
+call, or `--max-size N` at server startup; valid 1..=16384). Rendering is
+always computed at native full resolution first, then downscaled when needed:
+MIP uses max-preserving footprint pooling so small bright objects never vanish,
+and slices use area-weighted averaging (anti-aliased, not point-sampled). The
+reported `mm_per_pixel` matches the returned image grid. Existing `slice`/`mip`
+CLI output is unaffected (its uncapped path remains byte-identical).
 
 Region statistics are computed on a native (sorted-slice) slice in rescaled
 units. Rectangle coordinates are 0-based native pixel indices `(x=column,
 y=row)`; circle centers use the same pixel coordinates, `radius` is in pixels
-(area `π r² dx dy`), and `radius_mm` selects a physically circular region
-(area `π r_mm²`). Standard deviation is the population standard deviation
-(divide by count). Regions selecting no pixels or exceeding slice bounds
-return a tool error.
+(`radius_mm` selects a physically circular region). `area_mm2` is always the
+measured pixel area `count * dx * dy`, including circles clipped by the slice
+edge. Standard deviation is the population standard deviation (divide by
+count). Regions selecting no pixels or exceeding slice bounds return a tool
+error.
 
-Loaded volumes are cached in memory per `(directory, series_uid)` for the
-process lifetime (including the derived auto window), so repeated
-render/probe/region calls do not re-read or re-decode files. The server writes
-nothing to disk and makes no network calls. It does not read or expose
+Loaded volumes are cached in memory per `(directory, series_uid)` (including
+the derived auto window), so repeated render/probe/region calls avoid
+re-reading and re-decoding files. The cache is revalidated against the
+directory (names, sizes, modification times) on every call: changes or
+removals invalidate and reload the volume instead of serving stale data.
+Decoded-volume memory is bounded per volume and in total (defaults 512 MiB and
+1024 MiB; configurable as above), returning a clear budget error before
+decoding an oversized volume. The server writes nothing to disk and makes no
+network calls. It does not read or expose
 PatientName, PatientID, or PatientBirthDate tags; all responses avoid them.
 Every MCP error and result is sanitized so host filesystem paths at or above
 `<root-dir>` (including Windows `\\?\` verbatim paths) never appear; paths under
@@ -295,15 +335,25 @@ clients; there is no authentication, TLS, or write tool.
 - **VR validation:** Explicit VR expectations are audited against DICOM
   PS3.6 (for example `SeriesInstanceUID` is `UI`, not `LO`; see
   `docs/decisions.md` D17 for the full tag/VR table). Synthetic test fixtures
-  write standard VRs. Unknown tags with any valid standard VR are skipped.
+  write standard VRs. Known tags written with legal VR `UN` are decoded
+  according to the tag, and zero-length optional values (`InstanceNumber`,
+  `SliceThickness`, `SpacingBetweenSlices`, `RescaleSlope`/`RescaleIntercept`)
+  mean absent. Unknown tags with any valid standard VR are skipped.
 - **Sequences:** Explicit VR sequences with defined and undefined length,
   nested sequences, and defined/undefined-length items are validated and
   skipped. Implicit VR undefined-length sequences are validated; defined-length
-  unknown Implicit VR elements are skipped opaquely.
+  unknown Implicit VR elements are skipped opaquely. Legal private `UN`
+  elements with undefined length are parsed/validated as Implicit VR Little
+  Endian sequences.
 - **Pixels:** grayscale single-sample (`SamplesPerPixel == 1`), `BitsAllocated`
   8 or 16, `BitsStored <= BitsAllocated`, `HighBit == BitsStored - 1`,
   unsigned and signed (`PixelRepresentation` 0/1), per-slice rescale
-  slope/intercept. RLE follows MSB-first 16-bit segment order and PackBits.
+  slope/intercept. `PhotometricInterpretation` `MONOCHROME1` is displayed
+  inverted after windowing; `MONOCHROME2` (and absent/empty) is normal.
+  `PALETTE COLOR`, RGB/YBR and other photometric values are rejected with a
+  clear unsupported reason, as are images containing a Modality LUT Sequence
+  (we do not silently report un-LUTed values). RLE follows MSB-first 16-bit
+  segment order and PackBits.
 - **JPEG Lossless:** ITU-T T.81 lossless Huffman (SOF3) only, written in-house.
   Supported: single component, precision 2-16 bits, predictors 1-7, point
   transform, restart intervals aligned to whole MCU rows with predictor reset
@@ -320,13 +370,24 @@ clients; there is no authentication, TLS, or write tool.
   ordering normal is oriented toward the positive direction of the patient
   axis closest to the slice axis (superior +Z for axial stacks, +Y for
   coronal stacks, +X for sagittal stacks; oblique stacks follow the assigned
-  patient axis). Duplicate slices and in-plane drift (gantry tilt / sheared
-  stack) are refused; inconsistent geometry, spacing, dimensions, orientation,
-  or modality are refused.
-- **Gaps:** missing slices are warned about (using `SpacingBetweenSlices` as a
-  hint when consistent, otherwise the smallest actual gap). Real slice
+  patient axis). Duplicate slices and real in-plane drift (gantry tilt /
+  sheared stack) are refused; inconsistent geometry, spacing, dimensions,
+  orientation, or modality are refused (a mixed-orientation 3-plane localizer
+  reports mixed orientations, not a spacing hint error). The in-plane drift
+  tolerance is proportional to pixel size and coordinate rounding (3% of the
+  smaller pixel spacing with a 0.01 mm rounding allowance), so rounded valid
+  oblique/GE stacks assemble while real shear remains refused. Enhanced
+  multi-frame objects with per-frame/shared functional groups are rejected with
+  an explicit multi-frame-not-supported reason rather than “missing
+  PixelSpacing”.
+- **Gaps:** the nominal slice spacing uses `SpacingBetweenSlices` when
+  consistent with the actual slice positions, otherwise the typical (median)
+  actual gap. Invalid non-positive `SliceThickness`/`SpacingBetweenSlices`
+  hints are ignored with a warning. Missing slices and non-uniform spacing are
+  warned about with aggregated summary warnings for multiple gaps. Real slice
   positions are preserved for probing and interpolation; the missing gap is
-  not collapsed.
+  not collapsed. `slice`/`mip` print volume warnings to stderr, and MCP render
+  metadata includes them in `warnings`.
 - **Tilt warning:** compute the maximum angle between the three volume axes
   and their assigned patient axes. If that maximum exceeds 0.5 degrees (with a
   small `1e-6` degree tolerance), append a warning containing the angle to
@@ -414,14 +475,16 @@ the CLI PNG pin test.
   its dataset uses Explicit VR Little Endian (the norm for compressed
   syntaxes), but Big Endian and Deflated datasets are not UID-scanned.
 - **Pixel formats:** no color/multi-sample data, no ultrasound, no 1-bit or
-  32-bit pixels, no 32-bit float pixels, and no `PhotometricInterpretation`
-  handling (for example `MONOCHROME1` is not inverted; raw stored values are
-  used). No pixel padding values, modality LUTs, VOI LUTs, or presentation
-  LUTs. JPEG Lossless supports only single-component SOF3 streams; colour or
+  32-bit pixels, no 32-bit float pixels. `MONOCHROME1` and `MONOCHROME2` are
+  supported; `PALETTE COLOR`, RGB/YBR and other photometric values are refused
+  with a clear reason. Modality LUT Sequence is refused (not silently ignored);
+  pixel padding values, VOI LUTs, and presentation LUTs are not implemented.
+  JPEG Lossless supports only single-component SOF3 streams; colour or
   multi-component streams are skipped with a clear reason.
 - **Multi-frame:** the parser decodes multi-frame uncompressed and RLE pixel
   data, but volume assembly refuses files with more than one frame. Enhanced
-  multi-frame objects with per-frame functional groups are not supported.
+  multi-frame objects with per-frame/shared functional groups are rejected with
+  an explicit not-supported reason.
 - **DICOM structure:** `DICOMDIR` is not interpreted (it is reported as a
   skipped file), there is no recursive directory traversal (subdirectories are
   reported as skipped file entries), no network services, no grouping across
@@ -446,8 +509,10 @@ the CLI PNG pin test.
   Slice thickness/overlap, irregular acquisition gaps beyond the
   nominal-spacing heuristic, and slice-to-slice motion are not modeled.
 - **Rendering:** no GPU, no patient-space oblique/curved reformatting, no volume
-  rendering, no anti-aliasing, no alternative interpolation kernels (clamped
-  trilinear only), no window presets, and no annotation/scale overlays.
+  rendering, no alternative interpolation kernels (clamped trilinear only for
+  native rendering; MCP downscaling adds area-weighted slice averaging and
+  max-preserving MIP pooling), no window presets in the CLI (MCP has named
+  presets and auto windowing), and no annotation/scale overlays.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
   malformed RLE/JPEG, bad JPEG Huffman tables, truncated JPEG scans, JPEG/DICOM

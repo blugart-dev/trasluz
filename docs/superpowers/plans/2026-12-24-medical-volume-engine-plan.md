@@ -272,3 +272,22 @@
   2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
   -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
   crates.
+
+## Independent-Review 14-Defect Fix Addendum (2026-12-24)
+
+- **Tests first:** added failing regression tests per item across
+  `tests/dicom_parse.rs`, `tests/volume.rs`, `tests/render.rs`,
+  `tests/cli.rs`, and `tests/mcp.rs`; all were observed RED before fixes.
+- **Fixed:** unreadable selected-series refusal/poisoning; native-resolution
+  MCP cap with max-preserving MIP pooling and area-average slice downscale;
+  MONOCHROME1 inversion; circle area = measured pixel area; zero-length
+  optional tags absent; pixel/rounding-proportionate oblique tolerance;
+  median typical slice gap with aggregated warnings; PALETTE COLOR and
+  Modality LUT rejection; non-positive hint ignore+warn; UN known tags and
+  private UN undefined sequences; MCP image_mapping metadata; cache
+  revalidation fingerprint + per-volume/cache memory budgets; CLI/MCP
+  missing-slice warnings; mixed-orientation and enhanced-multiframe messages.
+- **Current verification (D32):** `cargo test --offline` — exit 0, 112 passed,
+  2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
+  -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
+  crates.

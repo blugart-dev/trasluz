@@ -1659,3 +1659,209 @@ fn cli_png_bytes_are_pinned_for_all_planes_and_orientations() {
     }
     assert!(failures.is_empty(), "CLI PNG pins differ:\n{failures}");
 }
+
+#[test]
+fn cli_fails_when_selected_series_file_cannot_be_read() {
+    let dir = TempDir::new("cli_unreadable_member");
+    let uid = "1.2.3.950.1";
+    for (name, value, z) in [("s_0.dcm", 10, 0.0), ("s_1.dcm", 20, 1.0)] {
+        let mut slice = spec(uid, "CT", 1, 1, vec![value], [1.0, 1.0], [0.0, 0.0, z]);
+        slice.slice_spacing_hint = Some(1.0);
+        dir.write(name, &image_bytes(&slice));
+    }
+    let locked_path = dir.path().join("s_1.dcm");
+    #[cfg(windows)]
+    let _lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked_path)
+            .expect("lock slice exclusively")
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked_path, std::fs::Permissions::from_mode(0o000))
+            .expect("make slice unreadable");
+    }
+    assert!(
+        std::fs::read(&locked_path).is_err(),
+        "test precondition: locked file must not be readable"
+    );
+
+    let mip_out = dir.path().join("mip.png");
+    let output = voxel(&[
+        s("mip"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(uid),
+        s("--plane"),
+        s("axial"),
+        s("--window"),
+        s("127.5,255"),
+        s("--out"),
+        path_arg(&mip_out),
+    ]);
+    assert!(
+        !output.status.success(),
+        "mip must fail when a selected-series file cannot be read; stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(
+        stderr.contains("unreadable")
+            || stderr.contains("cannot read")
+            || stderr.contains("s_1.dcm")
+            || stderr.contains("i/o"),
+        "unhelpful mip stderr: {stderr}"
+    );
+    assert!(!mip_out.exists(), "failed mip must not write PNG");
+
+    let output = voxel(&[
+        s("probe"),
+        dir_arg(dir.path()),
+        s("--series"),
+        s(uid),
+        s("--voxel"),
+        s("0,0,1"),
+    ]);
+    assert!(
+        !output.status.success(),
+        "probe must not silently report fewer slices; stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn cli_slice_and_mip_emit_missing_slice_warnings_on_stderr() {
+    let dir = TempDir::new("cli_render_warning");
+    let uid = "1.2.3.951.1";
+    for (k, z) in [(0usize, 0.0), (1, 1.0), (2, 3.0)] {
+        let mut slice = spec(
+            uid,
+            "CT",
+            1,
+            1,
+            vec![10 + k as i32 * 10],
+            [1.0, 1.0],
+            [0.0, 0.0, z],
+        );
+        slice.slice_spacing_hint = Some(1.0);
+        dir.write(&format!("s_{k}.dcm"), &image_bytes(&slice));
+    }
+    for (mode, args) in [
+        (
+            "slice",
+            vec![
+                s("slice"),
+                dir_arg(dir.path()),
+                s("--series"),
+                s(uid),
+                s("--plane"),
+                s("axial"),
+                s("--index"),
+                s("0"),
+                s("--window"),
+                s("127.5,255"),
+                s("--out"),
+                path_arg(&dir.path().join("slice.png")),
+            ],
+        ),
+        (
+            "mip",
+            vec![
+                s("mip"),
+                dir_arg(dir.path()),
+                s("--series"),
+                s(uid),
+                s("--plane"),
+                s("axial"),
+                s("--window"),
+                s("127.5,255"),
+                s("--out"),
+                path_arg(&dir.path().join("mip.png")),
+            ],
+        ),
+    ] {
+        let output = voxel(&args);
+        assert!(
+            output.status.success(),
+            "{mode} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        assert!(
+            stderr.contains("warning") && stderr.contains("missing"),
+            "{mode} should warn about missing slices on stderr, got: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_skips_palette_color_and_modality_lut_with_clear_reasons() {
+    let dir = TempDir::new("cli_unsupported_photometric");
+    let palette_uid = "1.2.3.952.1";
+    let mut palette = spec(
+        palette_uid,
+        "OT",
+        1,
+        1,
+        vec![1],
+        [1.0, 1.0],
+        [0.0, 0.0, 0.0],
+    );
+    palette.extra_elements = vec![explicit_elem((0x0028, 0x0004), "CS", b"PALETTE COLOR")];
+    dir.write("palette.dcm", &image_bytes(&palette));
+
+    let lut_uid = "1.2.3.952.2";
+    let mut lut = spec(lut_uid, "CT", 1, 1, vec![1], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    lut.extra_elements = vec![sequence_explicit(
+        (0x0028, 0x3000),
+        &[item_defined(&explicit_elem(
+            (0x0028, 0x3002),
+            "US",
+            &0u16.to_le_bytes(),
+        ))],
+        false,
+    )];
+    dir.write("modality_lut.dcm", &image_bytes(&lut));
+
+    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    assert!(output.status.success());
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(parsed["series"], json!([]));
+    let skipped = parsed["skipped"].as_array().expect("skipped");
+    assert_eq!(skipped.len(), 2, "skipped: {skipped:?}");
+    let palette_reason = find_skipped(&parsed, "file", "palette.dcm")["reason"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        palette_reason.contains("palette") && palette_reason.contains("not supported"),
+        "palette reason: {palette_reason}"
+    );
+    let lut_reason = find_skipped(&parsed, "file", "modality_lut.dcm")["reason"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        lut_reason.contains("modality lut") && lut_reason.contains("not supported"),
+        "LUT reason: {lut_reason}"
+    );
+    for uid in [palette_uid, lut_uid] {
+        let probe = voxel(&[
+            s("probe"),
+            dir_arg(dir.path()),
+            s("--series"),
+            s(uid),
+            s("--voxel"),
+            s("0,0,0"),
+        ]);
+        assert!(!probe.status.success());
+        assert!(String::from_utf8_lossy(&probe.stderr).contains("skipped"));
+    }
+}

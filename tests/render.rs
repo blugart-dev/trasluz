@@ -734,3 +734,21 @@ fn ninety_degree_rotated_iop_renders_canonically() {
     assert_eq!((img.width, img.height), (2, 3));
     assert_eq!(img.pixels, vec![10, 20, 30, 40, 50, 60]);
 }
+
+#[test]
+fn monochrome1_inverts_rendered_slice_and_mip_after_windowing() {
+    let make = |z: f64, samples: Vec<i32>| {
+        let mut s = spec(2, 2, samples, [1.0, 1.0], [0.0, 0.0, z]);
+        s.extra_elements = vec![explicit_elem((0x0028, 0x0004), "CS", b"MONOCHROME1")];
+        s
+    };
+    let volume = volume_from(&[
+        make(0.0, vec![0, 64, 128, 255]),
+        make(1.0, vec![255, 128, 64, 0]),
+    ]);
+    let window = identity_window();
+    let slice = render_slice(&volume, Plane::Axial, 0, window).expect("monochrome1 slice");
+    assert_eq!(slice.pixels, vec![255, 191, 127, 0]);
+    let mip = render_mip(&volume, Plane::Axial, window).expect("monochrome1 mip");
+    assert_eq!(mip.pixels, vec![0, 127, 127, 0]);
+}

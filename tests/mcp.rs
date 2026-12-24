@@ -811,7 +811,7 @@ fn mcp_region_statistics_rectangle_and_circle_rescaled() {
     assert_eq!(circle_json["max"], json!(26.0));
     assert_eq!(circle_json["mean"], json!(16.0));
     assert!((circle_json["standard_deviation"].as_f64().unwrap() - 41.6f64.sqrt()).abs() < 1e-9);
-    assert!((circle_json["area_mm2"].as_f64().unwrap() - 6.0 * std::f64::consts::PI).abs() < 1e-9);
+    assert!((circle_json["area_mm2"].as_f64().unwrap() - 30.0).abs() < 1e-9);
 
     let mm_circle = session.call_tool(
         "region_statistics",
@@ -838,8 +838,29 @@ fn mcp_region_statistics_rectangle_and_circle_rescaled() {
         (mm_circle_json["standard_deviation"].as_f64().unwrap() - (200.0f64 / 3.0).sqrt()).abs()
             < 1e-9
     );
+    assert!((mm_circle_json["area_mm2"].as_f64().unwrap() - 18.0).abs() < 1e-9);
+    let clipped_circle = session.call_tool(
+        "region_statistics",
+        json!({
+            "directory": "region",
+            "series_uid": uid,
+            "slice": 0,
+            "shape": "circle",
+            "center_x": 0,
+            "center_y": 0,
+            "radius": 2
+        }),
+    );
     assert!(
-        (mm_circle_json["area_mm2"].as_f64().unwrap() - 4.0 * std::f64::consts::PI).abs() < 1e-9
+        clipped_circle.get("isError").is_none(),
+        "clipped circle error: {clipped_circle:?}"
+    );
+    let clipped_json = content_json(&clipped_circle);
+    assert_eq!(clipped_json["count"], json!(6));
+    assert!(
+        (clipped_json["area_mm2"].as_f64().unwrap() - 36.0).abs() < 1e-9,
+        "clipped circle area must match measured pixels (6 * 3 * 2 = 36), got {}",
+        clipped_json["area_mm2"]
     );
 
     let out_of_bounds = session.call_tool(
@@ -1009,7 +1030,7 @@ fn mcp_confines_paths_rejects_links_caches_volumes_and_writes_nothing() {
     );
     assert!(render_before.get("isError").is_none());
 
-    // Removing a source slice must not break cached calls.
+    // Removing a source slice must be noticed; cached results must not go stale.
     std::fs::remove_file(root.path().join("cache/a_1.dcm")).expect("remove cached source slice");
     let cached_probe = session.call_tool(
         "probe_voxel",
@@ -1021,11 +1042,11 @@ fn mcp_confines_paths_rejects_links_caches_volumes_and_writes_nothing() {
             "z": 1
         }),
     );
-    assert!(
-        cached_probe.get("isError").is_none(),
-        "cache probe error: {cached_probe:?}"
+    assert_eq!(
+        cached_probe.get("isError"),
+        Some(&json!(true)),
+        "stale cache served probe after slice removal: {cached_probe:?}"
     );
-    assert_eq!(content_json(&cached_probe)["value"], first_value);
     let render_after = session.call_tool(
         "render_mip",
         json!({
@@ -1039,7 +1060,11 @@ fn mcp_confines_paths_rejects_links_caches_volumes_and_writes_nothing() {
         render_after.get("isError").is_none(),
         "cache render error: {render_after:?}"
     );
-    assert_eq!(content_png(&render_after).1, content_png(&render_before).1);
+    assert_ne!(
+        content_png(&render_after).1,
+        content_png(&render_before).1,
+        "stale cache served old MIP after slice removal"
+    );
 
     // No files created beside the DICOM inputs.
     let root_after: Vec<_> = std::fs::read_dir(root.path())
@@ -1440,6 +1465,436 @@ fn mcp_errors_and_results_never_leak_paths_above_root() {
             assert!(text.contains("not found") || text.contains("skipped"));
             assert!(text.contains(missing_uid));
         }
+    }
+    session.finish();
+}
+
+#[test]
+fn mcp_downscaled_mip_preserves_bright_voxel_and_slice_is_antialiased() {
+    let root = TempDir::new("mcp_downscale_quality");
+    let bright_uid = "1.2.3.960.1";
+    write_series(
+        &root,
+        "bright/a",
+        bright_uid,
+        "CT",
+        1024,
+        1024,
+        1,
+        [1.0, 1.0],
+        1.0,
+        |x, y, _| if x == 1 && y == 1 { 255 } else { 0 },
+    );
+    let slice_uid = "1.2.3.960.2";
+    write_series(
+        &root,
+        "small/a",
+        slice_uid,
+        "CT",
+        4,
+        4,
+        1,
+        [1.0, 1.0],
+        1.0,
+        |x, y, _| if x == 3 && y == 3 { 255 } else { 0 },
+    );
+
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    let native = session.call_tool(
+        "render_mip",
+        json!({
+            "directory": "bright",
+            "series_uid": bright_uid,
+            "plane": "axial",
+            "window": "127.5,255",
+            "max_size": 1024
+        }),
+    );
+    assert!(native.get("isError").is_none(), "native mip: {native:?}");
+    let (native_meta, native_png) = content_png(&native);
+    assert_eq!(native_meta["width"], json!(1024));
+    let (_, _, native_pixels) = decode_png(&native_png);
+    assert_eq!(
+        native_pixels.iter().copied().max(),
+        Some(255),
+        "native MIP must retain the bright voxel"
+    );
+
+    let downscaled = session.call_tool(
+        "render_mip",
+        json!({
+            "directory": "bright",
+            "series_uid": bright_uid,
+            "plane": "axial",
+            "window": "127.5,255",
+            "max_size": 768
+        }),
+    );
+    assert!(
+        downscaled.get("isError").is_none(),
+        "downscaled mip: {downscaled:?}"
+    );
+    let (meta, png) = content_png(&downscaled);
+    assert_eq!(meta["width"], json!(768));
+    let (width, height, pixels) = decode_png(&png);
+    assert_eq!((width, height), (768, 768));
+    assert_eq!(
+        pixels.iter().copied().max(),
+        Some(255),
+        "downscaled MIP lost the bright voxel maximum"
+    );
+
+    // Downscaled slice: source bright pixel at (3,3) in 4x4 -> 3x3 area filter
+    // weights [1/4,3/4] along each axis, giving round(255*0.75*0.75) = 143.
+    let slice = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "small",
+            "series_uid": slice_uid,
+            "plane": "axial",
+            "index": 0,
+            "window": "127.5,255",
+            "max_size": 3
+        }),
+    );
+    assert!(
+        slice.get("isError").is_none(),
+        "downscaled slice: {slice:?}"
+    );
+    let (meta, png) = content_png(&slice);
+    assert_eq!(meta["width"], json!(3));
+    assert_eq!(meta["height"], json!(3));
+    let (width, height, pixels) = decode_png(&png);
+    assert_eq!((width, height), (3, 3));
+    assert_eq!(
+        pixels,
+        vec![0, 0, 0, 0, 0, 0, 0, 0, 143],
+        "slice downscale must area-average, not point-sample/alias"
+    );
+    session.finish();
+}
+
+#[test]
+fn mcp_render_metadata_maps_image_pixels_to_voxel_coordinates() {
+    let root = TempDir::new("mcp_image_mapping");
+    let uid = "1.2.3.961.1";
+    // Prone-like axial orientation: row_dir=-X, col_dir=+Y.
+    for k in 0..2 {
+        let mut spec = explicit_spec(
+            uid,
+            8,
+            8,
+            (0..64).map(|i| k * 100 + (i / 8) * 10 + (i % 8)).collect(),
+            [0.8, 0.7],
+            [0.0, 0.0, k as f64],
+        );
+        spec.iop = [-1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        spec.slice_spacing_hint = Some(1.0);
+        root.write(&format!("prone/{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+    let result = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "prone",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 0,
+            "window": "127.5,255",
+            "max_size": 4
+        }),
+    );
+    assert!(result.get("isError").is_none(), "render error: {result:?}");
+    let (meta, png_bytes) = content_png(&result);
+    let (width, height, _) = decode_png(&png_bytes);
+    assert_eq!((width, height), (4, 4));
+    let mapping = &meta["image_mapping"];
+    assert_eq!(mapping["column_axis"], json!("x"));
+    assert_eq!(mapping["row_axis"], json!("y"));
+    assert_eq!(mapping["normal_axis"], json!("z"));
+    assert_eq!(mapping["column_direction"], json!(-1));
+    assert_eq!(mapping["row_direction"], json!(1));
+    assert_eq!(mapping["normal_projection"], json!("slice"));
+    assert_eq!(mapping["fixed_normal_voxel_index"], json!(0));
+    let expect_array = |value: &Value, expected: [f64; 3], label: &str| {
+        let array = value
+            .as_array()
+            .unwrap_or_else(|| panic!("{label} not array"));
+        assert_eq!(array.len(), 3, "{label}");
+        for (index, (actual, wanted)) in array.iter().zip(expected).enumerate() {
+            let actual = actual.as_f64().unwrap();
+            assert!(
+                (actual - wanted).abs() < 1e-9,
+                "{label}[{index}] = {actual}, expected {wanted}"
+            );
+        }
+    };
+    expect_array(
+        &mapping["origin_voxel"],
+        [4.45 / 0.7, 0.4 / 0.8, 0.0],
+        "origin_voxel",
+    );
+    expect_array(
+        &mapping["column_step_voxel"],
+        [-1.6 / 0.7, 0.0, 0.0],
+        "column_step_voxel",
+    );
+    expect_array(
+        &mapping["row_step_voxel"],
+        [0.0, 1.6 / 0.8, 0.0],
+        "row_step_voxel",
+    );
+    expect_array(
+        &mapping["origin_patient_mm"],
+        [-4.45, 0.4, 0.0],
+        "origin_patient_mm",
+    );
+    expect_array(
+        &mapping["column_step_patient_mm"],
+        [1.6, 0.0, 0.0],
+        "column_step_patient_mm",
+    );
+    expect_array(
+        &mapping["row_step_patient_mm"],
+        [0.0, 1.6, 0.0],
+        "row_step_patient_mm",
+    );
+    session.finish();
+}
+
+#[test]
+fn mcp_cache_revalidates_folder_changes_and_enforces_memory_budgets() {
+    let root = TempDir::new("mcp_cache_budget");
+    let reval_uid = "1.2.3.962.1";
+    write_series(
+        &root,
+        "reval/a",
+        reval_uid,
+        "CT",
+        2,
+        2,
+        2,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| (k * 10 + y * 2 + x) as i32,
+    );
+    let v1_uid = "1.2.3.962.2";
+    write_series(
+        &root,
+        "v1/a",
+        v1_uid,
+        "CT",
+        384,
+        384,
+        1,
+        [1.0, 1.0],
+        1.0,
+        |x, y, _| ((x + y) % 251) as i32,
+    );
+    let v2_uid = "1.2.3.962.3";
+    write_series(
+        &root,
+        "v2/a",
+        v2_uid,
+        "CT",
+        384,
+        384,
+        1,
+        [1.0, 1.0],
+        1.0,
+        |x, y, _| ((x * 3 + y) % 251) as i32,
+    );
+    let vbig_uid = "1.2.3.962.4";
+    write_series(
+        &root,
+        "vbig/a",
+        vbig_uid,
+        "CT",
+        384,
+        384,
+        2,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| ((x + y + k) % 251) as i32,
+    );
+
+    let mut session = Session::start(root.path());
+    session.initialize();
+    let first = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "reval",
+            "series_uid": reval_uid,
+            "x": 1, "y": 0, "z": 1
+        }),
+    );
+    assert_eq!(content_json(&first)["value"], json!(11.0));
+
+    // Modify a source slice in place; cache must revalidate and see the new value.
+    let mut changed = explicit_spec(
+        reval_uid,
+        2,
+        2,
+        vec![100, 101, 102, 111],
+        [1.0, 1.0],
+        [0.0, 0.0, 1.0],
+    );
+    changed.slice_spacing_hint = Some(1.0);
+    changed.extra_elements = vec![explicit_elem((0x0008, 0x1030), "LO", b"changed")];
+    std::fs::write(root.path().join("reval/a_1.dcm"), image_bytes(&changed))
+        .expect("overwrite source slice");
+    let updated = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "reval",
+            "series_uid": reval_uid,
+            "x": 1, "y": 0, "z": 1
+        }),
+    );
+    assert!(
+        updated.get("isError").is_none(),
+        "updated probe error: {updated:?}"
+    );
+    assert_eq!(content_json(&updated)["value"], json!(101.0));
+
+    // Remove the slice; stale cache must not continue answering.
+    std::fs::remove_file(root.path().join("reval/a_1.dcm")).expect("remove slice");
+    let after_remove = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "reval",
+            "series_uid": reval_uid,
+            "x": 1, "y": 0, "z": 1
+        }),
+    );
+    assert_tool_error(&after_remove);
+    session.finish();
+
+    // Per-volume budget: 384x384x2 raw samples = 1.125 MiB > 1 MiB.
+    let mut volume_limited = Session::start_with_args(
+        root.path(),
+        &["--max-volume-mb", "1", "--max-cache-mb", "8"],
+    );
+    volume_limited.initialize();
+    let too_big = volume_limited.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "vbig",
+            "series_uid": vbig_uid,
+            "x": 0, "y": 0, "z": 0
+        }),
+    );
+    assert_tool_error(&too_big);
+    let message = content_text(&too_big).to_lowercase();
+    assert!(
+        message.contains("volume")
+            && (message.contains("budget") || message.contains("limit"))
+            && message.contains("memory"),
+        "per-volume budget message: {message}"
+    );
+    volume_limited.finish();
+
+    // Cache budget: each 384x384x1 volume is 0.5625 MiB; two exceed 1 MiB.
+    let mut cache_limited = Session::start_with_args(
+        root.path(),
+        &["--max-volume-mb", "2", "--max-cache-mb", "1"],
+    );
+    cache_limited.initialize();
+    let one = cache_limited.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "v1",
+            "series_uid": v1_uid,
+            "x": 0, "y": 0, "z": 0
+        }),
+    );
+    assert!(one.get("isError").is_none(), "first volume failed: {one:?}");
+    let two = cache_limited.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "v2",
+            "series_uid": v2_uid,
+            "x": 0, "y": 0, "z": 0
+        }),
+    );
+    assert_tool_error(&two);
+    let message = content_text(&two).to_lowercase();
+    assert!(
+        message.contains("cache")
+            && (message.contains("budget") || message.contains("limit"))
+            && message.contains("memory"),
+        "cache budget message: {message}"
+    );
+    let still_one = cache_limited.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "v1",
+            "series_uid": v1_uid,
+            "x": 0, "y": 0, "z": 0
+        }),
+    );
+    assert!(still_one.get("isError").is_none());
+    cache_limited.finish();
+}
+
+#[test]
+fn mcp_render_metadata_reports_volume_warnings() {
+    let root = TempDir::new("mcp_warnings");
+    let uid = "1.2.3.963.1";
+    for (k, z) in [(0usize, 0.0), (1, 1.0), (2, 3.0)] {
+        let mut spec = explicit_spec(
+            uid,
+            1,
+            1,
+            vec![10 + k as i32 * 10],
+            [1.0, 1.0],
+            [0.0, 0.0, z],
+        );
+        spec.slice_spacing_hint = Some(1.0);
+        root.write(&format!("warn/{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+    for (tool, arguments) in [
+        (
+            "render_slice",
+            json!({
+                "directory": "warn",
+                "series_uid": uid,
+                "plane": "axial",
+                "index": 0,
+                "window": "127.5,255"
+            }),
+        ),
+        (
+            "render_mip",
+            json!({
+                "directory": "warn",
+                "series_uid": uid,
+                "plane": "axial",
+                "window": "127.5,255"
+            }),
+        ),
+    ] {
+        let result = session.call_tool(tool, arguments);
+        assert!(result.get("isError").is_none(), "{tool}: {result:?}");
+        let (meta, _) = content_png(&result);
+        let warnings = meta["warnings"].as_array().expect("warnings array");
+        assert!(
+            !warnings.is_empty(),
+            "{tool} metadata lacks warnings: {meta}"
+        );
+        assert!(
+            warnings.iter().any(|warning| warning
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("missing")),
+            "{tool} warnings should mention missing slices: {warnings:?}"
+        );
     }
     session.finish();
 }

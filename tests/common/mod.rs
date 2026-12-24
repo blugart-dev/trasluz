@@ -550,6 +550,84 @@ pub fn image_bytes(spec: &ImageSpec) -> Vec<u8> {
     out
 }
 
+/// Replace existing top-level elements of a standard synthetic image dataset
+/// with raw encoded elements (used to test empty optional values, UN-encoded
+/// known tags, etc.).
+pub fn image_bytes_with_tag_replacements(
+    spec: &ImageSpec,
+    replacements: &[(Tag, Vec<u8>)],
+) -> Vec<u8> {
+    let implicit = spec.syntax == TestSyntax::Implicit;
+    let dataset = image_dataset_bytes(spec);
+    let mut rebuilt = Vec::new();
+    let mut pos = 0usize;
+    let mut used = vec![false; replacements.len()];
+    while pos < dataset.len() {
+        let start = pos;
+        let tag: Tag = (
+            u16::from_le_bytes([dataset[pos], dataset[pos + 1]]),
+            u16::from_le_bytes([dataset[pos + 2], dataset[pos + 3]]),
+        );
+        pos += 4;
+        let value_len: usize = if implicit {
+            let len = u32::from_le_bytes([
+                dataset[pos],
+                dataset[pos + 1],
+                dataset[pos + 2],
+                dataset[pos + 3],
+            ]);
+            assert_ne!(
+                len, 0xFFFF_FFFF,
+                "test replacement helper expects defined lengths"
+            );
+            pos += 4;
+            len as usize
+        } else {
+            let vr = [dataset[pos], dataset[pos + 1]];
+            pos += 2;
+            if is_long_vr(&String::from_utf8_lossy(&vr)) {
+                pos += 2;
+                let len = u32::from_le_bytes([
+                    dataset[pos],
+                    dataset[pos + 1],
+                    dataset[pos + 2],
+                    dataset[pos + 3],
+                ]);
+                pos += 4;
+                len as usize
+            } else {
+                let len = u16::from_le_bytes([dataset[pos], dataset[pos + 1]]);
+                pos += 2;
+                len as usize
+            }
+        };
+        let end = pos + value_len;
+        assert!(end <= dataset.len(), "synthetic element bounds");
+        if let Some((index, (_, raw))) = replacements
+            .iter()
+            .enumerate()
+            .find(|(_, (target, _))| *target == tag)
+        {
+            if !used[index] {
+                rebuilt.extend_from_slice(raw);
+                used[index] = true;
+            }
+        } else {
+            rebuilt.extend_from_slice(&dataset[start..end]);
+        }
+        pos = end;
+    }
+    for (index, (tag, _)) in replacements.iter().enumerate() {
+        assert!(
+            used[index],
+            "replacement tag {tag:?} was not in the dataset"
+        );
+    }
+    let mut out = file_meta(spec.syntax.transfer_syntax_uid());
+    out.extend_from_slice(&rebuilt);
+    out
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub struct TempDir {

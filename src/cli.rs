@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
   voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
   voxel mip <dir> --series UID --plane P --window C,W --out f.png
   voxel probe <dir> --series UID --voxel x,y,z
-  voxel mcp <root-dir> [--max-size N]";
+  voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]";
 
 type Options = BTreeMap<String, OsString>;
 
@@ -136,6 +136,17 @@ fn write_stdout_line(line: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn write_warnings(warnings: &[String]) -> Result<(), Error> {
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    let mut stderr = io::stderr().lock();
+    for warning in warnings {
+        writeln!(stderr, "warning: {warning}").map_err(Error::Io)?;
+    }
+    stderr.flush().map_err(Error::Io)
+}
+
 fn command_series(dir: &Path) -> Result<(), Error> {
     let scan = scan_series_metadata(dir)?;
     let series = scan.volumes.iter().map(Volume::summary).collect();
@@ -160,6 +171,7 @@ fn command_slice(dir: &Path, options: &mut Options) -> Result<(), Error> {
     let required = slice_required_native_slices(&selected.volume, plane, index)?;
     selected.load_native_slices(&required)?;
     let image = render_slice(&selected.volume, plane, index, window)?;
+    write_warnings(&selected.volume.warnings)?;
     write_png(&image, Path::new(&out))
 }
 
@@ -174,6 +186,7 @@ fn command_mip(dir: &Path, options: &mut Options) -> Result<(), Error> {
     let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
     selected.load_native_slices(&all_slices)?;
     let image = render_mip(&selected.volume, plane, window)?;
+    write_warnings(&selected.volume.warnings)?;
     write_png(&image, Path::new(&out))
 }
 
@@ -195,11 +208,33 @@ fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
 fn command_mcp(args: &[OsString]) -> Result<(), Error> {
     if args.len() < 2 {
         return Err(usage(format!(
-            "mcp expects <root-dir> [--max-size N]\n{USAGE}"
+            "mcp expects <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]\n{USAGE}"
         )));
     }
     let root = PathBuf::from(&args[1]);
     let mut max_size = crate::mcp::DEFAULT_MAX_IMAGE_SIZE;
+    let env_positive = |name: &str, default: usize| -> Result<usize, Error> {
+        match std::env::var(name) {
+            Ok(text) => {
+                let parsed = text.trim().parse::<usize>().map_err(|_| {
+                    usage(format!(
+                        "invalid environment value '{text}' for {name}; expected a positive integer"
+                    ))
+                })?;
+                if parsed == 0 {
+                    return Err(usage(format!(
+                        "environment value for {name} must be positive"
+                    )));
+                }
+                Ok(parsed)
+            }
+            Err(_) => Ok(default),
+        }
+    };
+    let mut max_volume_mb =
+        env_positive("VOXEL_MCP_MAX_VOLUME_MB", crate::mcp::DEFAULT_MAX_VOLUME_MB)?;
+    let mut max_cache_mb =
+        env_positive("VOXEL_MCP_MAX_CACHE_MB", crate::mcp::DEFAULT_MAX_CACHE_MB)?;
     let mut index = 2usize;
     while index < args.len() {
         let argument = args[index]
@@ -209,7 +244,10 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
             Some((name, value)) => (name.to_string(), Some(value.to_string())),
             None => (argument.to_string(), None),
         };
-        if name != "--max-size" && name != "--max-image-size" {
+        if !matches!(
+            name.as_str(),
+            "--max-size" | "--max-image-size" | "--max-volume-mb" | "--max-cache-mb"
+        ) {
             return Err(usage(format!(
                 "unknown option '{argument}' for mcp\n{USAGE}"
             )));
@@ -230,15 +268,25 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
                 "invalid value '{value}' for {name}; expected a positive integer"
             ))
         })?;
-        if parsed == 0 || parsed > 16_384 {
-            return Err(usage(format!(
-                "{name} must be in 1..=16384, found {parsed}"
-            )));
+        if parsed == 0 {
+            return Err(usage(format!("{name} must be positive, found 0")));
         }
-        max_size = parsed;
+        match name.as_str() {
+            "--max-size" | "--max-image-size" => {
+                if parsed > 16_384 {
+                    return Err(usage(format!(
+                        "{name} must be in 1..=16384, found {parsed}"
+                    )));
+                }
+                max_size = parsed;
+            }
+            "--max-volume-mb" => max_volume_mb = parsed,
+            "--max-cache-mb" => max_cache_mb = parsed,
+            _ => unreachable!("validated mcp option name"),
+        }
         index += 1;
     }
-    crate::mcp::serve_stdio(&root, max_size)
+    crate::mcp::serve_stdio_with_limits(&root, max_size, max_volume_mb, max_cache_mb)
 }
 
 /// Run the `voxel` CLI with arguments excluding the program name.

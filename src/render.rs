@@ -168,10 +168,34 @@ pub(crate) struct ScreenEdges {
     pub bottom: EdgeDirection,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+pub(crate) struct ImageMapping {
+    pub column_axis: usize,
+    pub row_axis: usize,
+    pub normal_axis: usize,
+    pub column_direction: i32,
+    pub row_direction: i32,
+    pub normal_projection: &'static str,
+    pub fixed_normal_voxel_index: Option<usize>,
+    pub voxel_affine_exact: bool,
+    pub origin_voxel: [f64; 3],
+    pub column_step_voxel: [f64; 3],
+    pub row_step_voxel: [f64; 3],
+    pub origin_axis_mm: [f64; 3],
+    pub column_step_mm: [f64; 3],
+    pub row_step_mm: [f64; 3],
+    pub origin_patient_mm: [f64; 3],
+    pub column_step_patient_mm: [f64; 3],
+    pub row_step_patient_mm: [f64; 3],
+    pub pixel_axis_spacing_mm: [f64; 2],
+    pub slice_positions_mm: Vec<f64>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct RenderMetadata {
     pub mm_per_pixel: f64,
     pub screen_edges: ScreenEdges,
+    pub image_mapping: ImageMapping,
 }
 
 fn render_error(message: impl Into<String>) -> Error {
@@ -419,6 +443,236 @@ fn screen_edges(geometry: &Geometry, config: &PlaneConfig) -> ScreenEdges {
         right,
         top,
         bottom,
+    }
+}
+
+#[inline]
+fn display_byte(level: u8, monochrome1: bool) -> u8 {
+    if monochrome1 { 255 - level } else { level }
+}
+
+fn native_point_patient_mm(volume: &Volume, geometry: &Geometry, coords: [f64; 3]) -> [f64; 3] {
+    let mut point = [0.0; 3];
+    for (component, coordinate) in point.iter_mut().enumerate() {
+        *coordinate = volume.image_position[component]
+            + geometry.axes[0][component] * coords[0]
+            + geometry.axes[1][component] * coords[1]
+            + geometry.axes[2][component] * coords[2];
+    }
+    point
+}
+
+fn slice_positions_uniform(volume: &Volume) -> bool {
+    if volume.slices <= 2 {
+        return true;
+    }
+    let gap = volume.z_positions_mm[1] - volume.z_positions_mm[0];
+    volume
+        .z_positions_mm
+        .windows(2)
+        .all(|pair| ((pair[1] - pair[0]) - gap).abs() <= 1e-9 * gap.abs().max(1.0))
+}
+
+fn image_mapping(
+    volume: &Volume,
+    geometry: &Geometry,
+    config: &PlaneConfig,
+    native_index: Option<usize>,
+) -> ImageMapping {
+    let s = geometry.s;
+    let h_origin = screen_axis_coordinate(geometry, config.h_axis, 0, config.h_sign);
+    let v_origin = screen_axis_coordinate(geometry, config.v_axis, 0, config.v_sign);
+    let h_step = if config.h_sign >= 0.0 { s } else { -s };
+    let v_step = if config.v_sign >= 0.0 { s } else { -s };
+    let (normal_origin, normal_projection, fixed_normal_voxel_index) = match native_index {
+        Some(index) => (
+            axis_center_coordinate(volume, geometry, config.normal_axis, index),
+            "slice",
+            Some(index),
+        ),
+        None => (0.0, "mip", None),
+    };
+    let mut origin_axis_mm = [0.0; 3];
+    origin_axis_mm[config.h_axis] = h_origin;
+    origin_axis_mm[config.v_axis] = v_origin;
+    origin_axis_mm[config.normal_axis] = normal_origin;
+    let mut column_step_mm = [0.0; 3];
+    column_step_mm[config.h_axis] = h_step;
+    let mut row_step_mm = [0.0; 3];
+    row_step_mm[config.v_axis] = v_step;
+
+    let origin_patient_mm = native_point_patient_mm(volume, geometry, origin_axis_mm);
+    let mut column_step_patient_mm = [0.0; 3];
+    let mut row_step_patient_mm = [0.0; 3];
+    for component in 0..3 {
+        column_step_patient_mm[component] = geometry.axes[config.h_axis][component] * h_step;
+        row_step_patient_mm[component] = geometry.axes[config.v_axis][component] * v_step;
+    }
+
+    let dx = geometry.spacing[AXIS_I];
+    let dy = geometry.spacing[AXIS_J];
+    let uniform_z = slice_positions_uniform(volume);
+    let z_gap = if volume.slices > 1 {
+        volume.z_positions_mm[1] - volume.z_positions_mm[0]
+    } else {
+        geometry.spacing[AXIS_K].max(f64::MIN_POSITIVE)
+    };
+    let k_index_for_mm = |z_mm: f64| -> f64 {
+        let sample = axis_sample(volume, geometry, AXIS_K, z_mm);
+        sample.index0 as f64 + sample.fraction * sample.index1.saturating_sub(sample.index0) as f64
+    };
+
+    let mut origin_voxel = [0.0; 3];
+    let mut column_step_voxel = [0.0; 3];
+    let mut row_step_voxel = [0.0; 3];
+    let mut voxel_affine_exact = true;
+    for axis in 0..3 {
+        if axis == config.normal_axis {
+            origin_voxel[axis] = match fixed_normal_voxel_index {
+                Some(index) => index as f64,
+                None => 0.0,
+            };
+            continue;
+        }
+        let column_mm = if axis == config.h_axis { h_step } else { 0.0 };
+        let row_mm = if axis == config.v_axis { v_step } else { 0.0 };
+        let (origin, column_step, row_step) = match axis {
+            AXIS_I => (origin_axis_mm[axis] / dx, column_mm / dx, row_mm / dx),
+            AXIS_J => (origin_axis_mm[axis] / dy, column_mm / dy, row_mm / dy),
+            _ => {
+                if uniform_z && z_gap != 0.0 {
+                    (
+                        origin_axis_mm[axis] / z_gap,
+                        column_mm / z_gap,
+                        row_mm / z_gap,
+                    )
+                } else {
+                    voxel_affine_exact = false;
+                    let step_source = if z_gap != 0.0 {
+                        z_gap
+                    } else {
+                        geometry.spacing[AXIS_K].max(f64::MIN_POSITIVE)
+                    };
+                    (
+                        k_index_for_mm(origin_axis_mm[axis]),
+                        column_mm / step_source,
+                        row_mm / step_source,
+                    )
+                }
+            }
+        };
+        origin_voxel[axis] = origin;
+        column_step_voxel[axis] = column_step;
+        row_step_voxel[axis] = row_step;
+    }
+
+    ImageMapping {
+        column_axis: config.h_axis,
+        row_axis: config.v_axis,
+        normal_axis: config.normal_axis,
+        column_direction: if h_step >= 0.0 { 1 } else { -1 },
+        row_direction: if v_step >= 0.0 { 1 } else { -1 },
+        normal_projection,
+        fixed_normal_voxel_index,
+        voxel_affine_exact,
+        origin_voxel,
+        column_step_voxel,
+        row_step_voxel,
+        origin_axis_mm,
+        column_step_mm,
+        row_step_mm,
+        origin_patient_mm,
+        column_step_patient_mm,
+        row_step_patient_mm,
+        pixel_axis_spacing_mm: [dx, dy],
+        slice_positions_mm: volume.z_positions_mm.clone(),
+    }
+}
+
+fn downscale_spans(source_len: usize, target_len: usize, scale: f64) -> Vec<Vec<(usize, f64)>> {
+    let mut spans = Vec::with_capacity(target_len);
+    for destination in 0..target_len {
+        let start = destination as f64 * scale;
+        let end = (destination + 1) as f64 * scale;
+        let first = (start.floor() as usize).min(source_len.saturating_sub(1));
+        let last = (end.ceil() as usize).clamp(first + 1, source_len);
+        let mut weights = Vec::new();
+        let mut total = 0.0_f64;
+        for source in first..last {
+            let overlap_start = start.max(source as f64);
+            let overlap_end = end.min((source + 1) as f64);
+            let weight = (overlap_end - overlap_start).max(0.0);
+            if weight > 0.0 {
+                weights.push((source, weight));
+                total += weight;
+            }
+        }
+        if weights.is_empty() {
+            let center = ((start + end) * 0.5).floor() as usize;
+            weights.push((center.min(source_len - 1), 1.0));
+        } else if total > 0.0 {
+            for (_, weight) in &mut weights {
+                *weight /= total;
+            }
+        }
+        spans.push(weights);
+    }
+    spans
+}
+
+fn downscale_area(
+    source: &RenderedImage,
+    target_width: usize,
+    target_height: usize,
+    scale: f64,
+) -> RenderedImage {
+    let x_spans = downscale_spans(source.width, target_width, scale);
+    let y_spans = downscale_spans(source.height, target_height, scale);
+    let mut pixels = Vec::with_capacity(target_width * target_height);
+    for y_span in &y_spans {
+        for x_span in &x_spans {
+            let mut sum = 0.0_f64;
+            for &(source_y, weight_y) in y_span {
+                let row_offset = source_y * source.width;
+                for &(source_x, weight_x) in x_span {
+                    sum += source.pixels[row_offset + source_x] as f64 * weight_x * weight_y;
+                }
+            }
+            pixels.push(sum.round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    RenderedImage {
+        width: target_width,
+        height: target_height,
+        pixels,
+    }
+}
+
+fn downscale_max(
+    source: &RenderedImage,
+    target_width: usize,
+    target_height: usize,
+    scale: f64,
+) -> RenderedImage {
+    let x_spans = downscale_spans(source.width, target_width, scale);
+    let y_spans = downscale_spans(source.height, target_height, scale);
+    let mut pixels = Vec::with_capacity(target_width * target_height);
+    for y_span in &y_spans {
+        for x_span in &x_spans {
+            let mut maximum = 0u8;
+            for &(source_y, _) in y_span {
+                let row_offset = source_y * source.width;
+                for &(source_x, _) in x_span {
+                    maximum = maximum.max(source.pixels[row_offset + source_x]);
+                }
+            }
+            pixels.push(maximum);
+        }
+    }
+    RenderedImage {
+        width: target_width,
+        height: target_height,
+        pixels,
     }
 }
 
@@ -800,10 +1054,11 @@ fn render_slice_with_geometry(
     window: Window,
     geometry: &Geometry,
     config: &PlaneConfig,
-) -> Result<RenderedImage, Error> {
+) -> Result<(RenderedImage, usize), Error> {
     let native_index = canonical_plane_native_index(geometry, config, plane, index)?;
     let total = checked_pixel_count(config.width, config.height)?;
     let expected_samples = volume.rows * volume.cols;
+    let monochrome1 = volume.monochrome1;
     let all_loaded = volume
         .data
         .iter()
@@ -831,15 +1086,18 @@ fn render_slice_with_geometry(
             axes[config.v_axis] = v_pos;
             axes[config.normal_axis] = normal_pos;
             let value = sample_axes(volume, axes[0], axes[1], axes[2], all_loaded);
-            *out_pixel = window.level(value);
+            *out_pixel = display_byte(window.level(value), monochrome1);
         }
     };
     let pixels = parallel_rows(config.width, config.height, total, &compute_row);
-    Ok(RenderedImage {
-        width: config.width,
-        height: config.height,
-        pixels,
-    })
+    Ok((
+        RenderedImage {
+            width: config.width,
+            height: config.height,
+            pixels,
+        },
+        native_index,
+    ))
 }
 
 fn render_mip_with_geometry(
@@ -854,6 +1112,7 @@ fn render_mip_with_geometry(
         return Err(render_error("MIP has no depth samples"));
     }
     let expected_samples = volume.rows * volume.cols;
+    let monochrome1 = volume.monochrome1;
     let all_loaded = volume
         .data
         .iter()
@@ -894,7 +1153,7 @@ fn render_mip_with_geometry(
                             maximum = value;
                         }
                     }
-                    *out_pixel = window.level(maximum);
+                    *out_pixel = display_byte(window.level(maximum), monochrome1);
                 }
             }
             AXIS_J => {
@@ -913,7 +1172,7 @@ fn render_mip_with_geometry(
                             maximum = value;
                         }
                     }
-                    *out_pixel = window.level(maximum);
+                    *out_pixel = display_byte(window.level(maximum), monochrome1);
                 }
             }
             _ => {
@@ -932,7 +1191,7 @@ fn render_mip_with_geometry(
                             maximum = value;
                         }
                     }
-                    *out_pixel = window.level(maximum);
+                    *out_pixel = display_byte(window.level(maximum), monochrome1);
                 }
             }
         }
@@ -955,7 +1214,8 @@ pub fn render_slice(
     validate_window(window)?;
     let geometry = prepare_geometry(volume)?;
     let config = plane_config(&geometry, plane)?;
-    render_slice_with_geometry(volume, plane, index, window, &geometry, &config)
+    let (image, _) = render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
+    Ok(image)
 }
 
 /// Render a maximum-intensity projection along the selected volume plane's
@@ -975,15 +1235,41 @@ pub(crate) fn render_slice_capped(
     max_size: usize,
 ) -> Result<(RenderedImage, RenderMetadata), Error> {
     validate_window(window)?;
-    let (geometry, config) = capped_geometry(volume, plane, max_size)?;
-    let image = render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
+    let base_geometry = prepare_geometry(volume)?;
+    let base_config = plane_config(&base_geometry, plane)?;
+    let (native_image, native_index) =
+        render_slice_with_geometry(volume, plane, index, window, &base_geometry, &base_config)?;
+    if base_config.width <= max_size && base_config.height <= max_size {
+        return Ok((
+            native_image,
+            render_metadata(volume, &base_geometry, &base_config, Some(native_index)),
+        ));
+    }
+    let (target_geometry, target_config) = capped_geometry(volume, plane, max_size)?;
+    let scale = target_geometry.s / base_geometry.s;
+    let image = downscale_area(
+        &native_image,
+        target_config.width,
+        target_config.height,
+        scale,
+    );
     Ok((
         image,
-        RenderMetadata {
-            mm_per_pixel: geometry.s,
-            screen_edges: screen_edges(&geometry, &config),
-        },
+        render_metadata(volume, &target_geometry, &target_config, Some(native_index)),
     ))
+}
+
+fn render_metadata(
+    volume: &Volume,
+    geometry: &Geometry,
+    config: &PlaneConfig,
+    native_index: Option<usize>,
+) -> RenderMetadata {
+    RenderMetadata {
+        mm_per_pixel: geometry.s,
+        screen_edges: screen_edges(geometry, config),
+        image_mapping: image_mapping(volume, geometry, config, native_index),
+    }
 }
 
 pub(crate) fn render_mip_capped(
@@ -993,14 +1279,26 @@ pub(crate) fn render_mip_capped(
     max_size: usize,
 ) -> Result<(RenderedImage, RenderMetadata), Error> {
     validate_window(window)?;
-    let (geometry, config) = capped_geometry(volume, plane, max_size)?;
-    let image = render_mip_with_geometry(volume, window, &geometry, &config)?;
+    let base_geometry = prepare_geometry(volume)?;
+    let base_config = plane_config(&base_geometry, plane)?;
+    let native_image = render_mip_with_geometry(volume, window, &base_geometry, &base_config)?;
+    if base_config.width <= max_size && base_config.height <= max_size {
+        return Ok((
+            native_image,
+            render_metadata(volume, &base_geometry, &base_config, None),
+        ));
+    }
+    let (target_geometry, target_config) = capped_geometry(volume, plane, max_size)?;
+    let scale = target_geometry.s / base_geometry.s;
+    let image = downscale_max(
+        &native_image,
+        target_config.width,
+        target_config.height,
+        scale,
+    );
     Ok((
         image,
-        RenderMetadata {
-            mm_per_pixel: geometry.s,
-            screen_edges: screen_edges(&geometry, &config),
-        },
+        render_metadata(volume, &target_geometry, &target_config, None),
     ))
 }
 

@@ -3,6 +3,7 @@ mod common;
 use common::*;
 use voxel::dicom::{TransferSyntax, parse_dicom};
 use voxel::error::Error;
+use voxel::volume::assemble_series;
 
 #[test]
 fn explicit_le_parses_metadata_and_pixels() {
@@ -252,5 +253,169 @@ fn rejects_nonstandard_vr_for_series_instance_uid() {
     assert!(
         message.contains("unexpected VR LO") && message.contains("0020,000E"),
         "message: {message}"
+    );
+}
+
+#[test]
+fn empty_optional_elements_are_treated_as_absent() {
+    for syntax in [TestSyntax::Explicit, TestSyntax::Implicit] {
+        let mut spec = ImageSpec::new("1.2.3.20", 2, 2, vec![1, 2, 3, 4]);
+        spec.syntax = syntax;
+        spec.slice_thickness = Some(2.0);
+        spec.slice_spacing_hint = Some(2.0);
+        let implicit = syntax == TestSyntax::Implicit;
+        let empty = |tag: Tag, vr: &str| {
+            if implicit {
+                implicit_elem(tag, &[])
+            } else {
+                explicit_elem(tag, vr, &[])
+            }
+        };
+        let replacements = vec![
+            (TAG_INSTANCE_NUMBER, empty(TAG_INSTANCE_NUMBER, "IS")),
+            (TAG_SLICE_THICKNESS, empty(TAG_SLICE_THICKNESS, "DS")),
+            (
+                TAG_SPACING_BETWEEN_SLICES,
+                empty(TAG_SPACING_BETWEEN_SLICES, "DS"),
+            ),
+            (TAG_RESCALE_SLOPE, empty(TAG_RESCALE_SLOPE, "DS")),
+            (TAG_RESCALE_INTERCEPT, empty(TAG_RESCALE_INTERCEPT, "DS")),
+        ];
+        let bytes = image_bytes_with_tag_replacements(&spec, &replacements);
+        let image = parse_dicom(&bytes)
+            .unwrap_or_else(|err| panic!("{syntax:?} empty optional parse: {err}"));
+        assert_eq!(image.instance_number, None);
+        assert_eq!(image.slice_thickness_mm, None);
+        assert_eq!(image.spacing_between_slices_mm, None);
+        assert_eq!(image.rescale_slope, 1.0);
+        assert_eq!(image.rescale_intercept, 0.0);
+        let volume = assemble_series(&[image]).expect("single slice with empty optionals");
+        assert_eq!(volume.slices, 1);
+        assert_eq!(volume.probe(0, 0, 0).unwrap().value, 1.0);
+    }
+}
+
+#[test]
+fn known_tags_encoded_as_un_are_decoded() {
+    let mut spec = ImageSpec::new("unused", 1, 1, vec![7]);
+    spec.modality = "MR".to_string();
+    let pixel_bytes = [7u8, 0u8];
+    let replacements = vec![
+        (
+            TAG_SERIES_UID,
+            explicit_elem(TAG_SERIES_UID, "UN", b"1.2.3.40"),
+        ),
+        (TAG_MODALITY, explicit_elem(TAG_MODALITY, "UN", b"MR")),
+        (TAG_ROWS, explicit_elem(TAG_ROWS, "UN", &1u16.to_le_bytes())),
+        (TAG_COLS, explicit_elem(TAG_COLS, "UN", &1u16.to_le_bytes())),
+        (
+            TAG_PIXEL_SPACING,
+            explicit_elem(TAG_PIXEL_SPACING, "UN", b"0.5\\0.25"),
+        ),
+        (
+            TAG_RESCALE_SLOPE,
+            explicit_elem(TAG_RESCALE_SLOPE, "UN", b"2.5"),
+        ),
+        (
+            TAG_PIXEL_DATA,
+            explicit_elem(TAG_PIXEL_DATA, "UN", &pixel_bytes),
+        ),
+    ];
+    let bytes = image_bytes_with_tag_replacements(&spec, &replacements);
+    let image = parse_dicom(&bytes).expect("known tags written as UN must parse");
+    assert_eq!(image.series_uid, "1.2.3.40");
+    assert_eq!(image.modality, "MR");
+    assert_eq!(image.pixel_spacing_mm, [0.5, 0.25]);
+    assert_eq!(image.rescale_slope, 2.5);
+    assert_eq!(image.frames[0].samples, vec![7]);
+}
+
+#[test]
+fn private_un_element_with_undefined_length_is_accepted() {
+    let mut private_un = Vec::new();
+    private_un.extend_from_slice(&tag_bytes((0x0011, 0x1010)));
+    private_un.extend_from_slice(b"UN");
+    private_un.extend_from_slice(&[0, 0]);
+    private_un.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    let item_payload = implicit_elem((0x0011, 0x1011), &[1, 0]);
+    private_un.extend_from_slice(&item_defined(&item_payload));
+    private_un.extend_from_slice(&tag_bytes(TAG_SEQ_DELIM));
+    private_un.extend_from_slice(&0u32.to_le_bytes());
+
+    let mut spec = ImageSpec::new("1.2.3.41", 1, 1, vec![9]);
+    spec.extra_elements = vec![private_un];
+    let image = parse_dicom(&image_bytes(&spec))
+        .expect("private UN undefined-length sequence must be accepted");
+    assert_eq!(image.frames[0].samples, vec![9]);
+}
+
+#[test]
+fn palette_color_and_modality_lut_sequence_are_rejected_with_reason() {
+    let mut palette = ImageSpec::new("1.2.3.42", 1, 1, vec![1]);
+    palette.extra_elements = vec![explicit_elem((0x0028, 0x0004), "CS", b"PALETTE COLOR")];
+    let err = parse_dicom(&image_bytes(&palette)).expect_err("PALETTE COLOR unsupported");
+    assert!(matches!(err, Error::Unsupported(_)), "error: {err:?}");
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("palette") || message.contains("photometric"),
+        "message: {message}"
+    );
+    assert!(message.contains("not supported") || message.contains("unsupported"));
+
+    let mut modality_lut = ImageSpec::new("1.2.3.43", 1, 1, vec![1]);
+    let lut_item = item_defined(&explicit_elem((0x0028, 0x3002), "US", &0u16.to_le_bytes()));
+    modality_lut.extra_elements = vec![sequence_explicit((0x0028, 0x3000), &[lut_item], false)];
+    let err = parse_dicom(&image_bytes(&modality_lut))
+        .expect_err("Modality LUT Sequence must be refused");
+    assert!(matches!(err, Error::Unsupported(_)), "error: {err:?}");
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("modality lut") && message.contains("not supported"),
+        "message: {message}"
+    );
+}
+
+#[test]
+fn enhanced_multiframe_without_top_level_geometry_reports_unsupported() {
+    let mut bytes = file_meta(TS_EXPLICIT_LE);
+    bytes.extend_from_slice(&explicit_elem(TAG_SERIES_UID, "UI", b"1.2.3.44"));
+    bytes.extend_from_slice(&explicit_elem(TAG_MODALITY, "CS", b"MR"));
+    bytes.extend_from_slice(&explicit_elem(TAG_ROWS, "US", &1u16.to_le_bytes()));
+    bytes.extend_from_slice(&explicit_elem(TAG_COLS, "US", &1u16.to_le_bytes()));
+    bytes.extend_from_slice(&explicit_elem(
+        TAG_BITS_ALLOCATED,
+        "US",
+        &16u16.to_le_bytes(),
+    ));
+    bytes.extend_from_slice(&explicit_elem(TAG_BITS_STORED, "US", &16u16.to_le_bytes()));
+    bytes.extend_from_slice(&explicit_elem(TAG_HIGH_BIT, "US", &15u16.to_le_bytes()));
+    bytes.extend_from_slice(&explicit_elem(
+        TAG_PIXEL_REPRESENTATION,
+        "US",
+        &0u16.to_le_bytes(),
+    ));
+    bytes.extend_from_slice(&explicit_elem(
+        TAG_SAMPLES_PER_PIXEL,
+        "US",
+        &1u16.to_le_bytes(),
+    ));
+    bytes.extend_from_slice(&explicit_elem(TAG_NUMBER_OF_FRAMES, "IS", b"2"));
+    bytes.extend_from_slice(&sequence_explicit(
+        (0x5200, 0x9230),
+        &[item_defined(&[])],
+        false,
+    ));
+    bytes.extend_from_slice(&explicit_elem(TAG_PIXEL_DATA, "OW", &[1, 0, 2, 0]));
+    let err = parse_dicom(&bytes).expect_err("enhanced multiframe must be refused clearly");
+    assert!(matches!(err, Error::Unsupported(_)), "error: {err:?}");
+    let message = err.to_string().to_lowercase();
+    assert!(
+        (message.contains("multi-frame") || message.contains("multiframe"))
+            && (message.contains("enhanced") || message.contains("not supported")),
+        "message: {message}"
+    );
+    assert!(
+        !message.contains("missing pixelspacing"),
+        "should not report missing PixelSpacing: {message}"
     );
 }
