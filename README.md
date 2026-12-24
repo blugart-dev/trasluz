@@ -8,10 +8,11 @@
 
 `voxel` is a small Rust medical-volume engine built from scratch: a DICOM
 Part 10 parser (Explicit/Implicit VR Little Endian, RLE Lossless, and JPEG
-Lossless Process 14 / Selection Value 1), geometry-aware series assembly, CPU
-axial/coronal/sagittal reslicing and MIP, window/level display, voxel probing,
-and deterministic 8-bit grayscale PNG output. It is both a library crate
-(`voxel`) and a command-line binary (`voxel`).
+Lossless Process 14 / Selection Value 1), geometry-aware series assembly
+including enhanced multi-frame CT/MR/PET functional groups and multi-volume
+splitting, CPU axial/coronal/sagittal reslicing and MIP, window/level display,
+voxel probing, and deterministic 8-bit grayscale PNG output. It is both a
+library crate (`voxel`) and a command-line binary (`voxel`).
 
 No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
 and `serde_json`. All repository tests generate synthetic DICOM bytes at run
@@ -54,6 +55,18 @@ Writes compact JSON to stdout:
   otherwise the typical (median) actual gap; deviations are warned about in
   aggregated warnings rather than one warning per gap.
 - Series are grouped by `SeriesInstanceUID` and listed in ascending UID order.
+- A source series that contains several volumes (for example enhanced MR with
+  multiple echoes/b-values/dimensions, or classic series that interleave
+  multi-echo, diffusion, or dynamic phases at the same slice positions) is
+  split into separately selectable volumes instead of being mixed or refused as
+  duplicate slices. Each split volume gets a stable derived UID
+  `<original-uid>#<16-hex-hash>` and an optional JSON `description` field
+  naming the distinguishing fields (echo, b-value, phase/acquisition,
+  orientation, frame type, non-spatial dimension values, and so on). A series
+  that produces only one volume keeps its original UID and omits `description`,
+  so existing classic output stays byte-identical. Selecting the original UID
+  of a split series reports that it was split and lists the selectable derived
+  UIDs.
 - `skipped` is always present and nothing is silently dropped. Every unusable
   file or series is reported while all usable series are still listed:
   - File-level entries have the form `{"file":"name","reason":"..."}` and cover
@@ -65,11 +78,17 @@ Writes compact JSON to stdout:
     structure are invalid. Photometric values other than MONOCHROME1/
     MONOCHROME2 (e.g. `PALETTE COLOR`) and images with a Modality LUT Sequence
     are skipped with clear unsupported reasons.
-  - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
-    parsed series refused during assembly for geometry/format reasons
-    (inconsistent orientation such as a mixed localizer, irregular in-plane
-    offsets that do not fit a single gantry-tilt shear, duplicates,
-    inconsistent spacing/dimensions/modality, multi-frame, etc.).
+   - Series-level entries have the form `{"uid":"...","reason":"..."}` and cover
+     parsed series refused during assembly for geometry/format reasons
+     (inconsistent orientation such as a mixed localizer, irregular in-plane
+     offsets that do not fit a single gantry-tilt shear, duplicate slices with
+     no distinguishing volume dimension, inconsistent
+     spacing/dimensions/modality, classic multi-frame files without per-frame
+     geometry, etc.). Legacy multi-frame objects without per-frame positions
+     (for example multi-frame ultrasound or XA) are skipped with a clear
+     unsupported multi-frame-without-positions reason. Enhanced multi-frame
+     objects with Shared/Per-Frame Functional Groups are supported (see
+     below).
   - `file` is the base file name inside `<dir>`. File-level entries are ordered
     by file name, followed by series-level entries ordered by UID. Directory
     entries (subdirectories) are reported as skipped files because scanning is
@@ -334,6 +353,58 @@ Every MCP error and result is sanitized so host filesystem paths at or above
 the root are rewritten relative (rooted at `.`). MCP sessions are single stdio
 clients; there is no authentication, TLS, or write tool.
 
+## Enhanced multi-frame and multi-volume series
+
+- Enhanced CT, MR, and PET multi-frame objects are parsed for every supported
+  transfer syntax (Explicit/Implicit VR Little Endian, RLE Lossless, JPEG
+  Lossless Process 14 / SV1). `SharedFunctionalGroupsSequence` `(5200,9229)`
+  is parsed once and `PerFrameFunctionalGroupsSequence` `(5200,9230)` per
+  frame, merging shared values first and letting per-frame values override
+  them field by field. `DimensionIndexSequence` `(0020,9222)` and
+  `DimensionOrganizationSequence` `(0020,9221)` describe the per-frame
+  dimension indices.
+- Functional group sequences read into per-frame metadata:
+  - `PixelMeasuresSequence` `(0028,9110)`: `PixelSpacing`, `SliceThickness`,
+    `SpacingBetweenSlices`.
+  - `PlanePositionSequence` `(0020,9113)`: `ImagePositionPatient`.
+  - `PlaneOrientationSequence` `(0020,9116)`: `ImageOrientationPatient`.
+  - `PixelValueTransformationSequence` `(0028,9145)`: `RescaleSlope`,
+    `RescaleIntercept`.
+  - `FrameVOILUTSequence` `(0028,9132)`: `WindowCenter`, `WindowWidth`
+    (exposed as per-frame window metadata; CLI `--window` and MCP
+    preset/auto-window selection are unchanged).
+  - `FrameContentSequence` `(0020,9111)` (dimension index values, stack ID,
+    in-stack position, temporal position), MR echo/diffusion/frame-type
+    sequences, and the corresponding top-level classic descriptors.
+- Per-frame geometry, rescale, and window are used for each frame independently:
+  probing, reslicing, and MIP apply the correct frame's slope/intercept and
+  position. The parser exposes one `FrameMetadata` entry per frame and
+  validates the `PerFrameFunctionalGroupsSequence` item count against
+  `NumberOfFrames`; a mismatch is a clear parse/unsupported error.
+- A series is split into separate selectable volumes by its distinguishing
+  fields: non-spatial dimension index values (excluding slice/in-stack
+  dimensions), orientation (for enhanced frames), frame/image type, echo,
+  b-value and diffusion gradient, inversion/trigger/frame-reference times,
+  acquisition/temporal/phase identifiers, and stack ID. Slice position is not
+  a split key. Split UIDs are stable `<original-uid>#<16-hex-hash>` and each
+  split volume carries a `description` of the fields that vary between
+  volumes. Classic series that interleave multi-echo, diffusion, or
+  dynamic/phase volumes at the same slice positions are split by the same
+  descriptors (orientation differences in classic files remain refused as
+  mixed orientations). True duplicate slices with no distinguishing
+  descriptor are still refused.
+- Legacy multi-frame files without per-frame positions (for example
+  multi-frame ultrasound or XA) are rejected/skipped with a clear
+  multi-frame-without-positions unsupported reason instead of being guessed
+  into a volume. Classic multi-frame files with only top-level geometry are
+  likewise refused by volume assembly.
+- Hostile functional group input is bounded and never panics: sequence
+  nesting is capped at 64 levels, per-frame count at 65,535, functional-group
+  items at 2,048 elements / 256 sequences, nested functional-group sequence
+  items at 16, dimension indices at 256, and decoded samples at 16,777,216.
+  Metadata-only directory scans validate functional-group structure and
+  frame metadata without decoding pixels.
+
 ## Geometry and rendering conventions
 
 - **Part 10 formats:** Explicit VR Little Endian
@@ -516,13 +587,17 @@ the CLI PNG pin test.
   32-bit pixels, no 32-bit float pixels. `MONOCHROME1` and `MONOCHROME2` are
   supported; `PALETTE COLOR`, RGB/YBR and other photometric values are refused
   with a clear reason. Modality LUT Sequence is refused (not silently ignored);
-  pixel padding values, VOI LUTs, and presentation LUTs are not implemented.
-  JPEG Lossless supports only single-component SOF3 streams; colour or
+  pixel padding values, VOI LUT data (the FrameVOILUT window center/width is
+  read as metadata only), and presentation LUTs are not implemented. JPEG
+  Lossless supports only single-component SOF3 streams; colour or
   multi-component streams are skipped with a clear reason.
-- **Multi-frame:** the parser decodes multi-frame uncompressed and RLE pixel
-  data, but volume assembly refuses files with more than one frame. Enhanced
-  multi-frame objects with per-frame/shared functional groups are rejected with
-  an explicit not-supported reason.
+- **Multi-frame:** enhanced multi-frame CT/MR/PET objects with shared and
+  per-frame functional groups are assembled frame-by-frame and split into
+  separate selectable volumes when their dimensions/geometry differ; legacy
+  multi-frame objects without per-frame positions (ultrasound/XA) are skipped
+  with a clear reason, and classic multi-frame files with only top-level
+  geometry are refused by volume assembly. The parser exposes at most 65,535
+  frames and 16,777,216 decoded samples per file.
 - **DICOM structure:** `DICOMDIR` is not interpreted (it is reported as a
   skipped file), there is no recursive directory traversal (subdirectories are
   reported as skipped file entries), no network services, no grouping across
@@ -562,7 +637,8 @@ the CLI PNG pin test.
 - **Robustness scope:** malformed inputs are bounds-checked and tests include
   every-prefix truncation, random bytes, deep nesting, oversized declarations,
   malformed RLE/JPEG, bad JPEG Huffman tables, truncated JPEG scans, JPEG/DICOM
-  dimension mismatches, and extreme dimensions. There has been no exhaustive
+  dimension mismatches, extreme dimensions, hostile/mismatched functional-group
+  sequences, and enhanced-file prefix truncation. There has been no exhaustive
   fuzzing campaign, formal verification, sanitizer run, 32-bit-platform test,
   or benchmark across many machines. Memory limits are fixed caps, not
   streaming; the release timings above are from one synthetic series and a

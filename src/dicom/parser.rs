@@ -52,6 +52,46 @@ pub struct Frame {
     pub samples: Vec<i32>,
 }
 
+/// Resolved per-frame geometry, rescale, window, and grouping metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameMetadata {
+    pub image_position: [f64; 3],
+    pub image_orientation: [f64; 6],
+    pub pixel_spacing_mm: [f64; 2],
+    pub slice_thickness_mm: Option<f64>,
+    pub spacing_between_slices_mm: Option<f64>,
+    pub rescale_slope: f64,
+    pub rescale_intercept: f64,
+    pub window_center: Option<f64>,
+    pub window_width: Option<f64>,
+    pub dimension_index_values: Vec<u32>,
+    pub stack_id: Option<String>,
+    pub in_stack_position: Option<u32>,
+    pub temporal_position_index: Option<u32>,
+    pub temporal_position_identifier: Option<String>,
+    pub acquisition_number: Option<String>,
+    pub effective_echo_time: Option<f64>,
+    pub echo_time: Option<f64>,
+    pub echo_numbers: Option<String>,
+    pub inversion_time: Option<f64>,
+    pub diffusion_b_value: Option<f64>,
+    pub diffusion_gradient_orientation: Option<[f64; 3]>,
+    pub frame_reference_time: Option<f64>,
+    pub trigger_time: Option<f64>,
+    pub cardiac_cycle_position: Option<String>,
+    pub frame_type: Vec<String>,
+    pub image_type: Vec<String>,
+}
+
+/// One entry of the Enhanced DICOM DimensionIndexSequence (0020,9222).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DimensionIndexDefinition {
+    pub organization_uid: Option<String>,
+    pub dimension_index_pointer: Option<(u16, u16)>,
+    pub functional_group_pointer: Option<(u16, u16)>,
+    pub label: Option<String>,
+}
+
 /// Parsed DICOM image object with geometry, rescale, and decoded pixel frames.
 #[derive(Debug, Clone)]
 pub struct DicomImage {
@@ -75,6 +115,12 @@ pub struct DicomImage {
     pub slice_thickness_mm: Option<f64>,
     pub instance_number: Option<i32>,
     pub monochrome1: bool,
+    pub window_center: Option<f64>,
+    pub window_width: Option<f64>,
+    pub frame_metadata: Vec<FrameMetadata>,
+    pub dimension_indices: Vec<DimensionIndexDefinition>,
+    pub enhanced_multiframe: bool,
+    pub series_description: Option<String>,
     pub frames: Vec<Frame>,
 }
 
@@ -98,12 +144,47 @@ const TAG_HIGH_BIT: Tag = (0x0028, 0x0102);
 const TAG_PIXEL_REPRESENTATION: Tag = (0x0028, 0x0103);
 const TAG_RESCALE_INTERCEPT: Tag = (0x0028, 0x1052);
 const TAG_RESCALE_SLOPE: Tag = (0x0028, 0x1053);
+const TAG_WINDOW_CENTER: Tag = (0x0028, 0x1050);
+const TAG_WINDOW_WIDTH: Tag = (0x0028, 0x1051);
 const TAG_SPACING_BETWEEN_SLICES: Tag = (0x0018, 0x0088);
 const TAG_SLICE_THICKNESS: Tag = (0x0018, 0x0050);
+const TAG_SERIES_DESCRIPTION: Tag = (0x0008, 0x103E);
+const TAG_IMAGE_TYPE: Tag = (0x0008, 0x0008);
+const TAG_FRAME_TYPE: Tag = (0x0008, 0x9007);
+const TAG_ECHO_TIME: Tag = (0x0018, 0x0081);
+const TAG_INVERSION_TIME: Tag = (0x0018, 0x0082);
+const TAG_ECHO_NUMBERS: Tag = (0x0018, 0x0086);
+const TAG_TRIGGER_TIME: Tag = (0x0018, 0x1060);
+const TAG_EFFECTIVE_ECHO_TIME: Tag = (0x0018, 0x9082);
+const TAG_DIFFUSION_B_VALUE: Tag = (0x0018, 0x9087);
+const TAG_DIFFUSION_GRADIENT_ORIENTATION: Tag = (0x0018, 0x9089);
+const TAG_CARDIAC_CYCLE_POSITION: Tag = (0x0018, 0x9116);
+const TAG_ACQUISITION_NUMBER: Tag = (0x0020, 0x0012);
+const TAG_TEMPORAL_POSITION_IDENTIFIER: Tag = (0x0020, 0x0100);
+const TAG_STACK_ID: Tag = (0x0020, 0x9056);
+const TAG_IN_STACK_POSITION_NUMBER: Tag = (0x0020, 0x9057);
+const TAG_TEMPORAL_POSITION_INDEX: Tag = (0x0020, 0x9128);
+const TAG_DIMENSION_INDEX_VALUES: Tag = (0x0020, 0x9157);
+const TAG_DIMENSION_ORGANIZATION_UID: Tag = (0x0020, 0x9164);
+const TAG_DIMENSION_INDEX_POINTER: Tag = (0x0020, 0x9165);
+const TAG_FUNCTIONAL_GROUP_POINTER: Tag = (0x0020, 0x9167);
+const TAG_DIMENSION_ORGANIZATION_SEQUENCE: Tag = (0x0020, 0x9221);
+const TAG_DIMENSION_INDEX_SEQUENCE: Tag = (0x0020, 0x9222);
+const TAG_DIMENSION_DESCRIPTION_LABEL: Tag = (0x0020, 0x9438);
+const TAG_FRAME_REFERENCE_TIME: Tag = (0x0054, 0x1300);
 const TAG_PIXEL_DATA: Tag = (0x7FE0, 0x0010);
 const TAG_MODALITY_LUT_SEQUENCE: Tag = (0x0028, 0x3000);
 const TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE: Tag = (0x5200, 0x9229);
 const TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE: Tag = (0x5200, 0x9230);
+const TAG_MR_ECHO_SEQUENCE: Tag = (0x0018, 0x9114);
+const TAG_MR_DIFFUSION_SEQUENCE: Tag = (0x0018, 0x9117);
+const TAG_MR_IMAGE_FRAME_TYPE_SEQUENCE: Tag = (0x0018, 0x9226);
+const TAG_FRAME_CONTENT_SEQUENCE: Tag = (0x0020, 0x9111);
+const TAG_PLANE_POSITION_SEQUENCE: Tag = (0x0020, 0x9113);
+const TAG_PLANE_ORIENTATION_SEQUENCE: Tag = (0x0020, 0x9116);
+const TAG_PIXEL_MEASURES_SEQUENCE: Tag = (0x0028, 0x9110);
+const TAG_FRAME_VOI_LUT_SEQUENCE: Tag = (0x0028, 0x9132);
+const TAG_PIXEL_VALUE_TRANSFORMATION_SEQUENCE: Tag = (0x0028, 0x9145);
 
 const UNDEFINED_LENGTH: u32 = 0xFFFF_FFFF;
 const TAG_ITEM: Tag = (0xFFFE, 0xE000);
@@ -113,6 +194,9 @@ const MAX_SEQUENCE_DEPTH: usize = 64;
 const MAX_DECODED_SAMPLES: usize = 16 * 1024 * 1024;
 const MAX_FRAMES: usize = 65_535;
 const MAX_RLE_FRAGMENTS: usize = 65_536;
+const MAX_FG_ELEMENTS_PER_ITEM: usize = 2048;
+const MAX_FG_SEQUENCES_PER_ITEM: usize = 256;
+const MAX_DIMENSION_INDICES: usize = 256;
 
 #[derive(Debug)]
 struct Header {
@@ -299,6 +383,112 @@ fn decode_optional_ds(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
     Ok(Some(values[0]))
 }
 
+fn decode_optional_text(value: &[u8], name: &str) -> Result<Option<String>, Error> {
+    let text = decode_text(value)?;
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let _ = name;
+    Ok(Some(text))
+}
+
+fn decode_multi_text(value: &[u8], name: &str) -> Result<Vec<String>, Error> {
+    let text = decode_text(value)?;
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut values = Vec::new();
+    for part in text.split('\\') {
+        let part = part.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+        if part.is_empty() {
+            return Err(parse_error(format!("{name} contains an empty value")));
+        }
+        values.push(part.to_string());
+    }
+    Ok(values)
+}
+
+fn decode_at(value: &[u8], name: &str) -> Result<(u16, u16), Error> {
+    if value.len() != 4 {
+        return Err(parse_error(format!(
+            "{name} must have length 4 bytes, found {}",
+            value.len()
+        )));
+    }
+    Ok((
+        u16::from_le_bytes([value[0], value[1]]),
+        u16::from_le_bytes([value[2], value[3]]),
+    ))
+}
+
+fn decode_u32_list(value: &[u8], name: &str) -> Result<Vec<u32>, Error> {
+    if !value.len().is_multiple_of(4) {
+        return Err(parse_error(format!(
+            "{name} length {} is not a multiple of 4",
+            value.len()
+        )));
+    }
+    let mut values = Vec::with_capacity(value.len() / 4);
+    let (chunks, _) = value.as_chunks::<4>();
+    for chunk in chunks {
+        values.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Ok(values)
+}
+
+fn decode_single_u32(value: &[u8], name: &str) -> Result<u32, Error> {
+    if value.len() == 4 {
+        return Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
+    }
+    let text = decode_text(value)?;
+    text.parse::<u32>()
+        .map_err(|_| parse_error(format!("invalid {name} '{text}'")))
+}
+
+fn decode_f64_value(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
+    let parsed = if value.len() == 8 {
+        let number = f64::from_le_bytes([
+            value[0], value[1], value[2], value[3], value[4], value[5], value[6], value[7],
+        ]);
+        if !number.is_finite() {
+            return Err(parse_error(format!("{name} contains a non-finite number")));
+        }
+        Some(number)
+    } else if value.len() == 4 {
+        let number = f32::from_le_bytes([value[0], value[1], value[2], value[3]]);
+        if !number.is_finite() {
+            return Err(parse_error(format!("{name} contains a non-finite number")));
+        }
+        Some(f64::from(number))
+    } else {
+        decode_optional_ds(value, name)?
+    };
+    Ok(parsed)
+}
+
+fn decode_vec3_f64(value: &[u8], name: &str) -> Result<Option<[f64; 3]>, Error> {
+    if value.len() == 24 {
+        let mut out = [0.0_f64; 3];
+        let (chunks, _) = value.as_chunks::<8>();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let number = f64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            if !number.is_finite() {
+                return Err(parse_error(format!("{name} contains a non-finite number")));
+            }
+            out[index] = number;
+        }
+        return Ok(Some(out));
+    }
+    let text = decode_text(value)?;
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let values = decode_ds_list(value, 3, name)?;
+    Ok(Some([values[0], values[1], values[2]]))
+}
+
 fn decode_us(value: &[u8], name: &str) -> Result<u16, Error> {
     if value.len() != 2 {
         return Err(parse_error(format!(
@@ -383,9 +573,84 @@ struct RawFields {
     slice_thickness: Option<f64>,
     instance_number: Option<i32>,
     photometric_interpretation: Option<String>,
+    series_description: Option<String>,
+    shared_functional_groups: Option<FunctionalGroup>,
+    per_frame_functional_groups: Vec<FunctionalGroup>,
+    dimension_indices: Vec<DimensionIndexDefinition>,
+    dimension_organization_uids: Vec<String>,
+    top_descriptors: FunctionalGroup,
     has_modality_lut_sequence: bool,
     has_enhanced_functional_groups: bool,
+    seen_per_frame_functional_groups: bool,
     pixel_data: Option<PixelDataRaw>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FunctionalGroup {
+    pixel_spacing: Option<[f64; 2]>,
+    image_position: Option<[f64; 3]>,
+    image_orientation: Option<[f64; 6]>,
+    rescale_slope: Option<f64>,
+    rescale_intercept: Option<f64>,
+    spacing_between_slices: Option<f64>,
+    slice_thickness: Option<f64>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    dimension_index_values: Option<Vec<u32>>,
+    stack_id: Option<String>,
+    in_stack_position: Option<u32>,
+    temporal_position_index: Option<u32>,
+    temporal_position_identifier: Option<String>,
+    acquisition_number: Option<String>,
+    effective_echo_time: Option<f64>,
+    echo_time: Option<f64>,
+    echo_numbers: Option<String>,
+    inversion_time: Option<f64>,
+    diffusion_b_value: Option<f64>,
+    diffusion_gradient_orientation: Option<[f64; 3]>,
+    frame_reference_time: Option<f64>,
+    trigger_time: Option<f64>,
+    cardiac_cycle_position: Option<String>,
+    frame_type: Option<Vec<String>>,
+    image_type: Option<Vec<String>>,
+}
+
+impl FunctionalGroup {
+    fn overlay_from(&mut self, other: FunctionalGroup) {
+        macro_rules! overlay {
+            ($($field:ident),* $(,)?) => {
+                $(if other.$field.is_some() { self.$field = other.$field; })*
+            };
+        }
+        overlay!(
+            pixel_spacing,
+            image_position,
+            image_orientation,
+            rescale_slope,
+            rescale_intercept,
+            spacing_between_slices,
+            slice_thickness,
+            window_center,
+            window_width,
+            dimension_index_values,
+            stack_id,
+            in_stack_position,
+            temporal_position_index,
+            temporal_position_identifier,
+            acquisition_number,
+            effective_echo_time,
+            echo_time,
+            echo_numbers,
+            inversion_time,
+            diffusion_b_value,
+            diffusion_gradient_orientation,
+            frame_reference_time,
+            trigger_time,
+            cardiac_cycle_position,
+            frame_type,
+            image_type,
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -419,8 +684,15 @@ impl RawFields {
             slice_thickness: None,
             instance_number: None,
             photometric_interpretation: None,
+            series_description: None,
+            shared_functional_groups: None,
+            per_frame_functional_groups: Vec::new(),
+            dimension_indices: Vec::new(),
+            dimension_organization_uids: Vec::new(),
+            top_descriptors: FunctionalGroup::default(),
             has_modality_lut_sequence: false,
             has_enhanced_functional_groups: false,
+            seen_per_frame_functional_groups: false,
             pixel_data: None,
         }
     }
@@ -638,6 +910,78 @@ fn parse_defined_element(
                 "PixelData",
             )?;
         }
+        TAG_SERIES_DESCRIPTION => {
+            let text = decode_text(value)?;
+            if !text.is_empty() {
+                fields.series_description = Some(text);
+            }
+        }
+        TAG_WINDOW_CENTER => {
+            fields.top_descriptors.window_center = decode_optional_ds(value, "WindowCenter")?;
+        }
+        TAG_WINDOW_WIDTH => {
+            fields.top_descriptors.window_width = decode_optional_ds(value, "WindowWidth")?;
+        }
+        TAG_IMAGE_TYPE => {
+            fields.top_descriptors.image_type = Some(decode_multi_text(value, "ImageType")?);
+        }
+        TAG_FRAME_TYPE => {
+            fields.top_descriptors.frame_type = Some(decode_multi_text(value, "FrameType")?);
+        }
+        TAG_ECHO_TIME => {
+            fields.top_descriptors.echo_time = decode_optional_ds(value, "EchoTime")?;
+        }
+        TAG_EFFECTIVE_ECHO_TIME => {
+            fields.top_descriptors.effective_echo_time =
+                decode_optional_ds(value, "EffectiveEchoTime")?;
+        }
+        TAG_ECHO_NUMBERS => {
+            fields.top_descriptors.echo_numbers = decode_optional_text(value, "EchoNumbers")?;
+        }
+        TAG_INVERSION_TIME => {
+            fields.top_descriptors.inversion_time = decode_optional_ds(value, "InversionTime")?;
+        }
+        TAG_DIFFUSION_B_VALUE => {
+            fields.top_descriptors.diffusion_b_value = decode_f64_value(value, "DiffusionBValue")?;
+        }
+        TAG_DIFFUSION_GRADIENT_ORIENTATION => {
+            fields.top_descriptors.diffusion_gradient_orientation =
+                decode_vec3_f64(value, "DiffusionGradientOrientation")?;
+        }
+        TAG_ACQUISITION_NUMBER => {
+            fields.top_descriptors.acquisition_number =
+                decode_optional_text(value, "AcquisitionNumber")?;
+        }
+        TAG_TEMPORAL_POSITION_IDENTIFIER => {
+            fields.top_descriptors.temporal_position_identifier =
+                decode_optional_text(value, "TemporalPositionIdentifier")?;
+        }
+        TAG_TEMPORAL_POSITION_INDEX => {
+            fields.top_descriptors.temporal_position_index =
+                Some(decode_single_u32(value, "TemporalPositionIndex")?);
+        }
+        TAG_STACK_ID => {
+            fields.top_descriptors.stack_id = decode_optional_text(value, "StackID")?;
+        }
+        TAG_IN_STACK_POSITION_NUMBER => {
+            fields.top_descriptors.in_stack_position =
+                Some(decode_single_u32(value, "InStackPositionNumber")?);
+        }
+        TAG_DIMENSION_INDEX_VALUES => {
+            fields.top_descriptors.dimension_index_values =
+                Some(decode_u32_list(value, "DimensionIndexValues")?);
+        }
+        TAG_FRAME_REFERENCE_TIME => {
+            fields.top_descriptors.frame_reference_time =
+                decode_f64_value(value, "FrameReferenceTime")?;
+        }
+        TAG_TRIGGER_TIME => {
+            fields.top_descriptors.trigger_time = decode_optional_ds(value, "TriggerTime")?;
+        }
+        TAG_CARDIAC_CYCLE_POSITION => {
+            fields.top_descriptors.cardiac_cycle_position =
+                decode_optional_text(value, "CardiacCyclePosition")?;
+        }
         _ => {}
     }
     Ok(())
@@ -746,6 +1090,17 @@ fn skip_element(
             header.tag.0, header.tag.1
         )));
     }
+    skip_value_after_header(data, pos, bound, implicit, depth, &header)
+}
+
+fn skip_value_after_header(
+    data: &[u8],
+    pos: &mut usize,
+    bound: usize,
+    implicit: bool,
+    depth: usize,
+    header: &Header,
+) -> Result<(), Error> {
     let explicit_sq = !implicit && header.vr == Some(*b"SQ");
     if explicit_sq {
         if header.length == UNDEFINED_LENGTH {
@@ -768,11 +1123,7 @@ fn skip_element(
             }
             Ok(())
         }
-    } else if implicit && header.length == UNDEFINED_LENGTH {
-        skip_sequence(data, pos, bound, true, depth + 1, true)
-    } else if !implicit && header.vr == Some(*b"UN") && header.length == UNDEFINED_LENGTH {
-        // Legal private UN element with undefined length: contents are an
-        // Implicit VR Little Endian sequence.
+    } else if (implicit || header.vr == Some(*b"UN")) && header.length == UNDEFINED_LENGTH {
         skip_sequence(data, pos, bound, true, depth + 1, true)
     } else if header.length == UNDEFINED_LENGTH {
         Err(parse_error(format!(
@@ -861,6 +1212,438 @@ fn skip_sequence(
             }
         }
     }
+}
+
+const MAX_NESTED_FG_ITEMS: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct SequenceContext {
+    bound: usize,
+    depth: usize,
+    implicit: bool,
+    max_items: usize,
+}
+
+fn is_functional_group_field_sequence(tag: Tag) -> bool {
+    matches!(
+        tag,
+        TAG_PIXEL_MEASURES_SEQUENCE
+            | TAG_PLANE_POSITION_SEQUENCE
+            | TAG_PLANE_ORIENTATION_SEQUENCE
+            | TAG_PIXEL_VALUE_TRANSFORMATION_SEQUENCE
+            | TAG_FRAME_VOI_LUT_SEQUENCE
+            | TAG_FRAME_CONTENT_SEQUENCE
+            | TAG_MR_ECHO_SEQUENCE
+            | TAG_MR_DIFFUSION_SEQUENCE
+            | TAG_MR_IMAGE_FRAME_TYPE_SEQUENCE
+    )
+}
+
+fn is_top_level_sequence_tag(tag: Tag) -> bool {
+    matches!(
+        tag,
+        TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE
+            | TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE
+            | TAG_DIMENSION_INDEX_SEQUENCE
+            | TAG_DIMENSION_ORGANIZATION_SEQUENCE
+    )
+}
+
+fn parse_sequence_items<T>(
+    data: &[u8],
+    pos: &mut usize,
+    ctx: SequenceContext,
+    undefined: bool,
+    mut parse_item: impl FnMut(&[u8], &mut usize, Option<usize>, SequenceContext) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
+    if ctx.depth > MAX_SEQUENCE_DEPTH {
+        return Err(parse_error(format!(
+            "sequence nesting depth exceeds maximum of {MAX_SEQUENCE_DEPTH}"
+        )));
+    }
+    let mut items = Vec::new();
+    loop {
+        if *pos == ctx.bound {
+            if undefined {
+                return Err(parse_error(
+                    "unterminated undefined-length sequence: missing sequence delimitation item (FFFE,E0DD)",
+                ));
+            }
+            return Ok(items);
+        }
+        if *pos > ctx.bound || ctx.bound.saturating_sub(*pos) < 8 {
+            return Err(parse_error("truncated sequence: incomplete item header"));
+        }
+        let tag = peek_tag(data, *pos, ctx.bound)?;
+        if tag == TAG_SEQ_DELIM {
+            let _ = read_tag(data, pos, ctx.bound)?;
+            let length = read_u32(data, pos, ctx.bound)?;
+            if !undefined {
+                return Err(parse_error(
+                    "sequence delimitation item (FFFE,E0DD) is not allowed inside a defined-length sequence",
+                ));
+            }
+            if length != 0 {
+                return Err(parse_error(
+                    "sequence delimitation item (FFFE,E0DD) must have length 0",
+                ));
+            }
+            return Ok(items);
+        }
+        if tag != TAG_ITEM {
+            return Err(parse_error(format!(
+                "expected sequence item tag (FFFE,E000), found ({:04X},{:04X})",
+                tag.0, tag.1
+            )));
+        }
+        let _ = read_tag(data, pos, ctx.bound)?;
+        let length = read_u32(data, pos, ctx.bound)?;
+        if items.len() >= ctx.max_items {
+            return Err(parse_error(format!(
+                "sequence item count exceeds the limit of {}",
+                ctx.max_items
+            )));
+        }
+        if length == UNDEFINED_LENGTH {
+            let item = parse_item(data, pos, None, ctx)?;
+            items.push(item);
+        } else {
+            let item_len = checked_item_len(length, "sequence item")?;
+            let item_end = pos
+                .checked_add(item_len)
+                .ok_or_else(|| parse_error("sequence item length overflow"))?;
+            if item_end > ctx.bound || item_end > data.len() {
+                return Err(parse_error(
+                    "sequence item length exceeds enclosing sequence bounds",
+                ));
+            }
+            let mut item_pos = *pos;
+            let item = parse_item(data, &mut item_pos, Some(item_end), ctx)?;
+            if item_pos != item_end {
+                return Err(parse_error(
+                    "item elements do not fill the declared item length",
+                ));
+            }
+            *pos = item_end;
+            items.push(item);
+        }
+    }
+}
+
+fn parse_sequence_from_header<T>(
+    data: &[u8],
+    pos: &mut usize,
+    header: &Header,
+    ctx: SequenceContext,
+    parse_item: impl FnMut(&[u8], &mut usize, Option<usize>, SequenceContext) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
+    let seq_implicit = if ctx.implicit {
+        true
+    } else {
+        match header.vr {
+            Some(vr) if vr == *b"SQ" => false,
+            Some(vr) if vr == *b"UN" => true,
+            Some(vr) => {
+                return Err(parse_error(format!(
+                    "unexpected VR {} for sequence tag ({:04X},{:04X})",
+                    String::from_utf8_lossy(&vr),
+                    header.tag.0,
+                    header.tag.1
+                )));
+            }
+            None => true,
+        }
+    };
+    let seq_ctx = SequenceContext {
+        bound: ctx.bound,
+        depth: ctx.depth,
+        implicit: seq_implicit,
+        max_items: ctx.max_items,
+    };
+    if header.length == UNDEFINED_LENGTH {
+        parse_sequence_items(data, pos, seq_ctx, true, parse_item)
+    } else {
+        let len = checked_item_len(header.length, "sequence value")?;
+        let value_end = pos
+            .checked_add(len)
+            .ok_or_else(|| parse_error("sequence value length overflow"))?;
+        if value_end > ctx.bound || value_end > data.len() {
+            return Err(parse_error(
+                "sequence value length exceeds enclosing element bounds",
+            ));
+        }
+        let bounded = SequenceContext {
+            bound: value_end,
+            ..seq_ctx
+        };
+        let items = parse_sequence_items(data, pos, bounded, false, parse_item)?;
+        if *pos != value_end {
+            return Err(parse_error(
+                "sequence items do not fill the declared sequence length",
+            ));
+        }
+        Ok(items)
+    }
+}
+
+fn next_item_header(
+    data: &[u8],
+    pos: &mut usize,
+    item_end: Option<usize>,
+    ctx: SequenceContext,
+    what: &str,
+) -> Result<Option<Header>, Error> {
+    if let Some(end) = item_end {
+        if *pos == end {
+            return Ok(None);
+        }
+        if *pos > end {
+            return Err(parse_error(format!(
+                "{what} item overran its declared length"
+            )));
+        }
+        if end.saturating_sub(*pos) < 4 {
+            return Err(parse_error(format!(
+                "truncated element tag inside {what} item"
+            )));
+        }
+        let tag = peek_tag(data, *pos, end)?;
+        if tag.0 == 0xFFFE {
+            return Err(parse_error(format!(
+                "unexpected delimiter/item tag ({:04X},{:04X}) inside {what} item",
+                tag.0, tag.1
+            )));
+        }
+        let header = read_header(data, pos, end, !ctx.implicit)?;
+        return Ok(Some(header));
+    }
+    if *pos >= ctx.bound {
+        return Err(parse_error(
+            "unterminated undefined-length sequence item: missing item delimitation item (FFFE,E00D)",
+        ));
+    }
+    if ctx.bound.saturating_sub(*pos) < 8 {
+        return Err(parse_error(
+            "truncated undefined-length sequence item: incomplete header",
+        ));
+    }
+    let tag = peek_tag(data, *pos, ctx.bound)?;
+    if tag == TAG_ITEM_DELIM {
+        let _ = read_tag(data, pos, ctx.bound)?;
+        let length = read_u32(data, pos, ctx.bound)?;
+        if length != 0 {
+            return Err(parse_error(
+                "item delimitation item (FFFE,E00D) must have length 0",
+            ));
+        }
+        return Ok(None);
+    }
+    if tag == TAG_SEQ_DELIM {
+        return Err(parse_error(
+            "unexpected sequence delimitation item (FFFE,E0DD) inside an undefined-length item",
+        ));
+    }
+    if tag == TAG_ITEM {
+        return Err(parse_error(
+            "unexpected item tag (FFFE,E000) inside an undefined-length item",
+        ));
+    }
+    let header = read_header(data, pos, ctx.bound, !ctx.implicit)?;
+    Ok(Some(header))
+}
+
+fn apply_fg_element(fg: &mut FunctionalGroup, header: &Header, value: &[u8]) -> Result<(), Error> {
+    match header.tag {
+        TAG_PIXEL_SPACING => {
+            let values = decode_ds_list(value, 2, "Frame PixelSpacing")?;
+            fg.pixel_spacing = Some([values[0], values[1]]);
+        }
+        TAG_IPP => {
+            let values = decode_ds_list(value, 3, "Frame ImagePositionPatient")?;
+            fg.image_position = Some([values[0], values[1], values[2]]);
+        }
+        TAG_IOP => {
+            let values = decode_ds_list(value, 6, "Frame ImageOrientationPatient")?;
+            fg.image_orientation = Some([
+                values[0], values[1], values[2], values[3], values[4], values[5],
+            ]);
+        }
+        TAG_RESCALE_SLOPE => {
+            fg.rescale_slope = decode_optional_ds(value, "Frame RescaleSlope")?;
+        }
+        TAG_RESCALE_INTERCEPT => {
+            fg.rescale_intercept = decode_optional_ds(value, "Frame RescaleIntercept")?;
+        }
+        TAG_SPACING_BETWEEN_SLICES => {
+            fg.spacing_between_slices = decode_optional_ds(value, "Frame SpacingBetweenSlices")?;
+        }
+        TAG_SLICE_THICKNESS => {
+            fg.slice_thickness = decode_optional_ds(value, "Frame SliceThickness")?;
+        }
+        TAG_WINDOW_CENTER => {
+            fg.window_center = decode_optional_ds(value, "Frame WindowCenter")?;
+        }
+        TAG_WINDOW_WIDTH => {
+            fg.window_width = decode_optional_ds(value, "Frame WindowWidth")?;
+        }
+        TAG_DIMENSION_INDEX_VALUES => {
+            fg.dimension_index_values = Some(decode_u32_list(value, "DimensionIndexValues")?);
+        }
+        TAG_STACK_ID => {
+            fg.stack_id = decode_optional_text(value, "StackID")?;
+        }
+        TAG_IN_STACK_POSITION_NUMBER => {
+            let position = decode_single_u32(value, "InStackPositionNumber")?;
+            fg.in_stack_position = Some(position);
+        }
+        TAG_TEMPORAL_POSITION_INDEX => {
+            let index = decode_single_u32(value, "TemporalPositionIndex")?;
+            fg.temporal_position_index = Some(index);
+        }
+        TAG_TEMPORAL_POSITION_IDENTIFIER => {
+            fg.temporal_position_identifier =
+                decode_optional_text(value, "TemporalPositionIdentifier")?;
+        }
+        TAG_ACQUISITION_NUMBER => {
+            fg.acquisition_number = decode_optional_text(value, "AcquisitionNumber")?;
+        }
+        TAG_EFFECTIVE_ECHO_TIME => {
+            fg.effective_echo_time = decode_optional_ds(value, "EffectiveEchoTime")?;
+        }
+        TAG_ECHO_TIME => {
+            fg.echo_time = decode_optional_ds(value, "EchoTime")?;
+        }
+        TAG_ECHO_NUMBERS => {
+            fg.echo_numbers = decode_optional_text(value, "EchoNumbers")?;
+        }
+        TAG_INVERSION_TIME => {
+            fg.inversion_time = decode_optional_ds(value, "InversionTime")?;
+        }
+        TAG_DIFFUSION_B_VALUE => {
+            fg.diffusion_b_value = decode_f64_value(value, "DiffusionBValue")?;
+        }
+        TAG_DIFFUSION_GRADIENT_ORIENTATION => {
+            fg.diffusion_gradient_orientation =
+                decode_vec3_f64(value, "DiffusionGradientOrientation")?;
+        }
+        TAG_FRAME_REFERENCE_TIME => {
+            fg.frame_reference_time = decode_f64_value(value, "FrameReferenceTime")?;
+        }
+        TAG_TRIGGER_TIME => {
+            fg.trigger_time = decode_optional_ds(value, "TriggerTime")?;
+        }
+        TAG_CARDIAC_CYCLE_POSITION => {
+            fg.cardiac_cycle_position = decode_optional_text(value, "CardiacCyclePosition")?;
+        }
+        TAG_FRAME_TYPE => {
+            fg.frame_type = Some(decode_multi_text(value, "FrameType")?);
+        }
+        TAG_IMAGE_TYPE => {
+            fg.image_type = Some(decode_multi_text(value, "ImageType")?);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn parse_fg_item(
+    data: &[u8],
+    pos: &mut usize,
+    item_end: Option<usize>,
+    ctx: SequenceContext,
+) -> Result<FunctionalGroup, Error> {
+    let mut fg = FunctionalGroup::default();
+    let mut element_count = 0usize;
+    let mut sequence_count = 0usize;
+    while let Some(header) = next_item_header(data, pos, item_end, ctx, "functional group")? {
+        element_count += 1;
+        if element_count > MAX_FG_ELEMENTS_PER_ITEM {
+            return Err(parse_error(format!(
+                "functional group item exceeds the limit of {MAX_FG_ELEMENTS_PER_ITEM} elements"
+            )));
+        }
+        if is_functional_group_field_sequence(header.tag) {
+            sequence_count += 1;
+            if sequence_count > MAX_FG_SEQUENCES_PER_ITEM {
+                return Err(parse_error(format!(
+                    "functional group item exceeds the limit of {MAX_FG_SEQUENCES_PER_ITEM} sequences"
+                )));
+            }
+            let nested_ctx = SequenceContext {
+                depth: ctx.depth + 1,
+                max_items: MAX_NESTED_FG_ITEMS,
+                ..ctx
+            };
+            let items = parse_sequence_from_header(data, pos, &header, nested_ctx, parse_fg_item)?;
+            for item in items {
+                fg.overlay_from(item);
+            }
+            continue;
+        }
+        if header.length == UNDEFINED_LENGTH || (!ctx.implicit && header.vr == Some(*b"SQ")) {
+            skip_value_after_header(data, pos, ctx.bound, ctx.implicit, ctx.depth, &header)?;
+            continue;
+        }
+        let len = checked_item_len(header.length, "functional group element")?;
+        let value = read_bytes(data, pos, len, ctx.bound)?;
+        apply_fg_element(&mut fg, &header, value)?;
+    }
+    Ok(fg)
+}
+
+fn parse_dimension_index_item(
+    data: &[u8],
+    pos: &mut usize,
+    item_end: Option<usize>,
+    ctx: SequenceContext,
+) -> Result<DimensionIndexDefinition, Error> {
+    let mut definition = DimensionIndexDefinition::default();
+    while let Some(header) = next_item_header(data, pos, item_end, ctx, "DimensionIndexSequence")? {
+        if header.length == UNDEFINED_LENGTH || (!ctx.implicit && header.vr == Some(*b"SQ")) {
+            skip_value_after_header(data, pos, ctx.bound, ctx.implicit, ctx.depth, &header)?;
+            continue;
+        }
+        let len = checked_item_len(header.length, "dimension index element")?;
+        let value = read_bytes(data, pos, len, ctx.bound)?;
+        match header.tag {
+            TAG_DIMENSION_DESCRIPTION_LABEL => {
+                definition.label = decode_optional_text(value, "DimensionDescriptionLabel")?;
+            }
+            TAG_DIMENSION_INDEX_POINTER => {
+                definition.dimension_index_pointer =
+                    Some(decode_at(value, "DimensionIndexPointer")?);
+            }
+            TAG_FUNCTIONAL_GROUP_POINTER => {
+                definition.functional_group_pointer =
+                    Some(decode_at(value, "FunctionalGroupPointer")?);
+            }
+            _ => {}
+        }
+    }
+    Ok(definition)
+}
+
+fn parse_dimension_organization_item(
+    data: &[u8],
+    pos: &mut usize,
+    item_end: Option<usize>,
+    ctx: SequenceContext,
+) -> Result<String, Error> {
+    let mut organization_uid = String::new();
+    while let Some(header) =
+        next_item_header(data, pos, item_end, ctx, "DimensionOrganizationSequence")?
+    {
+        if header.length == UNDEFINED_LENGTH || (!ctx.implicit && header.vr == Some(*b"SQ")) {
+            skip_value_after_header(data, pos, ctx.bound, ctx.implicit, ctx.depth, &header)?;
+            continue;
+        }
+        let len = checked_item_len(header.length, "dimension organization element")?;
+        let value = read_bytes(data, pos, len, ctx.bound)?;
+        if header.tag == TAG_DIMENSION_ORGANIZATION_UID {
+            organization_uid = decode_text(value)?;
+        }
+    }
+    Ok(organization_uid)
 }
 
 fn parse_encapsulated_pixel_data(
@@ -980,6 +1763,78 @@ fn parse_dataset(data: &[u8], start: usize, implicit: bool) -> Result<RawFields,
         {
             fields.has_enhanced_functional_groups = true;
         }
+        if header.tag == TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE {
+            fields.seen_per_frame_functional_groups = true;
+        }
+        if is_top_level_sequence_tag(header.tag) {
+            let (max_items, what) = match header.tag {
+                TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE => (1, "SharedFunctionalGroupsSequence"),
+                TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE => {
+                    (MAX_FRAMES, "PerFrameFunctionalGroupsSequence")
+                }
+                TAG_DIMENSION_INDEX_SEQUENCE => (MAX_DIMENSION_INDICES, "DimensionIndexSequence"),
+                _ => (MAX_DIMENSION_INDICES, "DimensionOrganizationSequence"),
+            };
+            let ctx = SequenceContext {
+                bound: data.len(),
+                depth: 1,
+                implicit,
+                max_items,
+            };
+            match header.tag {
+                TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE => {
+                    if fields.shared_functional_groups.is_some() {
+                        return Err(parse_error(
+                            "duplicate SharedFunctionalGroupsSequence (5200,9229)",
+                        ));
+                    }
+                    let mut items =
+                        parse_sequence_from_header(data, &mut pos, &header, ctx, parse_fg_item)?;
+                    fields.shared_functional_groups = items.pop();
+                }
+                TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE => {
+                    if !fields.per_frame_functional_groups.is_empty() {
+                        return Err(parse_error(
+                            "duplicate PerFrameFunctionalGroupsSequence (5200,9230)",
+                        ));
+                    }
+                    fields.per_frame_functional_groups =
+                        parse_sequence_from_header(data, &mut pos, &header, ctx, parse_fg_item)?;
+                }
+                TAG_DIMENSION_INDEX_SEQUENCE => {
+                    if !fields.dimension_indices.is_empty() {
+                        return Err(parse_error("duplicate DimensionIndexSequence (0020,9222)"));
+                    }
+                    fields.dimension_indices = parse_sequence_from_header(
+                        data,
+                        &mut pos,
+                        &header,
+                        ctx,
+                        parse_dimension_index_item,
+                    )?;
+                }
+                TAG_DIMENSION_ORGANIZATION_SEQUENCE => {
+                    if !fields.dimension_organization_uids.is_empty() {
+                        return Err(parse_error(
+                            "duplicate DimensionOrganizationSequence (0020,9221)",
+                        ));
+                    }
+                    fields.dimension_organization_uids = parse_sequence_from_header(
+                        data,
+                        &mut pos,
+                        &header,
+                        ctx,
+                        parse_dimension_organization_item,
+                    )?;
+                }
+                _ => {
+                    return Err(parse_error(format!(
+                        "internal error: unhandled known sequence {what}"
+                    )));
+                }
+            }
+            continue;
+        }
         let explicit_sq = !implicit && header.vr == Some(*b"SQ");
         if explicit_sq {
             if header.length == UNDEFINED_LENGTH {
@@ -1041,6 +1896,12 @@ struct ValidatedImage {
     rescale_intercept: f64,
     spacing_between_slices_mm: Option<f64>,
     slice_thickness_mm: Option<f64>,
+    window_center: Option<f64>,
+    window_width: Option<f64>,
+    frame_metadata: Vec<FrameMetadata>,
+    dimension_indices: Vec<DimensionIndexDefinition>,
+    enhanced_multiframe: bool,
+    series_description: Option<String>,
     instance_number: Option<i32>,
     monochrome1: bool,
     pixel_data: PixelDataRaw,
@@ -1070,6 +1931,12 @@ impl ValidatedImage {
             slice_thickness_mm: self.slice_thickness_mm,
             instance_number: self.instance_number,
             monochrome1: self.monochrome1,
+            window_center: self.window_center,
+            window_width: self.window_width,
+            frame_metadata: self.frame_metadata.clone(),
+            dimension_indices: self.dimension_indices.clone(),
+            enhanced_multiframe: self.enhanced_multiframe,
+            series_description: self.series_description.clone(),
             frames: Vec::new(),
         }
     }
@@ -1104,6 +1971,110 @@ fn validate_uncompressed_pixel_data(
     Ok(())
 }
 
+fn top_level_functional_group(fields: &RawFields) -> FunctionalGroup {
+    let mut fg = fields.top_descriptors.clone();
+    fg.pixel_spacing = fields.pixel_spacing;
+    fg.image_position = fields.image_position;
+    fg.image_orientation = fields.image_orientation;
+    fg.rescale_slope = fields.rescale_slope;
+    fg.rescale_intercept = fields.rescale_intercept;
+    fg.spacing_between_slices = fields.spacing_between_slices;
+    fg.slice_thickness = fields.slice_thickness;
+    fg
+}
+
+fn frame_metadata_from_group(
+    fg: &FunctionalGroup,
+    frame_index: Option<usize>,
+) -> Result<FrameMetadata, Error> {
+    let location = match frame_index {
+        Some(index) => format!(" for frame {index} in shared/per-frame functional groups"),
+        None => String::new(),
+    };
+    let pixel_spacing_mm = fg
+        .pixel_spacing
+        .ok_or_else(|| parse_error(format!("missing PixelSpacing (0028,0030){location}")))?;
+    if pixel_spacing_mm[0] <= 0.0 || pixel_spacing_mm[1] <= 0.0 {
+        return Err(parse_error(format!(
+            "PixelSpacing values must be positive{location}"
+        )));
+    }
+    let image_position = fg.image_position.ok_or_else(|| {
+        parse_error(format!(
+            "missing ImagePositionPatient (0020,0032){location}"
+        ))
+    })?;
+    if !image_position.iter().all(|value| value.is_finite()) {
+        return Err(parse_error(format!(
+            "ImagePositionPatient contains non-finite values{location}"
+        )));
+    }
+    let image_orientation = fg.image_orientation.ok_or_else(|| {
+        parse_error(format!(
+            "missing ImageOrientationPatient (0020,0037){location}"
+        ))
+    })?;
+    if !image_orientation.iter().all(|value| value.is_finite()) {
+        return Err(parse_error(format!(
+            "ImageOrientationPatient contains non-finite values{location}"
+        )));
+    }
+    let rescale_slope = fg.rescale_slope.unwrap_or(1.0);
+    let rescale_intercept = fg.rescale_intercept.unwrap_or(0.0);
+    if !rescale_slope.is_finite() || !rescale_intercept.is_finite() {
+        return Err(parse_error(format!(
+            "RescaleSlope and RescaleIntercept must be finite{location}"
+        )));
+    }
+    Ok(FrameMetadata {
+        image_position,
+        image_orientation,
+        pixel_spacing_mm,
+        slice_thickness_mm: fg.slice_thickness,
+        spacing_between_slices_mm: fg.spacing_between_slices,
+        rescale_slope,
+        rescale_intercept,
+        window_center: fg.window_center,
+        window_width: fg.window_width,
+        dimension_index_values: fg.dimension_index_values.clone().unwrap_or_default(),
+        stack_id: fg.stack_id.clone(),
+        in_stack_position: fg.in_stack_position,
+        temporal_position_index: fg.temporal_position_index,
+        temporal_position_identifier: fg.temporal_position_identifier.clone(),
+        acquisition_number: fg.acquisition_number.clone(),
+        effective_echo_time: fg.effective_echo_time,
+        echo_time: fg.echo_time,
+        echo_numbers: fg.echo_numbers.clone(),
+        inversion_time: fg.inversion_time,
+        diffusion_b_value: fg.diffusion_b_value,
+        diffusion_gradient_orientation: fg.diffusion_gradient_orientation,
+        frame_reference_time: fg.frame_reference_time,
+        trigger_time: fg.trigger_time,
+        cardiac_cycle_position: fg.cardiac_cycle_position.clone(),
+        frame_type: fg.frame_type.clone().unwrap_or_default(),
+        image_type: fg.image_type.clone().unwrap_or_default(),
+    })
+}
+
+fn resolve_enhanced_frames(
+    fields: &RawFields,
+    number_of_frames: usize,
+) -> Result<Vec<FrameMetadata>, Error> {
+    let mut common = top_level_functional_group(fields);
+    if let Some(shared) = &fields.shared_functional_groups {
+        common.overlay_from(shared.clone());
+    }
+    let mut frames = Vec::with_capacity(number_of_frames);
+    for frame_index in 0..number_of_frames {
+        let mut fg = common.clone();
+        if let Some(per_frame) = fields.per_frame_functional_groups.get(frame_index) {
+            fg.overlay_from(per_frame.clone());
+        }
+        frames.push(frame_metadata_from_group(&fg, Some(frame_index))?);
+    }
+    Ok(frames)
+}
+
 fn validate_image_fields(
     transfer_syntax: TransferSyntax,
     fields: RawFields,
@@ -1116,14 +2087,26 @@ fn validate_image_fields(
         ));
     }
     let number_of_frames = fields.number_of_frames.unwrap_or(1);
-    if fields.has_enhanced_functional_groups
-        || (number_of_frames > 1
-            && (fields.pixel_spacing.is_none()
-                || fields.image_position.is_none()
-                || fields.image_orientation.is_none()))
+    let has_functional_groups = fields.has_enhanced_functional_groups;
+    if !has_functional_groups
+        && number_of_frames > 1
+        && (fields.pixel_spacing.is_none()
+            || fields.image_position.is_none()
+            || fields.image_orientation.is_none())
     {
         return Err(Error::Unsupported(format!(
-            "enhanced multi-frame DICOM (NumberOfFrames={number_of_frames} with per-frame/shared functional groups or missing top-level geometry) is not supported; only single-frame image series are supported"
+            "multi-frame DICOM without per-frame image positions (for example legacy ultrasound or XA multi-frame, NumberOfFrames={number_of_frames}) is not supported; enhanced multi-frame objects with per-frame functional groups are supported"
+        )));
+    }
+    let per_frame_mismatch = has_functional_groups
+        && ((fields.seen_per_frame_functional_groups
+            && fields.per_frame_functional_groups.len() != number_of_frames)
+            || (number_of_frames > 1
+                && fields.per_frame_functional_groups.len() != number_of_frames));
+    if per_frame_mismatch {
+        return Err(Error::Unsupported(format!(
+            "enhanced multi-frame DICOM NumberOfFrames={number_of_frames} does not match the {} PerFrameFunctionalGroupsSequence item(s); not supported",
+            fields.per_frame_functional_groups.len()
         )));
     }
     if fields.pixel_data.is_none() {
@@ -1133,12 +2116,14 @@ fn validate_image_fields(
     }
     let series_uid = fields
         .series_uid
+        .clone()
         .ok_or_else(|| parse_error("missing SeriesInstanceUID (0020,000E)"))?;
     if series_uid.is_empty() {
         return Err(parse_error("SeriesInstanceUID (0020,000E) is empty"));
     }
     let modality = fields
         .modality
+        .clone()
         .ok_or_else(|| parse_error("missing Modality (0008,0060)"))?;
     if modality.is_empty() {
         return Err(parse_error("Modality (0008,0060) is empty"));
@@ -1178,21 +2163,48 @@ fn validate_image_fields(
             )));
         }
     };
-    let pixel_data = fields
-        .pixel_data
-        .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
-    let pixel_spacing_values = fields
-        .pixel_spacing
-        .ok_or_else(|| parse_error("missing PixelSpacing (0028,0030)"))?;
-    if pixel_spacing_values[0] <= 0.0 || pixel_spacing_values[1] <= 0.0 {
-        return Err(parse_error("PixelSpacing values must be positive"));
+    if number_of_frames > MAX_FRAMES {
+        return Err(parse_error(format!(
+            "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
+        )));
     }
-    let image_position = fields
-        .image_position
-        .ok_or_else(|| parse_error("missing ImagePositionPatient (0020,0032)"))?;
-    let image_orientation = fields
-        .image_orientation
-        .ok_or_else(|| parse_error("missing ImageOrientationPatient (0020,0037)"))?;
+    let samples_per_frame = rows
+        .checked_mul(cols)
+        .ok_or_else(|| parse_error("Rows*Columns overflow"))?;
+    let total_samples = samples_per_frame
+        .checked_mul(number_of_frames)
+        .ok_or_else(|| parse_error("pixel sample count overflow"))?;
+    if total_samples > MAX_DECODED_SAMPLES {
+        return Err(parse_error(format!(
+            "decoded pixel count {total_samples} exceeds the safety limit of {MAX_DECODED_SAMPLES} samples"
+        )));
+    }
+    let frame_metadata = if has_functional_groups {
+        resolve_enhanced_frames(&fields, number_of_frames)?
+    } else {
+        let template = frame_metadata_from_group(&top_level_functional_group(&fields), None)?;
+        vec![template; number_of_frames]
+    };
+    let first_metadata = frame_metadata
+        .first()
+        .ok_or_else(|| parse_error("image has no frames"))?;
+    let pixel_spacing_mm = first_metadata.pixel_spacing_mm;
+    let image_position = first_metadata.image_position;
+    let image_orientation = first_metadata.image_orientation;
+    let rescale_slope = first_metadata.rescale_slope;
+    let rescale_intercept = first_metadata.rescale_intercept;
+    let spacing_between_slices_mm = first_metadata.spacing_between_slices_mm;
+    let slice_thickness_mm = first_metadata.slice_thickness_mm;
+    let window_center = first_metadata.window_center;
+    let window_width = first_metadata.window_width;
+    let mut dimension_indices = fields.dimension_indices.clone();
+    let organization_uid = fields.dimension_organization_uids.first().cloned();
+    for definition in &mut dimension_indices {
+        if definition.organization_uid.is_none() {
+            definition.organization_uid = organization_uid.clone();
+        }
+    }
+    let series_description = fields.series_description.clone();
     let pixel_representation = fields.pixel_representation.unwrap_or(0);
     if pixel_representation > 1 {
         return Err(parse_error(format!(
@@ -1212,22 +2224,9 @@ fn validate_image_fields(
             bits_stored - 1
         )));
     }
-    if number_of_frames > MAX_FRAMES {
-        return Err(parse_error(format!(
-            "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
-        )));
-    }
-    let samples_per_frame = rows
-        .checked_mul(cols)
-        .ok_or_else(|| parse_error("Rows*Columns overflow"))?;
-    let total_samples = samples_per_frame
-        .checked_mul(number_of_frames)
-        .ok_or_else(|| parse_error("pixel sample count overflow"))?;
-    if total_samples > MAX_DECODED_SAMPLES {
-        return Err(parse_error(format!(
-            "decoded pixel count {total_samples} exceeds the safety limit of {MAX_DECODED_SAMPLES} samples"
-        )));
-    }
+    let pixel_data = fields
+        .pixel_data
+        .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
     let signed = pixel_representation == 1;
 
     match (transfer_syntax, &pixel_data) {
@@ -1303,13 +2302,19 @@ fn validate_image_fields(
         high_bit,
         pixel_representation,
         number_of_frames,
-        pixel_spacing_mm: pixel_spacing_values,
+        pixel_spacing_mm,
         image_position,
         image_orientation,
-        rescale_slope: fields.rescale_slope.unwrap_or(1.0),
-        rescale_intercept: fields.rescale_intercept.unwrap_or(0.0),
-        spacing_between_slices_mm: fields.spacing_between_slices,
-        slice_thickness_mm: fields.slice_thickness,
+        rescale_slope,
+        rescale_intercept,
+        spacing_between_slices_mm,
+        slice_thickness_mm,
+        window_center,
+        window_width,
+        frame_metadata,
+        dimension_indices,
+        enhanced_multiframe: has_functional_groups,
+        series_description,
         instance_number: fields.instance_number,
         monochrome1,
         pixel_data,

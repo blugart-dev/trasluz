@@ -1,0 +1,6 @@
+Two defects found on real studies (same rules as TASK.md: test-first, no git, offline, no new crates, headless; small edits).
+
+1. Serious regression in splitting classic series. Ordinary single volumes are now shattered into many pieces: a whole-body PET (every bed position has its own AcquisitionNumber / FrameReferenceTime) becomes dozens of series of 1 to 30 slices, and a 32-slice gantry-tilted head CT becomes pieces of 2 slices. A classic series must be split only when it cannot be one volume, that is, when several images share the same position (or have different orientations); then choose the attribute(s) that give volumes with unique positions. If positions are unique, keep one series with its original SeriesInstanceUID, whatever the other attributes say. Check the enhanced path against the same principle: attributes that merely vary from slice to slice never split a volume.
+2. Enhanced MR files written by a standard library are all rejected: `EffectiveEchoTime contains invalid decimal string`. EffectiveEchoTime (0018,9082) has VR FD (binary double). Check the VR of every functional-group attribute you read against PS3.6 and make the test fixtures write the standard VRs.
+
+Finish with cargo test and clippy passing; update docs/decisions.md.

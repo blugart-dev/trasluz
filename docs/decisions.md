@@ -1169,3 +1169,84 @@ RED before implementation.
 - `cargo fmt --check` passed.
 - Non-tilted render pins and CLI PNG pins stayed byte-identical. No new
   dependencies and no git commands were used.
+
+## D35 — Enhanced multi-frame objects, functional groups, and volume splitting (2026-12-24)
+
+- **Scope:** Enhanced CT, MR (including multiple dimensions), and PET
+  multi-frame objects are supported in all five transfer syntaxes already
+  supported (Explicit/Implicit VR Little Endian, RLE Lossless, JPEG Lossless
+  Process 14 and SV1). The failing tests in `tests/enhanced.rs` were finished
+  first and observed failing before implementation.
+- **Functional-group parsing (`src/dicom/parser.rs`):** top-level
+  `SharedFunctionalGroupsSequence` `(5200,9229)`,
+  `PerFrameFunctionalGroupsSequence` `(5200,9230)`,
+  `DimensionIndexSequence` `(0020,9222)`, and
+  `DimensionOrganizationSequence` `(0020,9221)` are parsed structurally for
+  defined and undefined lengths, Explicit and Implicit VR, with the existing
+  sequence depth limit (64) and checked bounds. Inside functional groups the
+  parser reads PixelMeasures `(0028,9110)`, PlanePosition `(0020,9113)`,
+  PlaneOrientation `(0020,9116)`, PixelValueTransformation `(0028,9145)`,
+  FrameVOILUT `(0028,9132)`, FrameContent `(0020,9111)`, MR Echo `(0018,9114)`,
+  MR Diffusion `(0018,9117)`, and MR Image Frame Type `(0018,9226)`, plus the
+  corresponding top-level classic descriptors (echo, echo numbers, diffusion
+  b-value/gradient, acquisition/temporal position, inversion/trigger/frame
+  reference/phase cardiac fields, frame/image type). Shared values are applied
+  first and per-frame values override them field by field; top-level fields
+  are the lowest-priority fallback. Each frame gets one `FrameMetadata`
+  (geometry, pixel spacing, slice thickness/spacing hints, rescale,
+  window/level, dimension values, stack/in-stack/temporal, MR/PET descriptors).
+  The per-frame functional-group item count must equal `NumberOfFrames`
+  (default 1); mismatches return `Error::Unsupported` naming frames and items.
+- **Legacy multi-frame without per-frame geometry:** a multi-frame object with
+  no functional groups and missing top-level position/orientation/pixel
+  spacing (for example multi-frame ultrasound or XA) fails with an explicit
+  unsupported multi-frame-without-positions reason; directory scans report it
+  as a skipped file. Classic multi-frame files with only top-level geometry
+  still parse but remain refused by volume assembly (existing behavior).
+- **Bounded/hostile input:** limits are `MAX_FRAMES = 65_535`,
+  `MAX_DECODED_SAMPLES = 16_777_216`, `MAX_FG_ELEMENTS_PER_ITEM = 2048`,
+  `MAX_FG_SEQUENCES_PER_ITEM = 256`, nested functional-group sequence items
+  at most 16, dimension indices at most 256, and sequence nesting depth 64;
+  all reads use checked bounds and prefix truncation is tested without
+  panics. Metadata-only scans parse functional groups and frame metadata
+  without reconstructing samples.
+- **Volume splitting (`src/volume.rs`):** candidates are expanded per frame
+  for enhanced objects and grouped by a deterministic `VolumeKey`:
+  non-spatial dimension index values (slice/in-stack dimensions excluded),
+  orientation (for enhanced frames only), frame/image type, echo/effective
+  echo/echo numbers, diffusion b-value/gradient, inversion/trigger/frame
+  reference/cardiac phase, acquisition/temporal identifiers, stack ID, and
+  other per-frame descriptors. Slice position is never a split key. Classic
+  interleaved multi-echo, diffusion, and dynamic/phase series split through
+  the same descriptors. Classic files are intentionally not split on
+  orientation so mixed-orientation localizers remain refused as before.
+  Single-result series keep their original UID and omit `description`
+  (classic output stays byte-identical). Series producing multiple volumes get
+  stable derived UIDs `<original>#<fnv1a64-hex>` and an optional JSON
+  `description` listing only the fields that vary between volumes. Selecting a
+  split volume decodes only the file/frame mappings for that volume; selecting
+  the original UID of a split series reports the derived UIDs to choose from.
+  Each split volume uses per-frame geometry, rescale, positions, and frame
+  samples (metadata-only volumes keep empty samples until selected).
+- **Test corrections during completion:** two mistakes in the previously
+  written `tests/enhanced.rs` were corrected: the enhanced-CT probe expected
+  raw sample 10 instead of the row-major index-4 sample 14 (expected value is
+  now `14*2+10 = 38`), and the dynamic-phase fixture wrote its files to the
+  diffusion directory instead of `dynamic_dir`. The file also disables
+  dead-code warnings for its unused helper/constants so clippy `-D warnings`
+  passes.
+- **Documentation:** README updated for functional groups, splitting rules,
+  derived IDs/descriptions, legacy multi-frame skip, bounds, and honest
+  limitations (per-frame VOI window is metadata only; VOI LUT data/padding are
+  not applied).
+
+## D36 — Verification record after enhanced multi-frame support (2026-12-24)
+
+- `cargo test --offline` passed: 131 integration tests across CLI (19), JPEG
+  Lossless (11), parser (18), RLE (6), sequences (7), enhanced (9), MCP (12),
+  rendering (24), render pinning (2), and volume assembly (23); 0 failed, 2
+  ignored (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

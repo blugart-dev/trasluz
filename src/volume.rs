@@ -1,14 +1,17 @@
 //! Directory loading, series grouping, geometry validation, volume assembly,
 //! and voxel probing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
 use serde::Serialize;
 
-use crate::dicom::{DicomImage, extract_series_uid, parse_dicom, parse_dicom_metadata};
+use crate::dicom::{
+    DicomImage, DimensionIndexDefinition, FrameMetadata, extract_series_uid, parse_dicom,
+    parse_dicom_metadata,
+};
 use crate::error::Error;
 
 const ORIENTATION_EPS: f64 = 1e-4;
@@ -96,6 +99,8 @@ pub struct SeriesSummary {
     pub slices: usize,
     pub spacing_mm: [f64; 3],
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// An unusable file or series skipped while scanning a directory.
@@ -186,6 +191,9 @@ pub struct Volume {
     /// Nominal spacing `[z, y, x]` in millimetres.
     pub spacing_mm: [f64; 3],
     pub warnings: Vec<String>,
+    /// Description of what distinguishes this volume when a source series was
+    /// split into several selectable volumes.
+    pub description: Option<String>,
     /// ImagePositionPatient of the first sorted slice.
     pub image_position: [f64; 3],
     pub row_dir: [f64; 3],
@@ -307,15 +315,14 @@ fn is_integer_multiple(gap: f64, nominal: f64) -> bool {
 }
 
 fn consistent_optional_hint(
-    images: &[DicomImage],
     name: &str,
-    get: impl Fn(&DicomImage) -> Option<f64>,
+    values: impl IntoIterator<Item = Option<f64>>,
     warnings: &mut Vec<String>,
 ) -> Result<Option<f64>, Error> {
     let mut value: Option<f64> = None;
     let mut ignored_invalid = false;
-    for image in images {
-        let Some(current) = get(image) else {
+    for current in values {
+        let Some(current) = current else {
             continue;
         };
         if !current.is_finite() || current <= 0.0 {
@@ -361,6 +368,7 @@ impl Volume {
             slices: self.slices,
             spacing_mm: self.spacing_mm,
             warnings: self.warnings.clone(),
+            description: self.description.clone(),
         }
     }
 
@@ -459,8 +467,9 @@ impl Volume {
     }
 }
 
-/// Assemble one series from parsed single-frame DICOM images.
-pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
+/// Assemble one volume from parsed single-frame DICOM images with one shared
+/// geometry (classic series or one already-split volume).
+fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
     let first = images
         .first()
         .ok_or_else(|| geometry_error("cannot assemble an empty series"))?;
@@ -568,15 +577,13 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     }
 
     let spacing_hint = consistent_optional_hint(
-        images,
         "SpacingBetweenSlices",
-        |image| image.spacing_between_slices_mm,
+        images.iter().map(|image| image.spacing_between_slices_mm),
         &mut warnings,
     )?;
     let thickness_hint = consistent_optional_hint(
-        images,
         "SliceThickness",
-        |image| image.slice_thickness_mm,
+        images.iter().map(|image| image.slice_thickness_mm),
         &mut warnings,
     )?;
 
@@ -793,6 +800,7 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         slices: order.len(),
         spacing_mm: [nominal_z, dy, dx],
         warnings,
+        description: None,
         image_position: origin,
         row_dir: row0,
         col_dir: col0,
@@ -803,8 +811,480 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
     })
 }
 
+#[derive(Debug, Clone)]
+struct SliceCandidate {
+    image_index: usize,
+    frame_index: usize,
+    metadata: FrameMetadata,
+    monochrome1: bool,
+    enhanced: bool,
+}
+
+struct AssembledSeries {
+    volume: Volume,
+    /// `(image_index, frame_index)` for each ordered native slice.
+    slice_sources: Vec<(usize, usize)>,
+}
+
+fn fallback_metadata(image: &DicomImage) -> FrameMetadata {
+    FrameMetadata {
+        image_position: image.image_position,
+        image_orientation: image.image_orientation,
+        pixel_spacing_mm: image.pixel_spacing_mm,
+        slice_thickness_mm: image.slice_thickness_mm,
+        spacing_between_slices_mm: image.spacing_between_slices_mm,
+        rescale_slope: image.rescale_slope,
+        rescale_intercept: image.rescale_intercept,
+        window_center: image.window_center,
+        window_width: image.window_width,
+        dimension_index_values: Vec::new(),
+        stack_id: None,
+        in_stack_position: None,
+        temporal_position_index: None,
+        temporal_position_identifier: None,
+        acquisition_number: None,
+        effective_echo_time: None,
+        echo_time: None,
+        echo_numbers: None,
+        inversion_time: None,
+        diffusion_b_value: None,
+        diffusion_gradient_orientation: None,
+        frame_reference_time: None,
+        trigger_time: None,
+        cardiac_cycle_position: None,
+        frame_type: Vec::new(),
+        image_type: Vec::new(),
+    }
+}
+
+fn expand_candidates(images: &[DicomImage]) -> Result<Vec<SliceCandidate>, Error> {
+    let mut candidates = Vec::new();
+    for (image_index, image) in images.iter().enumerate() {
+        let monochrome1 = image.monochrome1;
+        if image.enhanced_multiframe {
+            if image.frame_metadata.len() != image.number_of_frames {
+                return Err(geometry_error(format!(
+                    "enhanced multi-frame image frame metadata count {} does not match NumberOfFrames={}",
+                    image.frame_metadata.len(),
+                    image.number_of_frames
+                )));
+            }
+            if !image.frames.is_empty() && image.frames.len() != image.number_of_frames {
+                return Err(geometry_error(format!(
+                    "decoded frame count {} does not match NumberOfFrames={}",
+                    image.frames.len(),
+                    image.number_of_frames
+                )));
+            }
+            for (frame_index, metadata) in image.frame_metadata.iter().enumerate() {
+                candidates.push(SliceCandidate {
+                    image_index,
+                    frame_index,
+                    metadata: metadata.clone(),
+                    monochrome1,
+                    enhanced: true,
+                });
+            }
+        } else {
+            if image.number_of_frames != 1 || image.frames.len() > 1 {
+                return Err(geometry_error(format!(
+                    "multi-frame DICOM files are not supported for volume assembly (NumberOfFrames={}, decoded frames={})",
+                    image.number_of_frames,
+                    image.frames.len()
+                )));
+            }
+            let metadata = image
+                .frame_metadata
+                .first()
+                .cloned()
+                .unwrap_or_else(|| fallback_metadata(image));
+            candidates.push(SliceCandidate {
+                image_index,
+                frame_index: 0,
+                metadata,
+                monochrome1,
+                enhanced: false,
+            });
+        }
+    }
+    Ok(candidates)
+}
+
+fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -> DicomImage {
+    let frames = source
+        .frames
+        .get(candidate.frame_index)
+        .cloned()
+        .map(|frame| vec![frame])
+        .unwrap_or_default();
+    DicomImage {
+        transfer_syntax: source.transfer_syntax,
+        series_uid: source.series_uid.clone(),
+        modality: source.modality.clone(),
+        rows: source.rows,
+        cols: source.cols,
+        samples_per_pixel: source.samples_per_pixel,
+        bits_allocated: source.bits_allocated,
+        bits_stored: source.bits_stored,
+        high_bit: source.high_bit,
+        pixel_representation: source.pixel_representation,
+        number_of_frames: 1,
+        pixel_spacing_mm: candidate.metadata.pixel_spacing_mm,
+        image_position: candidate.metadata.image_position,
+        image_orientation: candidate.metadata.image_orientation,
+        rescale_slope: candidate.metadata.rescale_slope,
+        rescale_intercept: candidate.metadata.rescale_intercept,
+        spacing_between_slices_mm: candidate.metadata.spacing_between_slices_mm,
+        slice_thickness_mm: candidate.metadata.slice_thickness_mm,
+        instance_number: source.instance_number,
+        monochrome1: candidate.monochrome1,
+        window_center: candidate.metadata.window_center,
+        window_width: candidate.metadata.window_width,
+        frame_metadata: Vec::new(),
+        dimension_indices: Vec::new(),
+        enhanced_multiframe: false,
+        series_description: None,
+        frames,
+    }
+}
+
+fn f64_key(value: f64) -> u64 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+fn optional_f64_key(value: Option<f64>) -> Option<u64> {
+    value.map(f64_key)
+}
+
+fn dimension_is_spatial(definition: &DimensionIndexDefinition) -> bool {
+    let slice_label = definition
+        .label
+        .as_deref()
+        .is_some_and(|label| label.to_ascii_lowercase().contains("slice"));
+    let slice_pointer = matches!(
+        definition.dimension_index_pointer,
+        Some((0x0020, 0x9057)) | Some((0x0020, 0x0013))
+    );
+    slice_label || slice_pointer
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct VolumeKey {
+    orientation: Option<[u64; 6]>,
+    effective_echo_time: Option<u64>,
+    echo_time: Option<u64>,
+    echo_numbers: Option<String>,
+    inversion_time: Option<u64>,
+    diffusion_b_value: Option<u64>,
+    diffusion_gradient_orientation: Option<[u64; 3]>,
+    acquisition_number: Option<String>,
+    temporal_position_identifier: Option<String>,
+    temporal_position_index: Option<u32>,
+    trigger_time: Option<u64>,
+    cardiac_cycle_position: Option<String>,
+    frame_reference_time: Option<u64>,
+    frame_type: Vec<String>,
+    image_type: Vec<String>,
+    stack_id: Option<String>,
+    dimension_values: Vec<(usize, u32)>,
+}
+
+fn candidate_volume_key(candidate: &SliceCandidate, images: &[DicomImage]) -> VolumeKey {
+    let metadata = &candidate.metadata;
+    let definitions = &images[candidate.image_index].dimension_indices;
+    let mut dimension_values = Vec::new();
+    for (dimension_index, definition) in definitions.iter().enumerate() {
+        if dimension_is_spatial(definition) {
+            continue;
+        }
+        if let Some(&value) = metadata.dimension_index_values.get(dimension_index) {
+            dimension_values.push((dimension_index, value));
+        }
+    }
+    VolumeKey {
+        orientation: if candidate.enhanced {
+            Some(metadata.image_orientation.map(f64_key))
+        } else {
+            None
+        },
+        effective_echo_time: optional_f64_key(metadata.effective_echo_time),
+        echo_time: optional_f64_key(metadata.echo_time),
+        echo_numbers: metadata.echo_numbers.clone(),
+        inversion_time: optional_f64_key(metadata.inversion_time),
+        diffusion_b_value: optional_f64_key(metadata.diffusion_b_value),
+        diffusion_gradient_orientation: metadata
+            .diffusion_gradient_orientation
+            .map(|values| values.map(f64_key)),
+        acquisition_number: metadata.acquisition_number.clone(),
+        temporal_position_identifier: metadata.temporal_position_identifier.clone(),
+        temporal_position_index: metadata.temporal_position_index,
+        trigger_time: optional_f64_key(metadata.trigger_time),
+        cardiac_cycle_position: metadata.cardiac_cycle_position.clone(),
+        frame_reference_time: optional_f64_key(metadata.frame_reference_time),
+        frame_type: metadata.frame_type.clone(),
+        image_type: metadata.image_type.clone(),
+        stack_id: metadata.stack_id.clone(),
+        dimension_values,
+    }
+}
+
+fn format_f64(value: f64) -> String {
+    if value == 0.0 {
+        "0".to_string()
+    } else {
+        format!("{value}")
+    }
+}
+
+fn format_orientation(orientation: [f64; 6]) -> String {
+    orientation
+        .iter()
+        .map(|&value| format_f64(value))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn candidate_features(
+    candidate: &SliceCandidate,
+    images: &[DicomImage],
+) -> BTreeMap<String, String> {
+    let metadata = &candidate.metadata;
+    let mut features = BTreeMap::new();
+    if candidate.enhanced {
+        features.insert(
+            "orientation".to_string(),
+            format_orientation(metadata.image_orientation),
+        );
+    }
+    if let Some(value) = metadata.effective_echo_time {
+        features.insert("effective_echo_time".to_string(), format_f64(value));
+    }
+    if let Some(value) = metadata.echo_time {
+        features.insert("echo".to_string(), format_f64(value));
+    }
+    if let Some(value) = &metadata.echo_numbers {
+        features.insert("echo_numbers".to_string(), value.clone());
+    }
+    if let Some(value) = metadata.inversion_time {
+        features.insert("inversion_time".to_string(), format_f64(value));
+    }
+    if let Some(value) = metadata.diffusion_b_value {
+        features.insert("diffusion_b_value".to_string(), format_f64(value));
+    }
+    if let Some(value) = metadata.diffusion_gradient_orientation {
+        features.insert(
+            "diffusion_gradient_orientation".to_string(),
+            value
+                .iter()
+                .map(|&component| format_f64(component))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    if let Some(value) = &metadata.acquisition_number {
+        features.insert("acquisition_number".to_string(), value.clone());
+    }
+    if let Some(value) = &metadata.temporal_position_identifier {
+        features.insert("temporal_position_identifier".to_string(), value.clone());
+    }
+    if let Some(value) = metadata.temporal_position_index {
+        features.insert("temporal_position_index".to_string(), value.to_string());
+    }
+    if let Some(value) = metadata.trigger_time {
+        features.insert("trigger_time".to_string(), format_f64(value));
+    }
+    if let Some(value) = &metadata.cardiac_cycle_position {
+        features.insert("cardiac_cycle_position".to_string(), value.clone());
+    }
+    if let Some(value) = metadata.frame_reference_time {
+        features.insert("frame_reference_time".to_string(), format_f64(value));
+    }
+    if !metadata.frame_type.is_empty() {
+        features.insert("frame_type".to_string(), metadata.frame_type.join("/"));
+    }
+    if !metadata.image_type.is_empty() {
+        features.insert("image_type".to_string(), metadata.image_type.join("/"));
+    }
+    if let Some(value) = &metadata.stack_id {
+        features.insert("stack_id".to_string(), value.clone());
+    }
+    let definitions = &images[candidate.image_index].dimension_indices;
+    for (dimension_index, definition) in definitions.iter().enumerate() {
+        if dimension_is_spatial(definition) {
+            continue;
+        }
+        let Some(&value) = metadata.dimension_index_values.get(dimension_index) else {
+            continue;
+        };
+        let label = definition.label.clone().unwrap_or_else(|| {
+            definition
+                .dimension_index_pointer
+                .map(|(group, element)| format!("{group:04X}{element:04X}"))
+                .unwrap_or_else(|| format!("index_{dimension_index}"))
+        });
+        features.insert(format!("dimension_{label}"), value.to_string());
+    }
+    features
+}
+
+fn group_descriptions(
+    groups: &[(VolumeKey, Vec<SliceCandidate>)],
+    images: &[DicomImage],
+) -> Vec<String> {
+    let maps: Vec<BTreeMap<String, String>> = groups
+        .iter()
+        .map(|(_, candidates)| candidate_features(&candidates[0], images))
+        .collect();
+    let labels: BTreeSet<String> = maps.iter().flat_map(|map| map.keys().cloned()).collect();
+    let mut variations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for label in &labels {
+        let entry = variations.entry(label.clone()).or_default();
+        for map in &maps {
+            entry.insert(
+                map.get(label)
+                    .cloned()
+                    .unwrap_or_else(|| "<none>".to_string()),
+            );
+        }
+    }
+    maps.iter()
+        .map(|map| {
+            let parts: Vec<String> = variations
+                .iter()
+                .filter(|(_, values)| values.len() > 1)
+                .map(|(label, _)| {
+                    let value = map.get(label).map(String::as_str).unwrap_or("<none>");
+                    format!("{label}={value}")
+                })
+                .collect();
+            if parts.is_empty() {
+                "split volume".to_string()
+            } else {
+                parts.join("; ")
+            }
+        })
+        .collect()
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn derived_volume_uid(original_uid: &str, key: &VolumeKey, used: &mut BTreeSet<String>) -> String {
+    let canonical = format!("{key:?}");
+    let mut hash = fnv1a64(canonical.as_bytes());
+    loop {
+        let uid = format!("{original_uid}#{hash:016x}");
+        if used.insert(uid.clone()) {
+            return uid;
+        }
+        hash = hash.wrapping_add(1);
+    }
+}
+
+fn ordered_sources(
+    candidates: &[SliceCandidate],
+    volume: &Volume,
+) -> Result<Vec<(usize, usize)>, Error> {
+    if candidates.len() != volume.slices {
+        return Err(geometry_error(
+            "series source candidates do not match assembled slice count",
+        ));
+    }
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by(|&a, &b| {
+        dot(candidates[a].metadata.image_position, volume.normal)
+            .total_cmp(&dot(candidates[b].metadata.image_position, volume.normal))
+    });
+    let base = dot(candidates[order[0]].metadata.image_position, volume.normal);
+    for (slice_index, &candidate_index) in order.iter().enumerate() {
+        let z = dot(
+            candidates[candidate_index].metadata.image_position,
+            volume.normal,
+        ) - base;
+        if (z - volume.z_positions_mm[slice_index]).abs() > 1e-6 {
+            return Err(geometry_error(
+                "series source ordering does not match assembled slice positions",
+            ));
+        }
+    }
+    Ok(order
+        .into_iter()
+        .map(|candidate_index| {
+            let candidate = &candidates[candidate_index];
+            (candidate.image_index, candidate.frame_index)
+        })
+        .collect())
+}
+
+fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>, Error> {
+    if images.is_empty() {
+        return Err(geometry_error("cannot assemble an empty series"));
+    }
+    let candidates = expand_candidates(images)?;
+    if candidates.is_empty() {
+        return Err(geometry_error("cannot assemble an empty series"));
+    }
+    let mut grouped: BTreeMap<VolumeKey, Vec<SliceCandidate>> = BTreeMap::new();
+    for candidate in candidates {
+        let key = candidate_volume_key(&candidate, images);
+        grouped.entry(key).or_default().push(candidate);
+    }
+    let groups: Vec<(VolumeKey, Vec<SliceCandidate>)> = grouped.into_iter().collect();
+    let split = groups.len() > 1;
+    let descriptions = if split {
+        group_descriptions(&groups, images)
+    } else {
+        vec![String::new()]
+    };
+    let original_uid = images[0].series_uid.clone();
+    let mut used_uids = BTreeSet::new();
+    let mut assembled = Vec::with_capacity(groups.len());
+    for (group_index, (key, group_candidates)) in groups.into_iter().enumerate() {
+        let classic_single_group =
+            !split && group_candidates.iter().all(|candidate| !candidate.enhanced);
+        let mut volume = if classic_single_group {
+            assemble_series_single(images)?
+        } else {
+            let synthetic: Vec<DicomImage> = group_candidates
+                .iter()
+                .map(|candidate| candidate_image(&images[candidate.image_index], candidate))
+                .collect();
+            assemble_series_single(&synthetic)?
+        };
+        if split {
+            volume.series_uid = derived_volume_uid(&original_uid, &key, &mut used_uids);
+            volume.description = Some(descriptions[group_index].clone());
+        }
+        let slice_sources = ordered_sources(&group_candidates, &volume)?;
+        assembled.push(AssembledSeries {
+            volume,
+            slice_sources,
+        });
+    }
+    Ok(assembled)
+}
+
+/// Assemble one volume from parsed DICOM images. Series that contain several
+/// distinct volumes must be loaded through directory scanning/selection.
+pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
+    let mut groups = assemble_series_groups(images)?;
+    if groups.len() == 1 {
+        Ok(groups.remove(0).volume)
+    } else {
+        Err(geometry_error(format!(
+            "series contains {} separate volumes; select one through the directory API",
+            groups.len()
+        )))
+    }
+}
+
 struct ScannedFile {
-    path: PathBuf,
     image: DicomImage,
 }
 
@@ -911,10 +1391,7 @@ fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
     };
     match parsed {
         Ok(image) => FileOutcome {
-            scanned: Some(ScannedFile {
-                path: path.to_path_buf(),
-                image,
-            }),
+            scanned: Some(ScannedFile { image }),
             skip: None,
             uid_problem: None,
             unreadable: None,
@@ -1012,36 +1489,6 @@ pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomIma
     grouped
 }
 
-fn order_source_paths(
-    images: &[DicomImage],
-    paths: &[PathBuf],
-    volume: &Volume,
-) -> Result<Vec<PathBuf>, Error> {
-    if images.len() != paths.len() || images.len() != volume.slices {
-        return Err(geometry_error(
-            "series source paths do not match assembled slice count",
-        ));
-    }
-    let mut order: Vec<usize> = (0..images.len()).collect();
-    order.sort_by(|&a, &b| {
-        dot(images[a].image_position, volume.normal)
-            .total_cmp(&dot(images[b].image_position, volume.normal))
-    });
-    let base = dot(images[order[0]].image_position, volume.normal);
-    for (slice_index, &image_index) in order.iter().enumerate() {
-        let z = dot(images[image_index].image_position, volume.normal) - base;
-        if (z - volume.z_positions_mm[slice_index]).abs() > 1e-6 {
-            return Err(geometry_error(
-                "series source ordering does not match assembled slice positions",
-            ));
-        }
-    }
-    Ok(order
-        .into_iter()
-        .map(|image_index| paths[image_index].clone())
-        .collect())
-}
-
 fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<DirectoryScan, Error> {
     let parsed = collect_directory_files(dir, metadata_only)?;
     let mut grouped: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
@@ -1076,33 +1523,17 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<Directory
             skipped_reasons.insert(uid, vec![reason]);
             continue;
         }
-        if metadata_only {
-            let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-            let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
-            match assemble_series(&images) {
-                Ok(volume) => match order_source_paths(&images, &paths, &volume) {
-                    Ok(_) => volumes.push(volume),
-                    Err(err) => {
-                        let reason = err.to_string();
-                        series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                        skipped_reasons.insert(uid, vec![reason]);
-                    }
-                },
-                Err(err) => {
-                    let reason = err.to_string();
-                    series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                    skipped_reasons.insert(uid, vec![reason]);
+        let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
+        match assemble_series_groups(&images) {
+            Ok(assembled) => {
+                for group in assembled {
+                    volumes.push(group.volume);
                 }
             }
-        } else {
-            let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
-            match assemble_series(&images) {
-                Ok(volume) => volumes.push(volume),
-                Err(err) => {
-                    let reason = err.to_string();
-                    series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                    skipped_reasons.insert(uid, vec![reason]);
-                }
+            Err(err) => {
+                let reason = err.to_string();
+                series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                skipped_reasons.insert(uid, vec![reason]);
             }
         }
     }
@@ -1158,14 +1589,20 @@ pub fn load_volume(dir: &Path, series_uid: &str) -> Result<Volume, Error> {
 
 /// Metadata-only selected series plus the source file path for each ordered
 /// native slice. Pixel data is decoded lazily only for slices actually needed.
+#[derive(Clone)]
+struct SliceSource {
+    path: PathBuf,
+    frame_index: usize,
+}
+
 pub(crate) struct SelectedSeries {
     pub(crate) volume: Volume,
-    slice_files: Vec<PathBuf>,
+    slice_sources: Vec<SliceSource>,
 }
 
 impl SelectedSeries {
     pub(crate) fn load_native_slices(&mut self, indices: &[usize]) -> Result<(), Error> {
-        if self.slice_files.len() != self.volume.slices
+        if self.slice_sources.len() != self.volume.slices
             || self.volume.data.len() != self.volume.slices
         {
             return Err(geometry_error(
@@ -1173,22 +1610,35 @@ impl SelectedSeries {
             ));
         }
         for &index in indices {
-            if self.slice_files.get(index).is_none() {
+            if self.slice_sources.get(index).is_none() {
                 return Err(geometry_error(format!(
                     "native slice index {index} is out of range 0..{}",
                     self.volume.slices
                 )));
             }
         }
-        let results = parallel_map(indices, |&index| load_slice_file(&self.slice_files[index]));
-        for (&index, result) in indices.iter().zip(results) {
-            let loaded = result?;
-            let slice = self.volume.data.get_mut(index).ok_or_else(|| {
-                geometry_error("internal error: selected slice table is too short")
-            })?;
-            slice.raw = loaded.raw;
-            slice.slope = loaded.slope;
-            slice.intercept = loaded.intercept;
+        let mut unique_indices = indices.to_vec();
+        unique_indices.sort_unstable();
+        unique_indices.dedup();
+        let mut by_path: BTreeMap<PathBuf, Vec<(usize, usize)>> = BTreeMap::new();
+        for &index in &unique_indices {
+            let source = &self.slice_sources[index];
+            by_path
+                .entry(source.path.clone())
+                .or_default()
+                .push((index, source.frame_index));
+        }
+        let groups: Vec<(PathBuf, Vec<(usize, usize)>)> = by_path.into_iter().collect();
+        let results = parallel_map(&groups, |group| load_slices_from_file(&group.0, &group.1));
+        for result in results {
+            for (slice_index, loaded) in result? {
+                let slice = self.volume.data.get_mut(slice_index).ok_or_else(|| {
+                    geometry_error("internal error: selected slice table is too short")
+                })?;
+                slice.raw = loaded.raw;
+                slice.slope = loaded.slope;
+                slice.intercept = loaded.intercept;
+            }
         }
         Ok(())
     }
@@ -1200,23 +1650,38 @@ struct LoadedSlice {
     intercept: f64,
 }
 
-fn load_slice_file(path: &Path) -> Result<LoadedSlice, Error> {
+fn load_slices_from_file(
+    path: &Path,
+    requests: &[(usize, usize)],
+) -> Result<Vec<(usize, LoadedSlice)>, Error> {
     let bytes = fs::read(path).map_err(|err| Error::Io(err).with_path(path))?;
     let mut image = parse_dicom(&bytes).map_err(|err| err.with_path(path))?;
-    let raw = match image.frames.first_mut() {
-        Some(frame) => std::mem::take(&mut frame.samples),
-        None => {
-            return Err(Error::Parse(format!(
-                "{}: decoded image has no frame",
-                path.display()
-            )));
-        }
-    };
-    Ok(LoadedSlice {
-        raw,
-        slope: image.rescale_slope,
-        intercept: image.rescale_intercept,
-    })
+    let mut loaded = Vec::with_capacity(requests.len());
+    for &(slice_index, frame_index) in requests {
+        let (slope, intercept) = image
+            .frame_metadata
+            .get(frame_index)
+            .map(|metadata| (metadata.rescale_slope, metadata.rescale_intercept))
+            .unwrap_or((image.rescale_slope, image.rescale_intercept));
+        let raw = match image.frames.get_mut(frame_index) {
+            Some(frame) => std::mem::take(&mut frame.samples),
+            None => {
+                return Err(Error::Parse(format!(
+                    "{}: decoded image has no frame {frame_index}",
+                    path.display()
+                )));
+            }
+        };
+        loaded.push((
+            slice_index,
+            LoadedSlice {
+                raw,
+                slope,
+                intercept,
+            },
+        ));
+    }
+    Ok(loaded)
 }
 
 enum SelectedFileOutcome {
@@ -1235,7 +1700,7 @@ enum SelectedFileOutcome {
     },
 }
 
-fn scan_selected_file(path: &Path, series_uid: &str) -> SelectedFileOutcome {
+fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOutcome {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1252,11 +1717,11 @@ fn scan_selected_file(path: &Path, series_uid: &str) -> SelectedFileOutcome {
     if bytes.len() < 132 || bytes.get(128..132) != Some(b"DICM") {
         return SelectedFileOutcome::Other;
     }
-    if extract_series_uid(&bytes).as_deref() != Some(series_uid) {
+    if extract_series_uid(&bytes).as_deref() != Some(original_series_uid) {
         return SelectedFileOutcome::Other;
     }
     match parse_dicom_metadata(&bytes) {
-        Ok(image) if image.series_uid == series_uid => SelectedFileOutcome::Parsed {
+        Ok(image) if image.series_uid == original_series_uid => SelectedFileOutcome::Parsed {
             path: path.to_path_buf(),
             image: Box::new(image),
         },
@@ -1272,6 +1737,11 @@ pub(crate) fn load_selected_series_metadata(
     dir: &Path,
     series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
+    let original_series_uid = series_uid
+        .split('#')
+        .next()
+        .unwrap_or(series_uid)
+        .to_string();
     let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
     let mut paths = Vec::new();
     for entry in entries {
@@ -1282,7 +1752,9 @@ pub(crate) fn load_selected_series_metadata(
         }
     }
     paths.sort();
-    let outcomes = parallel_map(&paths, |path| scan_selected_file(path, series_uid));
+    let outcomes = parallel_map(&paths, |path| {
+        scan_selected_file(path, &original_series_uid)
+    });
     let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let mut unreadable: Option<(String, String)> = None;
@@ -1334,12 +1806,39 @@ pub(crate) fn load_selected_series_metadata(
         .into_iter()
         .map(|(_, image)| image)
         .collect();
-    let volume = assemble_series(&images)
+    let mut groups = assemble_series_groups(&images)
         .map_err(|err| Error::Usage(format!("series '{series_uid}' was skipped: {}", err)))?;
-    let slice_files = order_source_paths(&images, &paths, &volume)
-        .map_err(|err| Error::Usage(format!("series '{series_uid}' was skipped: {}", err)))?;
-    Ok(SelectedSeries {
-        volume,
-        slice_files,
-    })
+    if let Some(position) = groups
+        .iter()
+        .position(|group| group.volume.series_uid == series_uid)
+    {
+        let group = groups.remove(position);
+        let slice_sources = group
+            .slice_sources
+            .into_iter()
+            .map(|(image_index, frame_index)| SliceSource {
+                path: paths[image_index].clone(),
+                frame_index,
+            })
+            .collect();
+        Ok(SelectedSeries {
+            volume: group.volume,
+            slice_sources,
+        })
+    } else if groups.len() > 1 && series_uid == original_series_uid {
+        let uids: Vec<String> = groups
+            .iter()
+            .map(|group| group.volume.series_uid.clone())
+            .collect();
+        Err(Error::Usage(format!(
+            "series '{series_uid}' was split into {} volumes; select one of: {}",
+            groups.len(),
+            uids.join(", ")
+        )))
+    } else {
+        Err(Error::Usage(format!(
+            "series '{series_uid}' was not found in directory {}",
+            dir.display()
+        )))
+    }
 }
