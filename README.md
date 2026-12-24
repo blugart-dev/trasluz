@@ -37,6 +37,7 @@ voxel series <dir>
 voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 voxel mip <dir> --series UID --plane P --window C,W --out f.png
 voxel probe <dir> --series UID --voxel x,y,z
+voxel mcp <root-dir> [--max-size N]
 ```
 
 ### `voxel series <dir>`
@@ -157,6 +158,116 @@ series with `slice`/`mip`/`probe` exits non-zero with stderr containing
 `skipped` and that series' reason; selecting an unknown UID reports that it
 was not found. Unusable files or series never prevent a good series in the
 same directory from being selected or rendered.
+
+## MCP server (AI agents)
+
+`voxel mcp <root-dir> [--max-size N]` runs a headless, read-only Model Context
+Protocol server over stdio. Messages are newline-delimited JSON-RPC 2.0 (one
+compact JSON object per line on stdin/stdout; diagnostics only on startup go
+to stderr). It is written with `serde_json` only and uses no network or extra
+crates.
+
+Supported MCP methods: `initialize` (negotiates current/older protocol versions
+`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`), the
+`notifications/initialized` notification, `ping`, `tools/list`, and
+`tools/call`. JSON-RPC parse/invalid-request/method/params errors and
+tool-execution errors (`isError: true`) are returned without terminating the
+server.
+
+### Registering it in an MCP client
+
+Add `voxel` to the client's local stdio MCP server configuration (the exact
+file/key name varies by client; the common `mcpServers` shape is shown):
+
+```json
+{
+  "mcpServers": {
+    "voxel": {
+      "command": "/absolute/path/to/voxel",
+      "args": ["mcp", "/absolute/path/to/dicom-root"]
+    }
+  }
+}
+```
+
+On Windows use the absolute path to `voxel.exe`. Add `"--max-size", "768"` to
+`args` if you want a server-wide default other than 768 pixels; individual
+render calls can also pass `max_size`.
+
+> **Privacy warning — what the agent sees goes to the model provider.**
+> Images returned by this server are PNG renderings of the DICOM pixels and
+> **may contain burned-in patient text, names, dates, or other identifiers**.
+> Metadata, skipped-file entries, and error messages may also reveal study
+> information. When using a remote/hosted model provider, those images and
+> results are transmitted to that provider. Use this server only with public
+> studies or studies that have been properly de-identified for the provider's
+> policies (including burned-in pixel text), unless the model runs locally on
+> a trusted machine. The server omits PatientName/PatientID/PatientBirthDate
+> DICOM attributes from its own responses, but it does **not** redact
+> burned-in text inside pixels or sanitize filenames.
+
+### Tools
+
+All tools accept an optional `directory` path relative to `<root-dir>`
+(default `"."`). Directory paths must stay under `<root-dir>`: absolute paths,
+`..`, and symbolic links/reparse points anywhere in the path are rejected.
+Scanning is flat (subdirectories are reported skipped, not traversed).
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `list_series` | `directory?` | JSON text `{directory, series:[{uid,modality,rows,cols,slices,spacing_mm,warnings}], skipped:[{file|uid,reason}]}`; metadata only, never decodes pixels |
+| `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?` | PNG `image` content plus JSON text |
+| `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?` | PNG `image` content plus JSON text (`index` is `null`) |
+| `probe_voxel` | `directory?`, `series_uid`, `x`, `y`, `z` | JSON text `{value, patient_mm}` in rescaled units / LPS mm |
+| `region_statistics` | `directory?`, `series_uid`, `slice`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` and `radius` (pixels) or `radius_mm` | JSON text with `min`, `max`, `mean`, population `standard_deviation` (also `std_dev`), `count`, `area_mm2`, and `pixel_spacing_mm` |
+
+Render JSON text includes:
+
+- `plane`, `index` (integer for slice, `null` for MIP), `width`, `height`,
+  `size: {width,height}`, and `mm_per_pixel` (matches the returned PNG);
+- `window: {center,width,source}` where `source` is `explicit`, `preset`, or
+  `modality_default`; presets/defaults also include `name`/`preset` (and
+  `modality` for defaults);
+- `screen_edges`: `{left,right,top,bottom}` each with patient direction
+  (`patient-right`, `patient-left`, `anterior`, `posterior`, `superior`,
+  `inferior`) and DICOM orientation code (`R`, `L`, `A`, `P`, `S`, `I`), plus
+  `screen_edge_codes` and `patient_directions` shorthand maps.
+
+Window names (case-insensitive; `soft_tissue`/`soft tissue` accepted):
+
+| Preset | Center | Width |
+|---|---:|---:|
+| `lung` | -600 | 1500 |
+| `soft-tissue` | 40 | 400 |
+| `bone` | 400 | 1800 |
+| `brain` | 40 | 80 |
+
+Explicit `C,W` is accepted in `window` or via `window_center`/`window_width`.
+With no window: CT (and other non-MR modalities) defaults to `soft-tissue`;
+MR defaults to `brain`. The response states which preset was used and its
+source.
+
+Images are capped on the long side at **768 px by default** (`max_size` per
+call, or `--max-size N` at server startup; valid 1..=16384). When capping is
+needed the renderer samples at a coarser square pixel size rather than
+post-resizing, so the reported `mm_per_pixel` exactly matches the returned PNG
+pixel grid. Existing `slice`/`mip` CLI output is unaffected (its uncapped path
+remains byte-identical, verified by pin tests).
+
+Region statistics are computed on a native (sorted-slice) slice in rescaled
+units. Rectangle coordinates are 0-based native pixel indices `(x=column,
+y=row)`; circle centers use the same pixel coordinates, `radius` is in pixels
+(area `π r² dx dy`), and `radius_mm` selects a physically circular region
+(area `π r_mm²`). Standard deviation is the population standard deviation
+(divide by count). Regions selecting no pixels or exceeding slice bounds
+return a tool error.
+
+Loaded volumes are cached in memory per `(directory, series_uid)` for the
+process lifetime, so repeated render/probe/region calls do not re-read or
+re-decode files. The server writes nothing to disk and makes no network calls.
+It does not read or expose PatientName, PatientID, or PatientBirthDate tags;
+all responses avoid them. MCP sessions are single stdio clients; there is no
+authentication, TLS, or write tool.
 
 ## Geometry and rendering conventions
 

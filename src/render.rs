@@ -154,6 +154,26 @@ struct PlaneConfig {
     height: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EdgeDirection {
+    pub direction: &'static str,
+    pub code: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScreenEdges {
+    pub left: EdgeDirection,
+    pub right: EdgeDirection,
+    pub top: EdgeDirection,
+    pub bottom: EdgeDirection,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RenderMetadata {
+    pub mm_per_pixel: f64,
+    pub screen_edges: ScreenEdges,
+}
+
 fn render_error(message: impl Into<String>) -> Error {
     Error::Render(message.into())
 }
@@ -197,6 +217,13 @@ fn validate_window(window: Window) -> Result<(), Error> {
 }
 
 fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
+    prepare_geometry_with_min_spacing(volume, None)
+}
+
+fn prepare_geometry_with_min_spacing(
+    volume: &Volume,
+    min_pixel_size: Option<f64>,
+) -> Result<Geometry, Error> {
     if volume.rows == 0 || volume.cols == 0 || volume.slices == 0 {
         return Err(render_error("volume has empty dimensions"));
     }
@@ -284,7 +311,18 @@ fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
     let dx = volume.spacing_mm[2];
     let dy = volume.spacing_mm[1];
     let dz = volume.spacing_mm[0];
-    let s = dz.min(dy).min(dx);
+    let base_s = dz.min(dy).min(dx);
+    let s = match min_pixel_size {
+        Some(minimum) => {
+            if !minimum.is_finite() || minimum <= 0.0 {
+                return Err(render_error(
+                    "requested output pixel size must be positive and finite",
+                ));
+            }
+            base_s.max(minimum)
+        }
+        None => base_s,
+    };
     if !s.is_finite() || s <= 0.0 {
         return Err(render_error(
             "smallest volume spacing must be positive and finite",
@@ -317,6 +355,127 @@ fn prepare_geometry(volume: &Volume) -> Result<Geometry, Error> {
         s,
         assignment,
     })
+}
+
+fn patient_direction(patient_axis: usize, positive: bool) -> EdgeDirection {
+    match (patient_axis, positive) {
+        (0, true) => EdgeDirection {
+            direction: "patient-left",
+            code: "L",
+        },
+        (0, false) => EdgeDirection {
+            direction: "patient-right",
+            code: "R",
+        },
+        (1, true) => EdgeDirection {
+            direction: "posterior",
+            code: "P",
+        },
+        (1, false) => EdgeDirection {
+            direction: "anterior",
+            code: "A",
+        },
+        (_, true) => EdgeDirection {
+            direction: "superior",
+            code: "S",
+        },
+        (_, false) => EdgeDirection {
+            direction: "inferior",
+            code: "I",
+        },
+    }
+}
+
+fn screen_edges(geometry: &Geometry, config: &PlaneConfig) -> ScreenEdges {
+    let h_patient = geometry.assignment.patient_of_axis[config.h_axis];
+    let h_axis_sign = if dot(geometry.axes[config.h_axis], unit_patient_axis(h_patient)) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let left_sign = if config.h_sign >= 0.0 {
+        -h_axis_sign
+    } else {
+        h_axis_sign
+    };
+    let left = patient_direction(h_patient, left_sign >= 0.0);
+    let right = patient_direction(h_patient, left_sign < 0.0);
+
+    let v_patient = geometry.assignment.patient_of_axis[config.v_axis];
+    let v_axis_sign = if dot(geometry.axes[config.v_axis], unit_patient_axis(v_patient)) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let top_sign = if config.v_sign >= 0.0 {
+        -v_axis_sign
+    } else {
+        v_axis_sign
+    };
+    let top = patient_direction(v_patient, top_sign >= 0.0);
+    let bottom = patient_direction(v_patient, top_sign < 0.0);
+    ScreenEdges {
+        left,
+        right,
+        top,
+        bottom,
+    }
+}
+
+fn capped_geometry(
+    volume: &Volume,
+    plane: Plane,
+    max_size: usize,
+) -> Result<(Geometry, PlaneConfig), Error> {
+    if max_size == 0 {
+        return Err(render_error("image max_size must be at least 1 pixel"));
+    }
+    let base_geometry = prepare_geometry_with_min_spacing(volume, None)?;
+    let (_, h_patient, _, v_patient, _) = plane_definition(plane);
+    let h_axis = base_geometry.assignment.axis_of_patient[h_patient];
+    let v_axis = base_geometry.assignment.axis_of_patient[v_patient];
+    let span_h = base_geometry.upper[h_axis] - base_geometry.lower[h_axis];
+    let span_v = base_geometry.upper[v_axis] - base_geometry.lower[v_axis];
+    let base_width = (span_h / base_geometry.s - 1e-9).ceil();
+    let base_height = (span_v / base_geometry.s - 1e-9).ceil();
+    if base_width.is_finite()
+        && base_height.is_finite()
+        && base_width >= 1.0
+        && base_height >= 1.0
+        && base_width <= max_size as f64
+        && base_height <= max_size as f64
+    {
+        let base_config = plane_config(&base_geometry, plane)?;
+        if base_config.width <= max_size && base_config.height <= max_size {
+            return Ok((base_geometry, base_config));
+        }
+    }
+    let mut target = base_geometry
+        .s
+        .max(span_h / max_size as f64)
+        .max(span_v / max_size as f64);
+    if !target.is_finite() || target <= 0.0 {
+        return Err(render_error(
+            "could not compute a valid pixel size for the requested max_size",
+        ));
+    }
+    for _ in 0..32 {
+        let geometry = prepare_geometry_with_min_spacing(volume, Some(target))?;
+        let config = plane_config(&geometry, plane)?;
+        if config.width <= max_size && config.height <= max_size {
+            return Ok((geometry, config));
+        }
+        let largest = config.width.max(config.height);
+        target *= (largest as f64 / max_size as f64).max(1.0) * (1.0 + 1e-12);
+        if !target.is_finite() {
+            return Err(render_error(
+                "could not compute a valid pixel size for the requested max_size",
+            ));
+        }
+    }
+    Err(render_error(
+        "could not cap image dimensions to max_size after repeated attempts",
+    ))
 }
 
 /// Returns (patient normal axis, patient horizontal axis and desired screen
@@ -634,35 +793,33 @@ fn depth_coordinates(volume: &Volume, geometry: &Geometry, axis: usize) -> Vec<f
     }
 }
 
-/// Render one canonical slice with square output pixels.
-pub fn render_slice(
+fn render_slice_with_geometry(
     volume: &Volume,
     plane: Plane,
     index: usize,
     window: Window,
+    geometry: &Geometry,
+    config: &PlaneConfig,
 ) -> Result<RenderedImage, Error> {
-    validate_window(window)?;
-    let geometry = prepare_geometry(volume)?;
-    let config = plane_config(&geometry, plane)?;
-    let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
+    let native_index = canonical_plane_native_index(geometry, config, plane, index)?;
     let total = checked_pixel_count(config.width, config.height)?;
     let expected_samples = volume.rows * volume.cols;
     let all_loaded = volume
         .data
         .iter()
         .all(|slice| slice.raw.len() == expected_samples);
-    let fixed = axis_center_coordinate(volume, &geometry, config.normal_axis, native_index);
-    let normal_pos = axis_sample(volume, &geometry, config.normal_axis, fixed);
+    let fixed = axis_center_coordinate(volume, geometry, config.normal_axis, native_index);
+    let normal_pos = axis_sample(volume, geometry, config.normal_axis, fixed);
     let h_positions: Vec<AxisSample> = (0..config.width)
         .map(|col| {
-            let coordinate = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
-            axis_sample(volume, &geometry, config.h_axis, coordinate)
+            let coordinate = screen_axis_coordinate(geometry, config.h_axis, col, config.h_sign);
+            axis_sample(volume, geometry, config.h_axis, coordinate)
         })
         .collect();
     let v_positions: Vec<AxisSample> = (0..config.height)
         .map(|row| {
-            let coordinate = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
-            axis_sample(volume, &geometry, config.v_axis, coordinate)
+            let coordinate = screen_axis_coordinate(geometry, config.v_axis, row, config.v_sign);
+            axis_sample(volume, geometry, config.v_axis, coordinate)
         })
         .collect();
     let compute_row = |row: usize, out_row: &mut [u8]| {
@@ -685,14 +842,14 @@ pub fn render_slice(
     })
 }
 
-/// Render a maximum-intensity projection along the selected volume plane's
-/// normal axis.
-pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<RenderedImage, Error> {
-    validate_window(window)?;
-    let geometry = prepare_geometry(volume)?;
-    let config = plane_config(&geometry, plane)?;
+fn render_mip_with_geometry(
+    volume: &Volume,
+    window: Window,
+    geometry: &Geometry,
+    config: &PlaneConfig,
+) -> Result<RenderedImage, Error> {
     let total = checked_pixel_count(config.width, config.height)?;
-    let depth = depth_coordinates(volume, &geometry, config.normal_axis);
+    let depth = depth_coordinates(volume, geometry, config.normal_axis);
     if depth.is_empty() {
         return Err(render_error("MIP has no depth samples"));
     }
@@ -703,19 +860,19 @@ pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<Rende
         .all(|slice| slice.raw.len() == expected_samples);
     let h_positions: Vec<AxisSample> = (0..config.width)
         .map(|col| {
-            let coordinate = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
-            axis_sample(volume, &geometry, config.h_axis, coordinate)
+            let coordinate = screen_axis_coordinate(geometry, config.h_axis, col, config.h_sign);
+            axis_sample(volume, geometry, config.h_axis, coordinate)
         })
         .collect();
     let v_positions: Vec<AxisSample> = (0..config.height)
         .map(|row| {
-            let coordinate = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
-            axis_sample(volume, &geometry, config.v_axis, coordinate)
+            let coordinate = screen_axis_coordinate(geometry, config.v_axis, row, config.v_sign);
+            axis_sample(volume, geometry, config.v_axis, coordinate)
         })
         .collect();
     let depth_positions: Vec<AxisSample> = depth
         .iter()
-        .map(|&coordinate| axis_sample(volume, &geometry, config.normal_axis, coordinate))
+        .map(|&coordinate| axis_sample(volume, geometry, config.normal_axis, coordinate))
         .collect();
     let total_samples = total.saturating_mul(depth_positions.len());
     let compute_row = |row: usize, out_row: &mut [u8]| {
@@ -786,6 +943,65 @@ pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<Rende
         height: config.height,
         pixels,
     })
+}
+
+/// Render one canonical slice with square output pixels.
+pub fn render_slice(
+    volume: &Volume,
+    plane: Plane,
+    index: usize,
+    window: Window,
+) -> Result<RenderedImage, Error> {
+    validate_window(window)?;
+    let geometry = prepare_geometry(volume)?;
+    let config = plane_config(&geometry, plane)?;
+    render_slice_with_geometry(volume, plane, index, window, &geometry, &config)
+}
+
+/// Render a maximum-intensity projection along the selected volume plane's
+/// normal axis.
+pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<RenderedImage, Error> {
+    validate_window(window)?;
+    let geometry = prepare_geometry(volume)?;
+    let config = plane_config(&geometry, plane)?;
+    render_mip_with_geometry(volume, window, &geometry, &config)
+}
+
+pub(crate) fn render_slice_capped(
+    volume: &Volume,
+    plane: Plane,
+    index: usize,
+    window: Window,
+    max_size: usize,
+) -> Result<(RenderedImage, RenderMetadata), Error> {
+    validate_window(window)?;
+    let (geometry, config) = capped_geometry(volume, plane, max_size)?;
+    let image = render_slice_with_geometry(volume, plane, index, window, &geometry, &config)?;
+    Ok((
+        image,
+        RenderMetadata {
+            mm_per_pixel: geometry.s,
+            screen_edges: screen_edges(&geometry, &config),
+        },
+    ))
+}
+
+pub(crate) fn render_mip_capped(
+    volume: &Volume,
+    plane: Plane,
+    window: Window,
+    max_size: usize,
+) -> Result<(RenderedImage, RenderMetadata), Error> {
+    validate_window(window)?;
+    let (geometry, config) = capped_geometry(volume, plane, max_size)?;
+    let image = render_mip_with_geometry(volume, window, &geometry, &config)?;
+    Ok((
+        image,
+        RenderMetadata {
+            mm_per_pixel: geometry.s,
+            screen_edges: screen_edges(&geometry, &config),
+        },
+    ))
 }
 
 /// Encode an image as an 8-bit grayscale PNG without ancillary metadata.

@@ -19,7 +19,8 @@ const USAGE: &str = "usage:
   voxel series <dir>
   voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
   voxel mip <dir> --series UID --plane P --window C,W --out f.png
-  voxel probe <dir> --series UID --voxel x,y,z";
+  voxel probe <dir> --series UID --voxel x,y,z
+  voxel mcp <root-dir> [--max-size N]";
 
 type Options = BTreeMap<String, OsString>;
 
@@ -191,6 +192,55 @@ fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
     write_stdout_line(&json)
 }
 
+fn command_mcp(args: &[OsString]) -> Result<(), Error> {
+    if args.len() < 2 {
+        return Err(usage(format!(
+            "mcp expects <root-dir> [--max-size N]\n{USAGE}"
+        )));
+    }
+    let root = PathBuf::from(&args[1]);
+    let mut max_size = crate::mcp::DEFAULT_MAX_IMAGE_SIZE;
+    let mut index = 2usize;
+    while index < args.len() {
+        let argument = args[index]
+            .to_str()
+            .ok_or_else(|| usage("option is not valid UTF-8"))?;
+        let (name, inline_value) = match argument.split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(value.to_string())),
+            None => (argument.to_string(), None),
+        };
+        if name != "--max-size" && name != "--max-image-size" {
+            return Err(usage(format!(
+                "unknown option '{argument}' for mcp\n{USAGE}"
+            )));
+        }
+        let value = if let Some(value) = inline_value {
+            value
+        } else {
+            index += 1;
+            let Some(next) = args.get(index) else {
+                return Err(usage(format!("missing value for option {name}")));
+            };
+            next.to_str()
+                .ok_or_else(|| usage("option value is not valid UTF-8"))?
+                .to_string()
+        };
+        let parsed = value.trim().parse::<usize>().map_err(|_| {
+            usage(format!(
+                "invalid value '{value}' for {name}; expected a positive integer"
+            ))
+        })?;
+        if parsed == 0 || parsed > 16_384 {
+            return Err(usage(format!(
+                "{name} must be in 1..=16384, found {parsed}"
+            )));
+        }
+        max_size = parsed;
+        index += 1;
+    }
+    crate::mcp::serve_stdio(&root, max_size)
+}
+
 /// Run the `voxel` CLI with arguments excluding the program name.
 pub fn run(args: &[OsString]) -> Result<(), Error> {
     let Some(command_os) = args.first() else {
@@ -232,6 +282,7 @@ pub fn run(args: &[OsString]) -> Result<(), Error> {
             let mut options = parse_options(&args[2..])?;
             command_probe(&dir, &mut options)
         }
+        "mcp" => command_mcp(args),
         other => Err(usage(format!("unknown command '{other}'\n{USAGE}"))),
     }
 }

@@ -6,5 +6,6 @@
 pub mod cli;
 pub mod dicom;
 pub mod error;
+pub mod mcp;
 pub mod render;
 pub mod volume;

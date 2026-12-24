@@ -1,0 +1,1110 @@
+mod common;
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+
+use common::*;
+use serde_json::{Value, json};
+
+struct Session {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    reader: BufReader<ChildStdout>,
+    next_id: u64,
+    last_raw: String,
+}
+
+impl Session {
+    fn start(root: &Path) -> Self {
+        Self::start_with_args(root, &[])
+    }
+
+    fn start_with_args(root: &Path, extra_args: &[&str]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_voxel"));
+        command
+            .arg("mcp")
+            .arg(root)
+            .args(extra_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("spawn voxel mcp");
+        let stdin = child.stdin.take().expect("child stdin");
+        let stdout = child.stdout.take().expect("child stdout");
+        Self {
+            child,
+            stdin: Some(stdin),
+            reader: BufReader::new(stdout),
+            next_id: 1,
+            last_raw: String::new(),
+        }
+    }
+
+    fn send_raw(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().expect("session stdin open");
+        stdin
+            .write_all(line.as_bytes())
+            .expect("write request line");
+        stdin.write_all(b"\n").expect("write newline");
+        stdin.flush().expect("flush request");
+    }
+
+    fn send_value(&mut self, value: &Value) {
+        self.send_raw(&serde_json::to_string(value).expect("serialize request"));
+    }
+
+    fn read_response(&mut self) -> Value {
+        let mut line = String::new();
+        let read = self
+            .reader
+            .read_line(&mut line)
+            .expect("read response line");
+        assert!(read > 0, "server closed stdout before a response");
+        assert!(line.ends_with('\n'), "response must be newline-delimited");
+        self.last_raw = line.clone();
+        serde_json::from_str(line.trim_end()).unwrap_or_else(|err| {
+            panic!("response is not valid JSON ({err}): {line:?}");
+        })
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_value(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }));
+        let response = self.read_response();
+        assert_eq!(response["jsonrpc"], json!("2.0"));
+        assert_eq!(response["id"], json!(id));
+        response
+    }
+
+    fn initialize(&mut self) -> Value {
+        let response = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "voxel-mcp-tests", "version": "1.0.0"}
+            }),
+        );
+        assert!(
+            response.get("error").is_none(),
+            "initialize error: {response:?}"
+        );
+        assert!(
+            response.get("result").is_some(),
+            "initialize result: {response:?}"
+        );
+        self.send_value(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }));
+        response["result"].clone()
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
+        let response = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        assert!(
+            response.get("error").is_none(),
+            "tools/call {name} protocol error: {response:?}"
+        );
+        response["result"].clone()
+    }
+
+    fn finish(mut self) -> ExitStatus {
+        drop(self.stdin.take());
+        self.child.wait().expect("wait for voxel mcp")
+    }
+}
+
+fn content_text(result: &Value) -> String {
+    let content = result["content"].as_array().expect("content array");
+    content
+        .iter()
+        .find(|item| item["type"] == json!("text"))
+        .and_then(|item| item["text"].as_str())
+        .unwrap_or_else(|| panic!("missing text content: {result:?}"))
+        .to_string()
+}
+
+fn content_json(result: &Value) -> Value {
+    serde_json::from_str(&content_text(result)).expect("text content is JSON")
+}
+
+fn decode_base64(text: &str) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => continue,
+            other => panic!("invalid base64 byte {other}"),
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push(((buffer >> bits) & 0xFF) as u8);
+            buffer &= (1u32 << bits) - 1;
+        }
+    }
+    output
+}
+
+fn content_png(result: &Value) -> (Value, Vec<u8>) {
+    let content = result["content"].as_array().expect("content array");
+    let image = content
+        .iter()
+        .find(|item| item["type"] == json!("image"))
+        .unwrap_or_else(|| panic!("missing image content: {result:?}"));
+    assert_eq!(image["mimeType"], json!("image/png"));
+    let data = image["data"].as_str().expect("image data string");
+    (content_json(result), decode_base64(data))
+}
+
+fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().expect("PNG header");
+    let size = reader.output_buffer_size().expect("PNG buffer");
+    let mut buffer = vec![0u8; size];
+    let info = reader.next_frame(&mut buffer).expect("PNG frame");
+    assert_eq!(info.color_type, png::ColorType::Grayscale);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    buffer.truncate(info.buffer_size());
+    (info.width, info.height, buffer)
+}
+
+fn assert_tool_error(result: &Value) {
+    assert_eq!(
+        result["isError"],
+        json!(true),
+        "expected tool error: {result:?}"
+    );
+    assert!(
+        !content_text(result).is_empty(),
+        "tool error must carry text"
+    );
+    assert!(
+        !result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == json!("image")),
+        "tool error must not return an image"
+    );
+}
+
+fn assert_rpc_error(response: &Value, expected_code: i64) {
+    let error = response
+        .get("error")
+        .unwrap_or_else(|| panic!("expected JSON-RPC error: {response:?}"));
+    assert_eq!(error["code"], json!(expected_code), "error: {error:?}");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "error message missing: {error:?}"
+    );
+}
+
+fn explicit_spec(
+    uid: &str,
+    rows: u16,
+    cols: u16,
+    samples: Vec<i32>,
+    spacing: [f64; 2],
+    ipp: [f64; 3],
+) -> ImageSpec {
+    let mut spec = ImageSpec::new(uid, rows, cols, samples);
+    spec.spacing = spacing;
+    spec.ipp = ipp;
+    spec
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_series(
+    dir: &TempDir,
+    prefix: &str,
+    uid: &str,
+    modality: &str,
+    rows: u16,
+    cols: u16,
+    slices: usize,
+    spacing: [f64; 2],
+    slice_step: f64,
+    mut value: impl FnMut(usize, usize, usize) -> i32,
+) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    for k in 0..slices {
+        let mut samples = Vec::with_capacity(usize::from(rows) * usize::from(cols));
+        for y in 0..usize::from(rows) {
+            for x in 0..usize::from(cols) {
+                samples.push(value(x, y, k));
+            }
+        }
+        let mut spec = explicit_spec(
+            uid,
+            rows,
+            cols,
+            samples,
+            spacing,
+            [0.0, 0.0, k as f64 * slice_step],
+        );
+        spec.modality = modality.to_string();
+        spec.slice_spacing_hint = Some(slice_step);
+        paths.push(dir.write(&format!("{prefix}_{k}.dcm"), &image_bytes(&spec)));
+    }
+    paths
+}
+
+#[test]
+fn mcp_protocol_initialize_ping_errors_and_tools_list() {
+    let root = TempDir::new("mcp_protocol");
+    let mut session = Session::start(root.path());
+    let initialized = session.initialize();
+    assert_eq!(initialized["protocolVersion"], json!("2025-06-18"));
+    assert!(initialized["capabilities"]["tools"].is_object());
+    assert_eq!(initialized["serverInfo"]["name"], json!("voxel"));
+    assert!(initialized["serverInfo"]["version"].as_str().is_some());
+
+    // Unsupported requested version negotiates down to a supported version.
+    let response = session.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2099-01-01",
+            "capabilities": {},
+            "clientInfo": {"name": "future", "version": "1"}
+        }),
+    );
+    assert!(response.get("error").is_none());
+    let negotiated = response["result"]["protocolVersion"]
+        .as_str()
+        .expect("protocol version");
+    assert_ne!(negotiated, "2099-01-01");
+
+    // Notifications must never produce output; ping answers directly.
+    session.send_value(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    }));
+    session.send_value(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": 123}
+    }));
+    let ping_id = session.next_id;
+    session.next_id += 1;
+    session.send_value(&json!({"jsonrpc": "2.0", "id": ping_id, "method": "ping"}));
+    let ping = session.read_response();
+    assert_eq!(ping["id"], json!(ping_id));
+    assert_eq!(ping["result"], json!({}));
+
+    // Unknown method.
+    let unknown = session.request("no/such/method", json!({}));
+    assert_rpc_error(&unknown, -32601);
+
+    // Parse error followed by a working ping proves the server survives.
+    session.send_raw("{not valid json");
+    let parse_error = session.read_response();
+    assert_eq!(parse_error["id"], Value::Null);
+    assert_rpc_error(&parse_error, -32700);
+    let ping = session.request("ping", json!({}));
+    assert_eq!(ping["result"], json!({}));
+
+    // Invalid request shape.
+    session.send_raw("[1,2,3]");
+    let invalid = session.read_response();
+    assert_rpc_error(&invalid, -32600);
+    let ping = session.request("ping", json!({}));
+    assert_eq!(ping["result"], json!({}));
+
+    // tools/list exposes all required tools with object input schemas.
+    let list = session.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().expect("tools array");
+    for required in [
+        "list_series",
+        "render_slice",
+        "render_mip",
+        "probe_voxel",
+        "region_statistics",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == json!(required))
+            .unwrap_or_else(|| panic!("missing tool {required}: {tools:?}"));
+        assert_eq!(tool["inputSchema"]["type"], json!("object"));
+        assert!(
+            tool["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "tool {required} needs a description"
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
+    }
+
+    // Unknown tool and malformed tool arguments are JSON-RPC protocol errors.
+    let unknown_tool = session.request(
+        "tools/call",
+        json!({"name": "does_not_exist", "arguments": {}}),
+    );
+    assert_rpc_error(&unknown_tool, -32602);
+    let missing_args = session.request(
+        "tools/call",
+        json!({"name": "render_slice", "arguments": {"series_uid": "1.2.3"}}),
+    );
+    assert_rpc_error(&missing_args, -32602);
+
+    // Invalid JSON-RPC envelope.
+    session.send_value(&json!({"id": 77, "method": "ping"}));
+    let invalid_envelope = session.read_response();
+    assert_rpc_error(&invalid_envelope, -32600);
+
+    let status = session.finish();
+    assert!(status.success(), "server exit status: {status}");
+}
+
+#[test]
+fn mcp_list_series_reports_skipped_and_omits_patient_identity() {
+    let root = TempDir::new("mcp_list");
+    let uid = "1.2.3.930.1";
+    for k in 0..2 {
+        let mut spec = explicit_spec(
+            uid,
+            2,
+            2,
+            vec![10 + k * 20, 11 + k * 20, 20 + k * 20, 21 + k * 20],
+            [1.0, 1.0],
+            [0.0, 0.0, k as f64],
+        );
+        spec.extra_elements = vec![
+            explicit_elem((0x0010, 0x0010), "PN", b"DOE^JOHN"),
+            explicit_elem((0x0010, 0x0020), "LO", b"PATIENT-SECRET-123"),
+            explicit_elem((0x0010, 0x0030), "DA", b"19700101"),
+        ];
+        root.write(&format!("study/good_{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut color = explicit_spec("1.2.3.930.2", 1, 1, vec![7], [1.0, 1.0], [0.0, 0.0, 0.0]);
+    color.samples_per_pixel = 3;
+    color.modality = "OT".to_string();
+    root.write("study/color.dcm", &image_bytes(&color));
+    root.write("study/notes.txt", b"not a DICOM file\n");
+
+    let mut session = Session::start(root.path());
+    session.initialize();
+    let result = session.call_tool("list_series", json!({"directory": "study"}));
+    assert!(
+        result.get("isError").is_none(),
+        "list_series error: {result:?}"
+    );
+    let raw = session.last_raw.clone();
+    let payload = content_json(&result);
+    assert_eq!(payload["series"].as_array().unwrap().len(), 1);
+    let series = &payload["series"][0];
+    assert_eq!(series["uid"], json!(uid));
+    assert_eq!(series["rows"], json!(2));
+    assert_eq!(series["cols"], json!(2));
+    assert_eq!(series["slices"], json!(2));
+    assert_eq!(series["modality"], json!("CT"));
+    let skipped = payload["skipped"].as_array().expect("skipped array");
+    assert_eq!(skipped.len(), 2, "skipped: {skipped:?}");
+    let color_entry = skipped
+        .iter()
+        .find(|entry| entry["file"] == json!("color.dcm"))
+        .expect("color skipped entry");
+    let color_reason = color_entry["reason"].as_str().unwrap().to_lowercase();
+    assert!(
+        color_reason.contains("samplesperpixel")
+            || color_reason.contains("color")
+            || color_reason.contains("multi-sample"),
+        "color reason: {color_reason}"
+    );
+    let notes_entry = skipped
+        .iter()
+        .find(|entry| entry["file"] == json!("notes.txt"))
+        .expect("notes skipped entry");
+    assert!(
+        notes_entry["reason"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("dicom")
+    );
+    for secret in ["DOE^JOHN", "PATIENT-SECRET-123", "19700101"] {
+        assert!(
+            !raw.contains(secret),
+            "patient field leaked in response: {raw}"
+        );
+    }
+    session.finish();
+}
+
+#[test]
+fn mcp_render_probe_edges_presets_and_size_cap_are_correct() {
+    let root = TempDir::new("mcp_render");
+    let uid = "1.2.3.931.1";
+    write_series(
+        &root,
+        "render/a",
+        uid,
+        "CT",
+        3,
+        4,
+        3,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| (k * 60 + y * 10 + x) as i32,
+    );
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    // Explicit window axial slice with identity mapping.
+    let result = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 1,
+            "window": "127.5,255"
+        }),
+    );
+    assert!(
+        result.get("isError").is_none(),
+        "render_slice error: {result:?}"
+    );
+    let (meta, png_bytes) = content_png(&result);
+    assert_eq!(meta["plane"], json!("axial"));
+    assert_eq!(meta["index"], json!(1));
+    assert_eq!(meta["width"], json!(4));
+    assert_eq!(meta["height"], json!(3));
+    assert_eq!(meta["mm_per_pixel"], json!(1.0));
+    assert_eq!(meta["window"]["center"], json!(127.5));
+    assert_eq!(meta["window"]["width"], json!(255.0));
+    assert_eq!(meta["window"]["source"], json!("explicit"));
+    assert_eq!(meta["screen_edges"]["left"]["code"], json!("R"));
+    assert_eq!(meta["screen_edges"]["right"]["code"], json!("L"));
+    assert_eq!(meta["screen_edges"]["top"]["code"], json!("A"));
+    assert_eq!(meta["screen_edges"]["bottom"]["code"], json!("P"));
+    let (width, height, pixels) = decode_png(&png_bytes);
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(pixels, vec![60, 61, 62, 63, 70, 71, 72, 73, 80, 81, 82, 83]);
+
+    // Coronal/sagittal screen edge patient directions.
+    let coronal = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "plane": "coronal",
+            "index": 0,
+            "window": "127.5,255"
+        }),
+    );
+    let (meta, _) = content_png(&coronal);
+    assert_eq!(meta["screen_edges"]["left"]["code"], json!("R"));
+    assert_eq!(meta["screen_edges"]["right"]["code"], json!("L"));
+    assert_eq!(meta["screen_edges"]["top"]["code"], json!("S"));
+    assert_eq!(meta["screen_edges"]["bottom"]["code"], json!("I"));
+    let sagittal = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "plane": "sagittal",
+            "index": 0,
+            "window": "127.5,255"
+        }),
+    );
+    let (meta, _) = content_png(&sagittal);
+    assert_eq!(meta["screen_edges"]["left"]["code"], json!("A"));
+    assert_eq!(meta["screen_edges"]["right"]["code"], json!("P"));
+    assert_eq!(meta["screen_edges"]["top"]["code"], json!("S"));
+    assert_eq!(meta["screen_edges"]["bottom"]["code"], json!("I"));
+
+    // MIP has index null and takes max before windowing.
+    let mip = session.call_tool(
+        "render_mip",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "plane": "axial",
+            "window": "127.5,255"
+        }),
+    );
+    assert!(mip.get("isError").is_none(), "render_mip error: {mip:?}");
+    let (meta, png_bytes) = content_png(&mip);
+    assert_eq!(meta["plane"], json!("axial"));
+    assert_eq!(meta["index"], Value::Null);
+    let (_, _, pixels) = decode_png(&png_bytes);
+    assert_eq!(
+        pixels,
+        vec![120, 121, 122, 123, 130, 131, 132, 133, 140, 141, 142, 143]
+    );
+
+    // Window presets and modality default (CT -> soft-tissue).
+    let default_window = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 0
+        }),
+    );
+    let (meta, _) = content_png(&default_window);
+    assert_eq!(meta["window"]["source"], json!("modality_default"));
+    assert_eq!(meta["window"]["name"], json!("soft-tissue"));
+    assert_eq!(meta["window"]["center"], json!(40.0));
+    assert_eq!(meta["window"]["width"], json!(400.0));
+    for (preset, center, width) in [
+        ("lung", -600.0, 1500.0),
+        ("soft-tissue", 40.0, 400.0),
+        ("bone", 400.0, 1800.0),
+        ("brain", 40.0, 80.0),
+    ] {
+        let result = session.call_tool(
+            "render_slice",
+            json!({
+                "directory": "render",
+                "series_uid": uid,
+                "plane": "axial",
+                "index": 0,
+                "window": preset
+            }),
+        );
+        assert!(
+            result.get("isError").is_none(),
+            "preset {preset}: {result:?}"
+        );
+        let (meta, _) = content_png(&result);
+        assert_eq!(meta["window"]["source"], json!("preset"));
+        assert_eq!(meta["window"]["name"], json!(preset));
+        assert_eq!(meta["window"]["center"], json!(center));
+        assert_eq!(meta["window"]["width"], json!(width));
+    }
+    let mr_uid = "1.2.3.931.3";
+    write_series(
+        &root,
+        "mr/a",
+        mr_uid,
+        "MR",
+        2,
+        2,
+        1,
+        [1.0, 1.0],
+        1.0,
+        |x, y, _| (x + y) as i32,
+    );
+    let mr_default = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "mr",
+            "series_uid": mr_uid,
+            "plane": "axial",
+            "index": 0
+        }),
+    );
+    let (meta, _) = content_png(&mr_default);
+    assert_eq!(meta["window"]["source"], json!("modality_default"));
+    assert_eq!(meta["window"]["name"], json!("brain"));
+    assert_eq!(meta["window"]["modality"], json!("MR"));
+    assert_eq!(meta["window"]["center"], json!(40.0));
+    assert_eq!(meta["window"]["width"], json!(80.0));
+
+    // Probe returns rescaled value and patient mm.
+    let probe = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "x": 2,
+            "y": 1,
+            "z": 2
+        }),
+    );
+    let probe_payload = content_json(&probe);
+    assert_eq!(probe_payload["value"], json!(132.0));
+    assert_eq!(probe_payload["patient_mm"], json!([2.0, 1.0, 2.0]));
+
+    // Image cap: anisotropic spacing, long side capped by max_size.
+    let aniso_uid = "1.2.3.931.2";
+    write_series(
+        &root,
+        "aniso/a",
+        aniso_uid,
+        "CT",
+        4,
+        5,
+        2,
+        [2.0, 3.0],
+        2.0,
+        |x, y, k| (k * 50 + y * 10 + x) as i32,
+    );
+    let capped = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "aniso",
+            "series_uid": aniso_uid,
+            "plane": "axial",
+            "index": 0,
+            "window": "127.5,255",
+            "max_size": 4
+        }),
+    );
+    assert!(capped.get("isError").is_none(), "capped error: {capped:?}");
+    let (meta, png_bytes) = content_png(&capped);
+    let (width, height, _) = decode_png(&png_bytes);
+    assert_eq!(width, meta["width"].as_u64().unwrap() as u32);
+    assert_eq!(height, meta["height"].as_u64().unwrap() as u32);
+    assert!(
+        width.max(height) <= 4,
+        "image not capped: {}x{}",
+        width,
+        height
+    );
+    assert_eq!(width, 4);
+    let mm = meta["mm_per_pixel"].as_f64().unwrap();
+    assert!((mm - 3.75).abs() < 1e-9, "mm_per_pixel {mm}");
+
+    // Server-level configurable default cap.
+    let mut capped_session = Session::start_with_args(root.path(), &["--max-size", "4"]);
+    capped_session.initialize();
+    let result = capped_session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "aniso",
+            "series_uid": aniso_uid,
+            "plane": "axial",
+            "index": 0,
+            "window": "127.5,255"
+        }),
+    );
+    let (meta, png_bytes) = content_png(&result);
+    let (width, height, _) = decode_png(&png_bytes);
+    assert!(width.max(height) <= 4);
+    assert_eq!(width, 4);
+    assert_eq!(meta["mm_per_pixel"], json!(3.75));
+    capped_session.finish();
+
+    // Bad arguments and invalid window/index produce errors but keep serving.
+    let bad_plane = session.request(
+        "tools/call",
+        json!({
+            "name": "render_slice",
+            "arguments": {
+                "directory": "render",
+                "series_uid": uid,
+                "plane": "diagonal",
+                "index": 0
+            }
+        }),
+    );
+    assert_rpc_error(&bad_plane, -32602);
+    let bad_window = session.request(
+        "tools/call",
+        json!({
+            "name": "render_slice",
+            "arguments": {
+                "directory": "render",
+                "series_uid": uid,
+                "plane": "axial",
+                "index": 0,
+                "window": "huge"
+            }
+        }),
+    );
+    assert_rpc_error(&bad_window, -32602);
+    let bad_index = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": "render",
+            "series_uid": uid,
+            "plane": "axial",
+            "index": 99
+        }),
+    );
+    assert_tool_error(&bad_index);
+    let ping = session.request("ping", json!({}));
+    assert_eq!(ping["result"], json!({}));
+    session.finish();
+}
+
+#[test]
+fn mcp_region_statistics_rectangle_and_circle_rescaled() {
+    let root = TempDir::new("mcp_region");
+    let uid = "1.2.3.932.1";
+    for k in 0..2 {
+        let mut samples = Vec::new();
+        for y in 0..4usize {
+            for x in 0..5usize {
+                samples.push((1 + y * 5 + x + k * 100) as i32);
+            }
+        }
+        let mut spec = explicit_spec(uid, 4, 5, samples, [2.0, 3.0], [0.0, 0.0, k as f64 * 2.0]);
+        spec.slice_spacing_hint = Some(2.0);
+        spec.slope = 2.0;
+        spec.intercept = -10.0;
+        root.write(&format!("region/slice_{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    let rect = session.call_tool(
+        "region_statistics",
+        json!({
+            "directory": "region",
+            "series_uid": uid,
+            "slice": 0,
+            "shape": "rectangle",
+            "x": 1,
+            "y": 1,
+            "width": 2,
+            "height": 2
+        }),
+    );
+    assert!(rect.get("isError").is_none(), "rect error: {rect:?}");
+    let rect_json = content_json(&rect);
+    assert_eq!(rect_json["slice"], json!(0));
+    assert_eq!(rect_json["shape"], json!("rectangle"));
+    assert_eq!(rect_json["count"], json!(4));
+    assert_eq!(rect_json["min"], json!(4.0));
+    assert_eq!(rect_json["max"], json!(16.0));
+    assert_eq!(rect_json["mean"], json!(10.0));
+    assert!((rect_json["standard_deviation"].as_f64().unwrap() - 26.0f64.sqrt()).abs() < 1e-9);
+    assert!((rect_json["area_mm2"].as_f64().unwrap() - 24.0).abs() < 1e-9);
+
+    let circle = session.call_tool(
+        "region_statistics",
+        json!({
+            "directory": "region",
+            "series_uid": uid,
+            "slice": 0,
+            "shape": "circle",
+            "center_x": 2,
+            "center_y": 2,
+            "radius": 1
+        }),
+    );
+    assert!(circle.get("isError").is_none(), "circle error: {circle:?}");
+    let circle_json = content_json(&circle);
+    assert_eq!(circle_json["shape"], json!("circle"));
+    assert_eq!(circle_json["count"], json!(5));
+    assert_eq!(circle_json["min"], json!(6.0));
+    assert_eq!(circle_json["max"], json!(26.0));
+    assert_eq!(circle_json["mean"], json!(16.0));
+    assert!((circle_json["standard_deviation"].as_f64().unwrap() - 41.6f64.sqrt()).abs() < 1e-9);
+    assert!((circle_json["area_mm2"].as_f64().unwrap() - 6.0 * std::f64::consts::PI).abs() < 1e-9);
+
+    let mm_circle = session.call_tool(
+        "region_statistics",
+        json!({
+            "directory": "region",
+            "series_uid": uid,
+            "slice": 0,
+            "shape": "circle",
+            "center_x": 2,
+            "center_y": 2,
+            "radius_mm": 2
+        }),
+    );
+    assert!(
+        mm_circle.get("isError").is_none(),
+        "mm circle error: {mm_circle:?}"
+    );
+    let mm_circle_json = content_json(&mm_circle);
+    assert_eq!(mm_circle_json["count"], json!(3));
+    assert_eq!(mm_circle_json["min"], json!(6.0));
+    assert_eq!(mm_circle_json["max"], json!(26.0));
+    assert_eq!(mm_circle_json["mean"], json!(16.0));
+    assert!(
+        (mm_circle_json["standard_deviation"].as_f64().unwrap() - (200.0f64 / 3.0).sqrt()).abs()
+            < 1e-9
+    );
+    assert!(
+        (mm_circle_json["area_mm2"].as_f64().unwrap() - 4.0 * std::f64::consts::PI).abs() < 1e-9
+    );
+
+    let out_of_bounds = session.call_tool(
+        "region_statistics",
+        json!({
+            "directory": "region",
+            "series_uid": uid,
+            "slice": 0,
+            "shape": "rectangle",
+            "x": 4,
+            "y": 0,
+            "width": 2,
+            "height": 1
+        }),
+    );
+    assert_tool_error(&out_of_bounds);
+    let bad_shape = session.request(
+        "tools/call",
+        json!({
+            "name": "region_statistics",
+            "arguments": {
+                "directory": "region",
+                "series_uid": uid,
+                "slice": 0,
+                "shape": "triangle",
+                "x": 0, "y": 0, "width": 1, "height": 1
+            }
+        }),
+    );
+    assert_rpc_error(&bad_shape, -32602);
+    let bad_slice = session.call_tool(
+        "region_statistics",
+        json!({
+            "directory": "region",
+            "series_uid": uid,
+            "slice": 9,
+            "shape": "rectangle",
+            "x": 0, "y": 0, "width": 1, "height": 1
+        }),
+    );
+    assert_tool_error(&bad_slice);
+    let ping = session.request("ping", json!({}));
+    assert_eq!(ping["result"], json!({}));
+    session.finish();
+}
+
+#[test]
+fn mcp_confines_paths_rejects_links_caches_volumes_and_writes_nothing() {
+    let root = TempDir::new("mcp_root");
+    let outside = TempDir::new("mcp_outside");
+    let uid = "1.2.3.933.1";
+    write_series(
+        &root,
+        "cache/a",
+        uid,
+        "CT",
+        2,
+        2,
+        2,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| (k * 10 + y * 2 + x) as i32,
+    );
+    let outside_uid = "1.2.3.933.2";
+    write_series(
+        &outside,
+        "outside/a",
+        outside_uid,
+        "CT",
+        1,
+        1,
+        1,
+        [1.0, 1.0],
+        1.0,
+        |_, _, _| 7,
+    );
+
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    // Traversal and absolute paths are refused.
+    let outside_name = outside
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let traversal_dir = format!("../{outside_name}");
+    for directory in [
+        traversal_dir.clone(),
+        outside.path().to_string_lossy().into_owned(),
+        "cache/../cache".to_string(),
+        "C:\\Windows".to_string(),
+        "/etc".to_string(),
+    ] {
+        let result = session.call_tool("list_series", json!({"directory": directory}));
+        assert_tool_error(&result);
+    }
+    let traversal_render = session.call_tool(
+        "render_slice",
+        json!({
+            "directory": traversal_dir,
+            "series_uid": outside_uid,
+            "plane": "axial",
+            "index": 0
+        }),
+    );
+    assert_tool_error(&traversal_render);
+
+    // Symlink/junction traversal is refused when the OS lets the test make one.
+    let link_path = root.path().join("link_outside");
+    let link_made = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &link_path).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &link_path).is_ok()
+        }
+    };
+    if link_made {
+        let result = session.call_tool("list_series", json!({"directory": "link_outside"}));
+        assert_tool_error(&result);
+        let result = session.call_tool(
+            "render_slice",
+            json!({
+                "directory": "link_outside",
+                "series_uid": outside_uid,
+                "plane": "axial",
+                "index": 0
+            }),
+        );
+        assert_tool_error(&result);
+    }
+    let root_before: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+
+    // First call loads the whole volume into the cache.
+    let first_probe = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "cache",
+            "series_uid": uid,
+            "x": 1,
+            "y": 0,
+            "z": 1
+        }),
+    );
+    assert!(
+        first_probe.get("isError").is_none(),
+        "probe error: {first_probe:?}"
+    );
+    let first_value = content_json(&first_probe)["value"].clone();
+    assert_eq!(first_value, json!(11.0));
+    let render_before = session.call_tool(
+        "render_mip",
+        json!({
+            "directory": "cache",
+            "series_uid": uid,
+            "plane": "sagittal",
+            "window": "127.5,255"
+        }),
+    );
+    assert!(render_before.get("isError").is_none());
+
+    // Removing a source slice must not break cached calls.
+    std::fs::remove_file(root.path().join("cache/a_1.dcm")).expect("remove cached source slice");
+    let cached_probe = session.call_tool(
+        "probe_voxel",
+        json!({
+            "directory": "cache",
+            "series_uid": uid,
+            "x": 1,
+            "y": 0,
+            "z": 1
+        }),
+    );
+    assert!(
+        cached_probe.get("isError").is_none(),
+        "cache probe error: {cached_probe:?}"
+    );
+    assert_eq!(content_json(&cached_probe)["value"], first_value);
+    let render_after = session.call_tool(
+        "render_mip",
+        json!({
+            "directory": "cache",
+            "series_uid": uid,
+            "plane": "sagittal",
+            "window": "127.5,255"
+        }),
+    );
+    assert!(
+        render_after.get("isError").is_none(),
+        "cache render error: {render_after:?}"
+    );
+    assert_eq!(content_png(&render_after).1, content_png(&render_before).1);
+
+    // No files created beside the DICOM inputs.
+    let root_after: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(root_before, root_after);
+
+    // Patient identity fields are absent from every result and error.
+    let phi_root = TempDir::new("mcp_phi");
+    let phi_uid = "1.2.3.934.1";
+    for k in 0..2 {
+        let mut spec = explicit_spec(
+            phi_uid,
+            2,
+            2,
+            vec![10 + k, 20 + k, 30 + k, 40 + k],
+            [1.0, 1.0],
+            [0.0, 0.0, k as f64],
+        );
+        spec.extra_elements = vec![
+            explicit_elem((0x0010, 0x0010), "PN", b"DOE^JOHN"),
+            explicit_elem((0x0010, 0x0020), "LO", b"PATIENT-SECRET-123"),
+            explicit_elem((0x0010, 0x0030), "DA", b"19700101"),
+        ];
+        phi_root.write(&format!("phi/{k}.dcm"), &image_bytes(&spec));
+    }
+    session.finish();
+    let mut phi_session = Session::start(phi_root.path());
+    phi_session.initialize();
+    let checks = [
+        phi_session.call_tool("list_series", json!({"directory": "phi"})),
+        phi_session.call_tool(
+            "render_slice",
+            json!({
+                "directory": "phi", "series_uid": phi_uid,
+                "plane": "axial", "index": 0, "window": "127.5,255"
+            }),
+        ),
+        phi_session.call_tool(
+            "render_mip",
+            json!({
+                "directory": "phi", "series_uid": phi_uid,
+                "plane": "axial", "window": "127.5,255"
+            }),
+        ),
+        phi_session.call_tool(
+            "probe_voxel",
+            json!({"directory": "phi", "series_uid": phi_uid, "x": 0, "y": 0, "z": 0}),
+        ),
+        phi_session.call_tool(
+            "region_statistics",
+            json!({
+                "directory": "phi", "series_uid": phi_uid, "slice": 0,
+                "shape": "rectangle", "x": 0, "y": 0, "width": 2, "height": 2
+            }),
+        ),
+        phi_session.call_tool(
+            "render_slice",
+            json!({
+                "directory": "phi", "series_uid": phi_uid,
+                "plane": "axial", "index": 99
+            }),
+        ),
+    ];
+    for (index, result) in checks.iter().enumerate() {
+        let serialized = serde_json::to_string(result).unwrap();
+        for secret in ["DOE^JOHN", "PATIENT-SECRET-123", "19700101"] {
+            assert!(
+                !serialized.contains(secret),
+                "check {index} leaked {secret}: {serialized}"
+            );
+        }
+    }
+    phi_session.finish();
+}

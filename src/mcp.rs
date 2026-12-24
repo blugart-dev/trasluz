@@ -1,0 +1,1510 @@
+//! Read-only Model Context Protocol (MCP) server over newline-delimited
+//! JSON-RPC 2.0 on stdio, implemented with `serde_json` only.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use crate::error::Error;
+use crate::render::{
+    Plane, RenderMetadata, RenderedImage, Window, encode_png, render_mip_capped,
+    render_slice_capped,
+};
+use crate::volume::{Volume, load_selected_series_metadata, scan_series_metadata};
+
+const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const DEFAULT_MAX_IMAGE_SIZE: usize = 768;
+const MAX_IMAGE_SIZE: usize = 16_384;
+const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
+const LIST_SERIES_TOOL: &str = "list_series";
+const RENDER_SLICE_TOOL: &str = "render_slice";
+const RENDER_MIP_TOOL: &str = "render_mip";
+const PROBE_VOXEL_TOOL: &str = "probe_voxel";
+const REGION_STATISTICS_TOOL: &str = "region_statistics";
+
+#[derive(Debug)]
+struct McpError {
+    code: i64,
+    message: String,
+}
+
+impl McpError {
+    fn invalid_params(message: impl Into<String>) -> Self {
+        Self {
+            code: -32602,
+            message: message.into(),
+        }
+    }
+
+    fn method_not_found(method: &str) -> Self {
+        Self {
+            code: -32601,
+            message: format!("method not found: {method}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Preset {
+    name: &'static str,
+    center: f64,
+    width: f64,
+}
+
+const PRESETS: [Preset; 4] = [
+    Preset {
+        name: "lung",
+        center: -600.0,
+        width: 1500.0,
+    },
+    Preset {
+        name: "soft-tissue",
+        center: 40.0,
+        width: 400.0,
+    },
+    Preset {
+        name: "bone",
+        center: 400.0,
+        width: 1800.0,
+    },
+    Preset {
+        name: "brain",
+        center: 40.0,
+        width: 80.0,
+    },
+];
+
+fn find_preset(text: &str) -> Option<Preset> {
+    let normalized = text.trim().to_ascii_lowercase().replace('_', "-");
+    let normalized = if normalized == "soft tissue" {
+        "soft-tissue".to_string()
+    } else {
+        normalized
+    };
+    PRESETS
+        .iter()
+        .copied()
+        .find(|preset| preset.name == normalized)
+}
+
+fn default_preset_for_modality(modality: &str) -> Preset {
+    let normalized = modality.trim().to_ascii_uppercase();
+    if normalized.starts_with("MR") {
+        find_preset("brain").expect("brain preset exists")
+    } else {
+        // CT and unknown modalities use a soft-tissue window.
+        find_preset("soft-tissue").expect("soft-tissue preset exists")
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum WindowChoice {
+    Explicit(Window),
+    Preset(Preset),
+    ModalityDefault,
+}
+
+#[derive(Debug, Clone)]
+struct WindowInfo {
+    center: f64,
+    width: f64,
+    source: &'static str,
+    name: Option<&'static str>,
+    modality: Option<String>,
+}
+
+fn resolve_window(choice: WindowChoice, modality: &str) -> (Window, WindowInfo) {
+    match choice {
+        WindowChoice::Explicit(window) => (
+            window,
+            WindowInfo {
+                center: window.center,
+                width: window.width,
+                source: "explicit",
+                name: None,
+                modality: None,
+            },
+        ),
+        WindowChoice::Preset(preset) => (
+            Window {
+                center: preset.center,
+                width: preset.width,
+            },
+            WindowInfo {
+                center: preset.center,
+                width: preset.width,
+                source: "preset",
+                name: Some(preset.name),
+                modality: None,
+            },
+        ),
+        WindowChoice::ModalityDefault => {
+            let preset = default_preset_for_modality(modality);
+            (
+                Window {
+                    center: preset.center,
+                    width: preset.width,
+                },
+                WindowInfo {
+                    center: preset.center,
+                    width: preset.width,
+                    source: "modality_default",
+                    name: Some(preset.name),
+                    modality: Some(modality.to_string()),
+                },
+            )
+        }
+    }
+}
+
+fn window_json(info: &WindowInfo) -> Value {
+    let mut map = Map::new();
+    map.insert("center".to_string(), json!(info.center));
+    map.insert("width".to_string(), json!(info.width));
+    map.insert("source".to_string(), json!(info.source));
+    if let Some(name) = info.name {
+        map.insert("name".to_string(), json!(name));
+        map.insert("preset".to_string(), json!(name));
+    }
+    if let Some(modality) = &info.modality {
+        map.insert("modality".to_string(), json!(modality));
+    }
+    Value::Object(map)
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        match chunk.len() {
+            1 => {
+                out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
+                out.push('=');
+                out.push('=');
+            }
+            2 => {
+                let b1 = chunk[1];
+                out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+                out.push(TABLE[((b1 & 0x0F) << 2) as usize] as char);
+                out.push('=');
+            }
+            _ => {
+                let b1 = chunk[1];
+                let b2 = chunk[2];
+                out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+                out.push(TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
+                out.push(TABLE[(b2 & 0x3F) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+fn success_response(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message}
+    })
+}
+
+fn tool_text(text: impl Into<String>) -> Value {
+    json!({"content": [{"type": "text", "text": text.into()}]})
+}
+
+fn tool_error(message: impl Into<String>) -> Value {
+    json!({
+        "content": [{"type": "text", "text": message.into()}],
+        "isError": true
+    })
+}
+
+fn tool_image_and_text(image: &RenderedImage, metadata: &Value) -> Result<Value, String> {
+    let png = encode_png(image).map_err(|err| err.to_string())?;
+    let text = serde_json::to_string(metadata)
+        .map_err(|err| format!("JSON serialization failed: {err}"))?;
+    Ok(json!({
+        "content": [
+            {
+                "type": "image",
+                "data": base64_encode(&png),
+                "mimeType": "image/png"
+            },
+            {"type": "text", "text": text}
+        ]
+    }))
+}
+
+fn negotiate_protocol_version(requested: &str) -> &'static str {
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|version| *version == requested)
+        .unwrap_or(LATEST_PROTOCOL_VERSION)
+}
+
+fn render_metadata_json(
+    plane: Plane,
+    index: Option<usize>,
+    image: &RenderedImage,
+    metadata: &RenderMetadata,
+    window_info: &WindowInfo,
+) -> Value {
+    let edge_json = |edge: crate::render::EdgeDirection| json!({"direction": edge.direction, "code": edge.code});
+    let edges = metadata.screen_edges;
+    let size = json!({"width": image.width, "height": image.height});
+    json!({
+        "plane": plane.as_str(),
+        "index": index,
+        "width": image.width,
+        "height": image.height,
+        "size": size,
+        "mm_per_pixel": metadata.mm_per_pixel,
+        "window": window_json(window_info),
+        "screen_edges": {
+            "left": edge_json(edges.left),
+            "right": edge_json(edges.right),
+            "top": edge_json(edges.top),
+            "bottom": edge_json(edges.bottom)
+        },
+        "screen_edge_codes": {
+            "left": edges.left.code,
+            "right": edges.right.code,
+            "top": edges.top.code,
+            "bottom": edges.bottom.code
+        },
+        "patient_directions": {
+            "left": edges.left.direction,
+            "right": edges.right.direction,
+            "top": edges.top.direction,
+            "bottom": edges.bottom.direction
+        }
+    })
+}
+
+fn tools_list() -> Value {
+    let directory_schema = json!({
+        "type": "string",
+        "description": "Directory relative to the server root (default '.'). Absolute paths, '..' components, and symbolic links/reparse points are rejected."
+    });
+    let window_properties = json!({
+        "window": {
+            "type": "string",
+            "description": "Preset name (lung, soft-tissue, bone, brain) or explicit 'C,W' window."
+        },
+        "window_preset": {
+            "type": "string",
+            "enum": ["lung", "soft-tissue", "bone", "brain"],
+            "description": "Named window preset (alternative to 'window')."
+        },
+        "window_center": {
+            "type": "number",
+            "description": "Explicit window center (requires window_width)."
+        },
+        "window_width": {
+            "type": "number",
+            "description": "Explicit window width > 0 (requires window_center)."
+        }
+    });
+    let max_size_schema = json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": MAX_IMAGE_SIZE,
+        "description": "Maximum returned image side in pixels (default 768 or server --max-size)."
+    });
+    let mut render_slice_props = Map::new();
+    render_slice_props.insert("directory".to_string(), directory_schema.clone());
+    render_slice_props.insert(
+        "series_uid".to_string(),
+        json!({"type": "string", "description": "SeriesInstanceUID to load."}),
+    );
+    render_slice_props.insert(
+        "plane".to_string(),
+        json!({"type": "string", "enum": ["axial", "coronal", "sagittal"]}),
+    );
+    render_slice_props.insert(
+        "index".to_string(),
+        json!({"type": "integer", "minimum": 0}),
+    );
+    if let Value::Object(window_map) = window_properties.clone() {
+        for (key, value) in window_map {
+            render_slice_props.insert(key, value);
+        }
+    }
+    render_slice_props.insert("max_size".to_string(), max_size_schema.clone());
+    let mut render_mip_props = render_slice_props.clone();
+    render_mip_props.remove("index");
+    json!([
+        {
+            "name": LIST_SERIES_TOOL,
+            "title": "List DICOM series",
+            "description": "List usable series in a directory relative to the server root, including skipped files/series and why they were skipped. Metadata only; never decodes pixel data.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": directory_schema
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": RENDER_SLICE_TOOL,
+            "title": "Render a slice",
+            "description": "Render an axial, coronal, or sagittal slice as an 8-bit grayscale PNG plus JSON metadata (plane, index, width/height, mm_per_pixel, window, and patient directions at screen edges). Images are capped on the long side (default 768 px) and mm_per_pixel matches the returned PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": Value::Object(render_slice_props),
+                "required": ["series_uid", "plane", "index"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": RENDER_MIP_TOOL,
+            "title": "Render a maximum-intensity projection",
+            "description": "Render a maximum-intensity projection along the selected plane's normal axis as an 8-bit grayscale PNG plus JSON metadata (plane, null index, width/height, mm_per_pixel, window, and patient directions at screen edges). Images are capped on the long side (default 768 px) and mm_per_pixel matches the returned PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": Value::Object(render_mip_props),
+                "required": ["series_uid", "plane"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": PROBE_VOXEL_TOOL,
+            "title": "Probe a voxel",
+            "description": "Return the rescaled value and patient-space millimetre position of a native voxel (x=column, y=row, z=sorted slice event).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": directory_schema,
+                    "series_uid": {"type": "string"},
+                    "x": {"type": "integer", "minimum": 0},
+                    "y": {"type": "integer", "minimum": 0},
+                    "z": {"type": "integer", "minimum": 0}
+                },
+                "required": ["series_uid", "x", "y", "z"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": REGION_STATISTICS_TOOL,
+            "title": "Native-slice region statistics",
+            "description": "Compute min, max, mean, population standard deviation, count and area in mm2 of a rectangle or circle on a native slice in rescaled units. Rectangle coordinates x,y,width,height are 0-based native pixel indices; circle center_x,center_y are pixel coordinates and radius is in pixels (or use radius_mm for a physical circle while center remains in pixel coordinates).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": directory_schema,
+                    "series_uid": {"type": "string"},
+                    "slice": {"type": "integer", "minimum": 0, "description": "Native slice index."},
+                    "shape": {"type": "string", "enum": ["rectangle", "circle"]},
+                    "x": {"type": "integer", "minimum": 0},
+                    "y": {"type": "integer", "minimum": 0},
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                    "x0": {"type": "integer", "minimum": 0},
+                    "y0": {"type": "integer", "minimum": 0},
+                    "x1": {"type": "integer", "minimum": 1},
+                    "y1": {"type": "integer", "minimum": 1},
+                    "center_x": {"type": "number"},
+                    "center_y": {"type": "number"},
+                    "radius": {"type": "number", "exclusiveMinimum": 0},
+                    "radius_mm": {"type": "number", "exclusiveMinimum": 0}
+                },
+                "required": ["series_uid", "slice", "shape"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }
+    ])
+}
+
+fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> {
+    let text = serde_json::to_string(value)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    writer.write_all(text.as_bytes())?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+enum LineRead {
+    Eof,
+    TooLong,
+    Line(Vec<u8>),
+}
+
+fn read_message_line<R: BufRead>(reader: &mut R, max_len: usize) -> io::Result<LineRead> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            if too_long {
+                return Ok(LineRead::TooLong);
+            }
+            if line.is_empty() {
+                return Ok(LineRead::Eof);
+            }
+            return Ok(LineRead::Line(line));
+        }
+        let newline = buffer.iter().position(|&byte| byte == b'\n');
+        let take = newline.map(|index| index + 1).unwrap_or(buffer.len());
+        if !too_long {
+            if line.len().saturating_add(take) > max_len {
+                too_long = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&buffer[..take]);
+            }
+        }
+        reader.consume(take);
+        if newline.is_some() {
+            return Ok(if too_long {
+                LineRead::TooLong
+            } else {
+                LineRead::Line(line)
+            });
+        }
+    }
+}
+
+fn is_link_like(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+struct McpServer {
+    root: PathBuf,
+    default_max_size: usize,
+    cache: HashMap<(PathBuf, String), Volume>,
+}
+
+impl McpServer {
+    fn resolve_directory(&self, requested: &str) -> Result<PathBuf, String> {
+        if requested.contains('\0') {
+            return Err("directory path contains a NUL byte".to_string());
+        }
+        let mut parts = Vec::new();
+        for component in Path::new(requested).components() {
+            match component {
+                Component::CurDir => {}
+                Component::Normal(part) => parts.push(part.to_os_string()),
+                Component::ParentDir => {
+                    return Err(
+                        "directory must stay under the server root: '..' traversal is not allowed"
+                            .to_string(),
+                    );
+                }
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(
+                        "absolute paths are not allowed; use a path relative to the server root"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        let mut current = self.root.clone();
+        for part in parts {
+            current.push(part);
+            let metadata = fs::symlink_metadata(&current).map_err(|_| {
+                format!("directory '{requested}' does not exist or is not accessible")
+            })?;
+            if is_link_like(&metadata) {
+                return Err(format!(
+                    "directory '{requested}' traverses a symbolic link or reparse point; links are not allowed"
+                ));
+            }
+            if !metadata.is_dir() {
+                return Err(format!(
+                    "directory '{requested}' is not a directory or does not exist"
+                ));
+            }
+        }
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| format!("directory '{requested}' does not exist or is not accessible"))?;
+        if is_link_like(&metadata) {
+            return Err(format!(
+                "directory '{requested}' is a symbolic link or reparse point; links are not allowed"
+            ));
+        }
+        if !metadata.is_dir() {
+            return Err(format!("directory '{requested}' is not a directory"));
+        }
+        let canonical = fs::canonicalize(&current)
+            .map_err(|_| format!("directory '{requested}' is not accessible"))?;
+        if !canonical.starts_with(&self.root) {
+            return Err("resolved directory is outside the server root".to_string());
+        }
+        Ok(canonical)
+    }
+
+    fn cached_volume(&mut self, directory: &str, series_uid: &str) -> Result<&Volume, String> {
+        let dir = self.resolve_directory(directory)?;
+        let key = (dir, series_uid.to_string());
+        if !self.cache.contains_key(&key) {
+            let mut selected =
+                load_selected_series_metadata(&key.0, series_uid).map_err(|err| err.to_string())?;
+            let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
+            selected
+                .load_native_slices(&all_slices)
+                .map_err(|err| err.to_string())?;
+            self.cache.insert(key.clone(), selected.volume);
+        }
+        self.cache
+            .get(&key)
+            .ok_or_else(|| "internal cache error".to_string())
+    }
+
+    fn tool_list_series(&mut self, directory: &str) -> Result<String, String> {
+        let dir = self.resolve_directory(directory)?;
+        let scan = scan_series_metadata(&dir).map_err(|err| err.to_string())?;
+        let series: Vec<_> = scan.volumes.iter().map(Volume::summary).collect();
+        let series_value =
+            serde_json::to_value(&series).map_err(|err| format!("serialization failed: {err}"))?;
+        let skipped_value = serde_json::to_value(&scan.skipped)
+            .map_err(|err| format!("serialization failed: {err}"))?;
+        let display_directory = if directory.is_empty() { "." } else { directory };
+        let payload = json!({
+            "directory": display_directory,
+            "series": series_value,
+            "skipped": skipped_value
+        });
+        serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
+    }
+
+    fn tool_render_slice(&mut self, args: RenderArgs) -> Result<Value, String> {
+        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
+        let (window, window_info) = resolve_window(args.window, &volume.modality);
+        let index = args.index.expect("slice parser requires index");
+        let (image, metadata) =
+            render_slice_capped(volume, args.plane, index, window, args.max_size)
+                .map_err(|err| err.to_string())?;
+        let metadata =
+            render_metadata_json(args.plane, Some(index), &image, &metadata, &window_info);
+        tool_image_and_text(&image, &metadata)
+    }
+
+    fn tool_render_mip(&mut self, args: RenderArgs) -> Result<Value, String> {
+        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
+        let (window, window_info) = resolve_window(args.window, &volume.modality);
+        let (image, metadata) = render_mip_capped(volume, args.plane, window, args.max_size)
+            .map_err(|err| err.to_string())?;
+        let metadata = render_metadata_json(args.plane, None, &image, &metadata, &window_info);
+        tool_image_and_text(&image, &metadata)
+    }
+
+    fn tool_probe(&mut self, args: ProbeArgs) -> Result<String, String> {
+        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
+        let result = volume
+            .probe(args.x, args.y, args.z)
+            .map_err(|err| err.to_string())?;
+        serde_json::to_string(&result).map_err(|err| format!("serialization failed: {err}"))
+    }
+
+    fn tool_region_statistics(&mut self, args: RegionArgs) -> Result<String, String> {
+        let volume = self.cached_volume(&args.directory, &args.series_uid)?;
+        region_statistics_json(volume, args.slice, &args.shape)
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: &Map<String, Value>) -> Result<Value, McpError> {
+        match name {
+            LIST_SERIES_TOOL | "list-series" | "listSeries" => {
+                let directory = parse_list_series_args(arguments)?;
+                Ok(match self.tool_list_series(&directory) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            RENDER_SLICE_TOOL | "render-slice" | "renderSlice" => {
+                let args = parse_render_args(arguments, true, self.default_max_size)?;
+                Ok(match self.tool_render_slice(args) {
+                    Ok(value) => value,
+                    Err(message) => tool_error(message),
+                })
+            }
+            RENDER_MIP_TOOL | "render-mip" | "renderMip" => {
+                let args = parse_render_args(arguments, false, self.default_max_size)?;
+                Ok(match self.tool_render_mip(args) {
+                    Ok(value) => value,
+                    Err(message) => tool_error(message),
+                })
+            }
+            PROBE_VOXEL_TOOL | "probe" | "probe-voxel" | "probeVoxel" => {
+                let args = parse_probe_args(arguments)?;
+                Ok(match self.tool_probe(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            REGION_STATISTICS_TOOL | "region-stats" | "region_stats" | "regionStatistics" => {
+                let args = parse_region_args(arguments)?;
+                Ok(match self.tool_region_statistics(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            other => Err(McpError::invalid_params(format!("unknown tool '{other}'"))),
+        }
+    }
+
+    fn handle_request(&mut self, method: &str, params: Option<&Value>) -> Result<Value, McpError> {
+        match method {
+            "initialize" => {
+                let object = params.and_then(Value::as_object).ok_or_else(|| {
+                    McpError::invalid_params("initialize requires an object params payload")
+                })?;
+                let requested = object
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        McpError::invalid_params("initialize requires a string protocolVersion")
+                    })?;
+                Ok(json!({
+                    "protocolVersion": negotiate_protocol_version(requested),
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {
+                        "name": "voxel",
+                        "title": "voxel",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": "Read-only DICOM volume server. Images and metadata may contain burned-in patient text; use only public or properly de-identified studies unless the model provider runs locally."
+                }))
+            }
+            "notifications/initialized" => Ok(json!({})),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": tools_list()})),
+            "tools/call" => {
+                let object = params.and_then(Value::as_object).ok_or_else(|| {
+                    McpError::invalid_params("tools/call requires an object params payload")
+                })?;
+                let name = object.get("name").and_then(Value::as_str).ok_or_else(|| {
+                    McpError::invalid_params("tools/call requires a string tool name")
+                })?;
+                let empty = Map::new();
+                let arguments = match object.get("arguments") {
+                    None | Some(Value::Null) => &empty,
+                    Some(Value::Object(map)) => map,
+                    Some(_) => {
+                        return Err(McpError::invalid_params(
+                            "tools/call arguments must be an object",
+                        ));
+                    }
+                };
+                self.call_tool(name, arguments)
+            }
+            other => Err(McpError::method_not_found(other)),
+        }
+    }
+
+    fn handle_line(&mut self, line: &[u8]) -> Option<Value> {
+        let text = match std::str::from_utf8(line) {
+            Ok(text) => text.trim_end_matches(['\r', '\n']),
+            Err(_) => {
+                return Some(error_response(
+                    Value::Null,
+                    -32700,
+                    "Parse error: invalid UTF-8",
+                ));
+            }
+        };
+        let value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(_) => return Some(error_response(Value::Null, -32700, "Parse error")),
+        };
+        let Value::Object(object) = value else {
+            return Some(error_response(Value::Null, -32600, "Invalid Request"));
+        };
+        let id_present = object.contains_key("id");
+        let id_value = object.get("id").cloned();
+        if let Some(id) = &id_value
+            && !(id.is_null() || id.is_string() || id.is_number())
+        {
+            return Some(error_response(
+                Value::Null,
+                -32600,
+                "Invalid Request: id must be string, number, or null",
+            ));
+        }
+        let valid_envelope = object.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+            && object.get("method").and_then(Value::as_str).is_some();
+        if !valid_envelope {
+            let id = if id_present {
+                id_value.unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            return Some(error_response(id, -32600, "Invalid Request"));
+        }
+        if !id_present {
+            // JSON-RPC notifications never receive a response.
+            return None;
+        }
+        let id = id_value.unwrap_or(Value::Null);
+        let method = object
+            .get("method")
+            .and_then(Value::as_str)
+            .expect("validated method string");
+        let params = object.get("params");
+        match self.handle_request(method, params) {
+            Ok(result) => Some(success_response(id, result)),
+            Err(err) => Some(error_response(id, err.code, &err.message)),
+        }
+    }
+}
+
+/// Run the MCP stdio server against `root` until stdin reaches EOF.
+pub fn serve_stdio(root: &Path, default_max_size: usize) -> Result<(), Error> {
+    if default_max_size == 0 || default_max_size > MAX_IMAGE_SIZE {
+        return Err(Error::Usage(format!(
+            "maximum MCP image size must be in 1..={MAX_IMAGE_SIZE}, found {default_max_size}"
+        )));
+    }
+    let canonical_root = fs::canonicalize(root).map_err(|err| Error::Io(err).with_path(root))?;
+    let metadata = fs::metadata(&canonical_root).map_err(|err| Error::Io(err).with_path(root))?;
+    if !metadata.is_dir() {
+        return Err(Error::Usage(format!(
+            "MCP root '{}' is not a directory",
+            root.display()
+        )));
+    }
+    let mut server = McpServer {
+        root: canonical_root,
+        default_max_size,
+        cache: HashMap::new(),
+    };
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = BufWriter::new(stdout.lock());
+    loop {
+        match read_message_line(&mut reader, MAX_MESSAGE_BYTES)? {
+            LineRead::Eof => break,
+            LineRead::TooLong => {
+                write_json_line(
+                    &mut writer,
+                    &error_response(Value::Null, -32700, "Parse error: message too large"),
+                )?;
+            }
+            LineRead::Line(line) => {
+                if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                    continue;
+                }
+                if let Some(response) = server.handle_line(&line) {
+                    write_json_line(&mut writer, &response)?;
+                }
+            }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+fn find_arg<'a>(
+    args: &'a Map<String, Value>,
+    keys: &[&str],
+) -> Result<Option<(usize, &'a Value)>, McpError> {
+    let mut found: Option<(usize, &Value)> = None;
+    for (index, key) in keys.iter().enumerate() {
+        if let Some(value) = args.get(*key) {
+            if value.is_null() {
+                continue;
+            }
+            if found.is_some() {
+                return Err(McpError::invalid_params(format!(
+                    "specify only one of: {}",
+                    keys.join(", ")
+                )));
+            }
+            found = Some((index, value));
+        }
+    }
+    Ok(found)
+}
+
+fn string_arg(
+    args: &Map<String, Value>,
+    keys: &[&str],
+    required: bool,
+) -> Result<Option<String>, McpError> {
+    match find_arg(args, keys)? {
+        Some((index, value)) => match value.as_str() {
+            Some(text) => Ok(Some(text.to_string())),
+            None => Err(McpError::invalid_params(format!(
+                "argument '{}' must be a string",
+                keys[index]
+            ))),
+        },
+        None if required => Err(McpError::invalid_params(format!(
+            "missing required argument '{}'",
+            keys[0]
+        ))),
+        None => Ok(None),
+    }
+}
+
+fn integer_arg(
+    args: &Map<String, Value>,
+    keys: &[&str],
+    required: bool,
+) -> Result<Option<usize>, McpError> {
+    match find_arg(args, keys)? {
+        Some((index, value)) => match value.as_u64() {
+            Some(value) => usize::try_from(value).map(Some).map_err(|_| {
+                McpError::invalid_params(format!("argument '{}' is too large", keys[index]))
+            }),
+            None => Err(McpError::invalid_params(format!(
+                "argument '{}' must be a non-negative integer",
+                keys[index]
+            ))),
+        },
+        None if required => Err(McpError::invalid_params(format!(
+            "missing required argument '{}'",
+            keys[0]
+        ))),
+        None => Ok(None),
+    }
+}
+
+fn number_arg(
+    args: &Map<String, Value>,
+    keys: &[&str],
+    required: bool,
+) -> Result<Option<f64>, McpError> {
+    match find_arg(args, keys)? {
+        Some((index, value)) => match value.as_f64() {
+            Some(number) if number.is_finite() => Ok(Some(number)),
+            _ => Err(McpError::invalid_params(format!(
+                "argument '{}' must be a finite number",
+                keys[index]
+            ))),
+        },
+        None if required => Err(McpError::invalid_params(format!(
+            "missing required argument '{}'",
+            keys[0]
+        ))),
+        None => Ok(None),
+    }
+}
+
+fn has_non_null(args: &Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|key| args.get(*key).is_some_and(|value| !value.is_null()))
+}
+
+fn check_allowed_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), McpError> {
+    for key in args.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(McpError::invalid_params(format!(
+                "unknown argument '{key}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_common_directory(args: &Map<String, Value>) -> Result<String, McpError> {
+    Ok(string_arg(args, &["directory", "dir", "path"], false)?
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| ".".to_string()))
+}
+
+fn parse_series_uid(args: &Map<String, Value>) -> Result<String, McpError> {
+    let uid = string_arg(args, &["series_uid", "series"], true)?.expect("required string present");
+    if uid.is_empty() {
+        return Err(McpError::invalid_params(
+            "argument 'series_uid' must not be empty",
+        ));
+    }
+    Ok(uid)
+}
+
+fn parse_list_series_args(args: &Map<String, Value>) -> Result<String, McpError> {
+    check_allowed_keys(args, &["directory", "dir", "path"])?;
+    parse_common_directory(args)
+}
+
+fn parse_plane(args: &Map<String, Value>) -> Result<Plane, McpError> {
+    let text = string_arg(args, &["plane"], true)?.expect("required string present");
+    Plane::parse(&text).map_err(|err| McpError::invalid_params(err.to_string()))
+}
+
+fn parse_max_size(args: &Map<String, Value>, default_max_size: usize) -> Result<usize, McpError> {
+    match integer_arg(args, &["max_size"], false)? {
+        None => Ok(default_max_size),
+        Some(0) => Err(McpError::invalid_params(
+            "argument 'max_size' must be at least 1",
+        )),
+        Some(value) if value > MAX_IMAGE_SIZE => Err(McpError::invalid_params(format!(
+            "argument 'max_size' must be at most {MAX_IMAGE_SIZE}"
+        ))),
+        Some(value) => Ok(value),
+    }
+}
+
+fn parse_window_args(args: &Map<String, Value>) -> Result<WindowChoice, McpError> {
+    let has_window = has_non_null(args, &["window"]);
+    let has_preset = has_non_null(args, &["window_preset"]);
+    let has_center = has_non_null(args, &["window_center"]);
+    let has_width = has_non_null(args, &["window_width"]);
+    if has_center != has_width {
+        return Err(McpError::invalid_params(
+            "window_center and window_width must be provided together",
+        ));
+    }
+    let count = usize::from(has_window) + usize::from(has_preset) + usize::from(has_center);
+    if count > 1 {
+        return Err(McpError::invalid_params(
+            "specify only one window form: window, window_preset, or window_center/window_width",
+        ));
+    }
+    if let Some((_, value)) = find_arg(args, &["window"])? {
+        return match value {
+            Value::String(text) => {
+                if let Some(preset) = find_preset(text) {
+                    Ok(WindowChoice::Preset(preset))
+                } else {
+                    let window = parse_explicit_window(text)?;
+                    Ok(WindowChoice::Explicit(window))
+                }
+            }
+            Value::Object(object) => {
+                if let Some(name) = object
+                    .get("preset")
+                    .or_else(|| object.get("name"))
+                    .and_then(Value::as_str)
+                {
+                    let preset = find_preset(name).ok_or_else(|| {
+                        McpError::invalid_params(format!(
+                            "unknown window preset '{name}'; valid presets: lung, soft-tissue, bone, brain"
+                        ))
+                    })?;
+                    return Ok(WindowChoice::Preset(preset));
+                }
+                let center = object
+                    .get("center")
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| {
+                        McpError::invalid_params(
+                            "window object requires a finite 'center' and 'width' or a 'preset'",
+                        )
+                    })?;
+                let width = object
+                    .get("width")
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .ok_or_else(|| {
+                        McpError::invalid_params("window object requires a finite 'width' > 0")
+                    })?;
+                Ok(WindowChoice::Explicit(Window { center, width }))
+            }
+            _ => Err(McpError::invalid_params(
+                "argument 'window' must be a preset name, 'C,W' string, or window object",
+            )),
+        };
+    }
+    if let Some(name) = string_arg(args, &["window_preset"], false)? {
+        let preset = find_preset(&name).ok_or_else(|| {
+            McpError::invalid_params(format!(
+                "unknown window preset '{name}'; valid presets: lung, soft-tissue, bone, brain"
+            ))
+        })?;
+        return Ok(WindowChoice::Preset(preset));
+    }
+    if has_center {
+        let center = number_arg(args, &["window_center"], true)?.expect("center required");
+        let width = number_arg(args, &["window_width"], true)?.expect("width required");
+        if width <= 0.0 {
+            return Err(McpError::invalid_params(
+                "argument 'window_width' must be > 0",
+            ));
+        }
+        return Ok(WindowChoice::Explicit(Window { center, width }));
+    }
+    Ok(WindowChoice::ModalityDefault)
+}
+
+fn parse_explicit_window(text: &str) -> Result<Window, McpError> {
+    Window::parse(text).map_err(|err| {
+        McpError::invalid_params(format!(
+            "{err}; expected 'C,W' or preset lung, soft-tissue, bone, brain"
+        ))
+    })
+}
+
+struct RenderArgs {
+    directory: String,
+    series_uid: String,
+    plane: Plane,
+    index: Option<usize>,
+    window: WindowChoice,
+    max_size: usize,
+}
+
+fn parse_render_args(
+    args: &Map<String, Value>,
+    require_index: bool,
+    default_max_size: usize,
+) -> Result<RenderArgs, McpError> {
+    let allowed: &[&str] = if require_index {
+        &[
+            "directory",
+            "dir",
+            "path",
+            "series_uid",
+            "series",
+            "plane",
+            "index",
+            "window",
+            "window_preset",
+            "window_center",
+            "window_width",
+            "max_size",
+        ]
+    } else {
+        &[
+            "directory",
+            "dir",
+            "path",
+            "series_uid",
+            "series",
+            "plane",
+            "window",
+            "window_preset",
+            "window_center",
+            "window_width",
+            "max_size",
+        ]
+    };
+    check_allowed_keys(args, allowed)?;
+    let directory = parse_common_directory(args)?;
+    let series_uid = parse_series_uid(args)?;
+    let plane = parse_plane(args)?;
+    let index = if require_index {
+        Some(integer_arg(args, &["index"], true)?.expect("index required"))
+    } else {
+        None
+    };
+    let window = parse_window_args(args)?;
+    let max_size = parse_max_size(args, default_max_size)?;
+    Ok(RenderArgs {
+        directory,
+        series_uid,
+        plane,
+        index,
+        window,
+        max_size,
+    })
+}
+
+struct ProbeArgs {
+    directory: String,
+    series_uid: String,
+    x: usize,
+    y: usize,
+    z: usize,
+}
+
+fn parse_voxel_text(text: &str) -> Result<(usize, usize, usize), McpError> {
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.len() != 3 {
+        return Err(McpError::invalid_params(format!(
+            "invalid voxel '{text}'; expected x,y,z"
+        )));
+    }
+    let parse_one = |part: &str, name: &str| -> Result<usize, McpError> {
+        let trimmed = part.trim();
+        if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+            return Err(McpError::invalid_params(format!(
+                "invalid --voxel {name}; expected a non-negative integer"
+            )));
+        }
+        trimmed
+            .parse::<usize>()
+            .map_err(|_| McpError::invalid_params(format!("voxel {name} is too large")))
+    };
+    Ok((
+        parse_one(parts[0], "x")?,
+        parse_one(parts[1], "y")?,
+        parse_one(parts[2], "z")?,
+    ))
+}
+
+fn parse_probe_args(args: &Map<String, Value>) -> Result<ProbeArgs, McpError> {
+    check_allowed_keys(
+        args,
+        &[
+            "directory",
+            "dir",
+            "path",
+            "series_uid",
+            "series",
+            "x",
+            "y",
+            "z",
+            "voxel",
+        ],
+    )?;
+    let directory = parse_common_directory(args)?;
+    let series_uid = parse_series_uid(args)?;
+    let x_arg = integer_arg(args, &["x"], false)?;
+    let y_arg = integer_arg(args, &["y"], false)?;
+    let z_arg = integer_arg(args, &["z"], false)?;
+    let voxel_arg = string_arg(args, &["voxel"], false)?;
+    let has_coords = x_arg.is_some() || y_arg.is_some() || z_arg.is_some();
+    let (x, y, z) = if let Some(text) = voxel_arg {
+        if has_coords {
+            return Err(McpError::invalid_params(
+                "specify either voxel or x/y/z, not both",
+            ));
+        }
+        parse_voxel_text(&text)?
+    } else {
+        let x = x_arg.ok_or_else(|| McpError::invalid_params("missing required argument 'x'"))?;
+        let y = y_arg.ok_or_else(|| McpError::invalid_params("missing required argument 'y'"))?;
+        let z = z_arg.ok_or_else(|| McpError::invalid_params("missing required argument 'z'"))?;
+        (x, y, z)
+    };
+    Ok(ProbeArgs {
+        directory,
+        series_uid,
+        x,
+        y,
+        z,
+    })
+}
+
+enum RegionShape {
+    Rectangle {
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+    },
+    CirclePixels {
+        center_x: f64,
+        center_y: f64,
+        radius: f64,
+    },
+    CircleMm {
+        center_x: f64,
+        center_y: f64,
+        radius_mm: f64,
+    },
+}
+
+struct RegionArgs {
+    directory: String,
+    series_uid: String,
+    slice: usize,
+    shape: RegionShape,
+}
+
+fn parse_region_args(args: &Map<String, Value>) -> Result<RegionArgs, McpError> {
+    check_allowed_keys(
+        args,
+        &[
+            "directory",
+            "dir",
+            "path",
+            "series_uid",
+            "series",
+            "slice",
+            "index",
+            "z",
+            "shape",
+            "x",
+            "y",
+            "width",
+            "height",
+            "w",
+            "h",
+            "x0",
+            "y0",
+            "x1",
+            "y1",
+            "center_x",
+            "center_y",
+            "cx",
+            "cy",
+            "radius",
+            "radius_mm",
+        ],
+    )?;
+    let directory = parse_common_directory(args)?;
+    let series_uid = parse_series_uid(args)?;
+    let slice = integer_arg(args, &["slice", "index", "z"], true)?.expect("slice required");
+    let shape_text = string_arg(args, &["shape"], true)?.expect("shape required");
+    let shape_name = shape_text.trim().to_ascii_lowercase();
+    let shape = match shape_name.as_str() {
+        "rectangle" | "rect" => {
+            let has_xywh = has_non_null(args, &["x", "y", "width", "height", "w", "h"]);
+            let has_bounds = has_non_null(args, &["x0", "y0", "x1", "y1"]);
+            if has_xywh && has_bounds {
+                return Err(McpError::invalid_params(
+                    "specify either x/y/width/height or x0/y0/x1/y1 for a rectangle",
+                ));
+            }
+            if has_xywh {
+                let x = integer_arg(args, &["x"], true)?.expect("x required");
+                let y = integer_arg(args, &["y"], true)?.expect("y required");
+                let width = integer_arg(args, &["width", "w"], true)?.expect("width required");
+                let height = integer_arg(args, &["height", "h"], true)?.expect("height required");
+                if width == 0 || height == 0 {
+                    return Err(McpError::invalid_params(
+                        "rectangle width and height must be positive",
+                    ));
+                }
+                RegionShape::Rectangle {
+                    x,
+                    y,
+                    width,
+                    height,
+                }
+            } else if has_bounds {
+                let x0 = integer_arg(args, &["x0"], true)?.expect("x0 required");
+                let y0 = integer_arg(args, &["y0"], true)?.expect("y0 required");
+                let x1 = integer_arg(args, &["x1"], true)?.expect("x1 required");
+                let y1 = integer_arg(args, &["y1"], true)?.expect("y1 required");
+                if x1 <= x0 || y1 <= y0 {
+                    return Err(McpError::invalid_params(
+                        "rectangle bounds require x1 > x0 and y1 > y0",
+                    ));
+                }
+                RegionShape::Rectangle {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                }
+            } else {
+                return Err(McpError::invalid_params(
+                    "rectangle requires x, y, width, height (or x0, y0, x1, y1)",
+                ));
+            }
+        }
+        "circle" => {
+            let center_x = match number_arg(args, &["center_x", "cx"], false)? {
+                Some(value) => value,
+                None => number_arg(args, &["x"], false)?.ok_or_else(|| {
+                    McpError::invalid_params("circle requires center_x (or x) and center_y (or y)")
+                })?,
+            };
+            let center_y = match number_arg(args, &["center_y", "cy"], false)? {
+                Some(value) => value,
+                None => number_arg(args, &["y"], false)?.ok_or_else(|| {
+                    McpError::invalid_params("circle requires center_x (or x) and center_y (or y)")
+                })?,
+            };
+            let radius = number_arg(args, &["radius"], false)?;
+            let radius_mm = number_arg(args, &["radius_mm"], false)?;
+            match (radius, radius_mm) {
+                (Some(radius), None) if radius > 0.0 => RegionShape::CirclePixels {
+                    center_x,
+                    center_y,
+                    radius,
+                },
+                (None, Some(radius_mm)) if radius_mm > 0.0 => RegionShape::CircleMm {
+                    center_x,
+                    center_y,
+                    radius_mm,
+                },
+                (Some(_), Some(_)) => {
+                    return Err(McpError::invalid_params(
+                        "specify only one of radius or radius_mm",
+                    ));
+                }
+                _ => {
+                    return Err(McpError::invalid_params(
+                        "circle requires a finite radius > 0 or radius_mm > 0",
+                    ));
+                }
+            }
+        }
+        other => {
+            return Err(McpError::invalid_params(format!(
+                "invalid shape '{other}'; expected rectangle or circle"
+            )));
+        }
+    };
+    Ok(RegionArgs {
+        directory,
+        series_uid,
+        slice,
+        shape,
+    })
+}
+
+fn region_statistics_json(
+    volume: &Volume,
+    slice: usize,
+    shape: &RegionShape,
+) -> Result<String, String> {
+    let slice_data = volume.data.get(slice).ok_or_else(|| {
+        format!(
+            "slice {slice} is out of range 0..{} (native slice order)",
+            volume.slices
+        )
+    })?;
+    let expected_samples = volume
+        .rows
+        .checked_mul(volume.cols)
+        .ok_or_else(|| "volume dimensions overflow".to_string())?;
+    if slice_data.raw.len() != expected_samples {
+        return Err("selected slice pixel data is not loaded".to_string());
+    }
+    let dx = volume.spacing_mm[2];
+    let dy = volume.spacing_mm[1];
+    if let RegionShape::Rectangle {
+        x,
+        y,
+        width,
+        height,
+    } = shape
+    {
+        let x_end = x
+            .checked_add(*width)
+            .ok_or_else(|| "rectangle x extent overflow".to_string())?;
+        let y_end = y
+            .checked_add(*height)
+            .ok_or_else(|| "rectangle y extent overflow".to_string())?;
+        if x_end > volume.cols || y_end > volume.rows {
+            return Err(format!(
+                "region rectangle ({x},{y}) {width}x{height} exceeds native slice bounds {}x{} (cols x rows)",
+                volume.cols, volume.rows
+            ));
+        }
+    }
+    let mut count = 0usize;
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    let mut mean = 0.0_f64;
+    let mut m2 = 0.0_f64;
+    for y in 0..volume.rows {
+        for x in 0..volume.cols {
+            let inside = match shape {
+                RegionShape::Rectangle {
+                    x: rx,
+                    y: ry,
+                    width,
+                    height,
+                } => x >= *rx && x < *rx + *width && y >= *ry && y < *ry + *height,
+                RegionShape::CirclePixels {
+                    center_x,
+                    center_y,
+                    radius,
+                } => {
+                    let px = x as f64 - *center_x;
+                    let py = y as f64 - *center_y;
+                    px * px + py * py <= radius * radius
+                }
+                RegionShape::CircleMm {
+                    center_x,
+                    center_y,
+                    radius_mm,
+                } => {
+                    let px = (x as f64 - *center_x) * dx;
+                    let py = (y as f64 - *center_y) * dy;
+                    px * px + py * py <= radius_mm * radius_mm
+                }
+            };
+            if !inside {
+                continue;
+            }
+            let raw = slice_data.raw[y * volume.cols + x] as f64;
+            let value = raw * slice_data.slope + slice_data.intercept;
+            if !value.is_finite() {
+                return Err(
+                    "rescaled voxel value is not finite; check RescaleSlope/RescaleIntercept"
+                        .to_string(),
+                );
+            }
+            let value = if value == 0.0 { 0.0 } else { value };
+            count += 1;
+            if value < min {
+                min = value;
+            }
+            if value > max {
+                max = value;
+            }
+            let delta = value - mean;
+            mean += delta / count as f64;
+            let delta2 = value - mean;
+            m2 += delta * delta2;
+        }
+    }
+    if count == 0 {
+        return Err("region contains no pixels on the native slice".to_string());
+    }
+    let variance = (m2 / count as f64).max(0.0);
+    let standard_deviation = variance.sqrt();
+    let (area_mm2, shape_name) = match shape {
+        RegionShape::Rectangle { width, height, .. } => {
+            (*width as f64 * *height as f64 * dx * dy, "rectangle")
+        }
+        RegionShape::CirclePixels { radius, .. } => {
+            (std::f64::consts::PI * radius * radius * dx * dy, "circle")
+        }
+        RegionShape::CircleMm { radius_mm, .. } => {
+            (std::f64::consts::PI * radius_mm * radius_mm, "circle")
+        }
+    };
+    let payload = json!({
+        "slice": slice,
+        "shape": shape_name,
+        "count": count,
+        "min": min,
+        "max": max,
+        "mean": mean,
+        "standard_deviation": standard_deviation,
+        "std_dev": standard_deviation,
+        "area_mm2": area_mm2,
+        "pixel_spacing_mm": {"x": dx, "y": dy}
+    });
+    serde_json::to_string(&payload).map_err(|err| format!("serialization failed: {err}"))
+}

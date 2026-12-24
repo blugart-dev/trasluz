@@ -778,3 +778,130 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D27 — Read-only MCP stdio server (2026-12-24)
+
+- **Entry point / transport:** `voxel mcp <root-dir> [--max-size N]` runs a
+  single-client stdio MCP server using newline-delimited JSON-RPC 2.0 (one
+  compact JSON object per line). Only protocol responses are written to
+  stdout; startup diagnostics go to stderr via the existing CLI error path.
+  Inbound lines are capped at 8 MiB (oversized line -> JSON-RPC parse error,
+  then continue). JSON-RPC batching arrays are rejected with invalid request
+  `-32600`, consistent with the current MCP specification removing batching.
+- **Protocol support:** implemented with `serde_json` only:
+  - `initialize` negotiates `protocolVersion` against supported versions
+    `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05` (echoes a
+    supported requested version, otherwise returns latest `2025-11-25`), and
+    returns `capabilities: {tools:{}}`, `serverInfo {name:"voxel", title,
+    version}`, and a privacy/usage `instructions` string.
+  - `notifications/initialized` and all other JSON-RPC notifications produce no
+    output; `ping` returns `{}`.
+  - `tools/list` returns the five tool definitions with JSON Schema object
+    input schemas, descriptions, titles, and read-only annotations
+    (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`,
+    `openWorldHint: false`). Canonical tool names are `list_series`,
+    `render_slice`, `render_mip`, `probe_voxel`, and `region_statistics`;
+    common dash/camel aliases are also accepted by `tools/call`.
+  - Protocol errors use JSON-RPC codes `-32700` parse, `-32600` invalid
+    request, `-32601` method not found, and `-32602` invalid params (missing/
+    wrong-type tool arguments, invalid enum/window, unknown tool). Operational
+    tool failures (path confinement, missing series, render/region errors) are
+    returned as normal MCP tool results with `isError: true` and text content.
+    Malformed lines/requests never terminate the server; EOF exits cleanly.
+- **Tools and result contracts:**
+  - `list_series {directory?}` -> text JSON
+    `{directory, series:[SeriesSummary], skipped:[SkippedEntry]}` from the
+    existing metadata-only scan (never decodes pixels). Skipped files/series
+    and their reasons are preserved.
+  - `render_slice {directory?, series_uid, plane, index, window?/window_preset?
+    /window_center+window_width?, max_size?}` and
+    `render_mip {directory?, series_uid, plane, window?... , max_size?}` return
+    MCP content: an `image` item (`mimeType: "image/png"`, standard base64 of
+    in-memory PNG) plus a `text` item containing JSON metadata with `plane`,
+    `index` (integer for slice, `null` for MIP), `width`, `height`,
+    `size:{width,height}`, `mm_per_pixel`, `window`, structured `screen_edges`
+    (patient direction name + DICOM edge code R/L/A/P/S/I),
+    `screen_edge_codes`, and `patient_directions`. Patient directions are
+    derived from the actual volume axis assignment, axis sign, and screen
+    signs, so flipped/oblique/coronal/sagittal acquisitions are described
+    correctly.
+  - `probe_voxel {directory?, series_uid, x, y, z}` (also accepts `voxel:
+    "x,y,z"`) -> text JSON `{value, patient_mm}` in rescaled units / LPS mm.
+  - `region_statistics {directory?, series_uid, slice, shape, ...}` computes
+    min, max, mean, population standard deviation (`standard_deviation` and
+    alias `std_dev`), count, and `area_mm2` in rescaled units on a native
+    sorted slice. Rectangles use 0-based pixel indices `x,y,width,height` or
+    `x0,y0,x1,y1`, must fit inside slice dimensions, and have area
+    `width*height*dx*dy`. Circles use pixel centers `center_x,center_y` with
+    either pixel `radius` (sample pixels inside pixel-space circle; area
+    `pi*r^2*dx*dy`) or physical `radius_mm` (sample physical distance using
+    `dx,dy`; area `pi*r_mm^2`). Output also includes `pixel_spacing_mm`.
+- **Windows:** named presets `lung` (-600/1500), `soft-tissue` (40/400),
+  `bone` (400/1800), `brain` (40/80); names are case-insensitive and
+  `soft_tissue`/`soft tissue` are accepted. Explicit `C,W` string, window
+  object `{center,width}`/`{preset}`, or `window_center`+`window_width` are
+  accepted. With no window supplied, the default is chosen by modality: CT
+  (and other non-MR modalities) -> `soft-tissue`, MR -> `brain`. The response
+  reports `window.source` (`explicit`/`preset`/`modality_default`),
+  `name`/`preset`, and `modality` for defaults.
+- **Image size cap:** default 768 px on the long side, configurable per call
+  (`max_size`, 1..=16384) or server default (`--max-size` / `--max-image-size`).
+  Instead of post-resizing an already windowed PNG, new crate-internal
+  `render_slice_capped`/`render_mip_capped` compute a coarser square pixel
+  size `s'` via the existing geometry/extent/`output_dim` rules until both
+  output dimensions are <= max_size, then sample directly at `s'`.
+  `mm_per_pixel` is the exact `s'` used for the returned PNG; base images
+  within the cap take the original uncapped path. Existing public
+  `render_slice`/`render_mip` and CLI paths are unchanged, and all render/CLI
+  byte pins remain green.
+- **Confinement / read-only / privacy:** root is canonicalized and checked as
+  a directory at startup. `directory` arguments are parsed as relative paths:
+  `..`, root/prefix components (absolute paths, Windows drive/UNC paths), NUL
+  bytes, and any symbolic link or reparse point in any component are rejected;
+  each component is checked with `symlink_metadata` (including Windows
+  `FILE_ATTRIBUTE_REPARSE_POINT`), the final path must be a directory, and its
+  canonical path must start with the canonical root. Directory scanning is
+  flat and existing symlink entries are not followed. No MCP code writes files
+  or uses the network. The parser only reads the image/series tags already
+  supported; responses/errors never include PatientName, PatientID, or
+  PatientBirthDate. A sentinel-tag test verifies those strings are absent from
+  list/render/probe/region responses and errors (burned-in pixel text and
+  filenames are not automatically redacted; README warns explicitly that
+  images/results go to the model provider).
+- **Caching / unselected series:** `McpServer` caches fully decoded `Volume`s
+  in `HashMap<(canonical directory, series_uid), Volume>`. First use loads
+  all slices for that UID via the existing selected-series parallel loader;
+  subsequent render/probe/region calls use the cached volume without reading
+  or decoding files (tested by deleting a source slice after the first call
+  and repeating probe/render successfully). Selected-series discovery filters
+  by `extract_series_uid` before parsing/assembling, so unselected series are
+  never decoded or structurally payload-validated for MCP volume tools.
+- **Test-first evidence:** `tests/mcp.rs` (5 integration tests) was written
+  first and observed failing before the command/implementation existed. It
+  covers initialize/version negotiation, notifications having no response,
+  ping, malformed JSON/invalid request/unknown method/unknown tool/missing
+  arguments/error recovery, tool schemas and annotations, list_series with
+  skipped reasons, patient-field non-disclosure, render slice/MIP PNG pixels
+  and metadata, all plane edge directions, window presets/defaults including
+  MR, image capping and server `--max-size`, probe, rectangle/circle/radius_mm
+  region stats with rescale and area, path traversal/absolute/link refusal,
+  cache behavior, and no files written beside inputs.
+- **Limitations:** single stdio client, no authentication/TLS, no MCP
+  resources/prompts/subscriptions/logging, no write or network tools, no
+  outputSchema/structuredContent (content items carry image + JSON text), no
+  built-in de-identification/OCR redaction of burned-in text or filename
+  sanitization, unbounded in-memory cache for process lifetime, population
+  standard deviation only, MR default window is a heuristic (`brain`), and
+  window presets are conventional adult CT values rather than
+  clinically validated settings.
+
+## D28 — Verification record after MCP server (2026-12-24)
+
+- `cargo test --offline` passed: 93 integration tests across CLI (15), MCP
+  (5), JPEG Lossless (11), parser (13), RLE (6), sequences (7), rendering
+  (18), render pinning (2), and volume assembly (16); 0 failed, 2 ignored
+  (opt-in release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

@@ -233,3 +233,24 @@
   2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
   -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
   crates.
+
+## MCP Server Addendum (2026-12-24)
+
+- **Test-first:** `tests/mcp.rs` was added before the server existed and
+  observed failing. Five integration tests cover JSON-RPC/MCP framing,
+  initialize version negotiation, notifications/ping, tools/list, malformed
+  request survival, list_series skipped reporting, PHI non-disclosure,
+  render_slice/render_mip PNG + JSON metadata, window presets/modality
+  defaults, image capping, probe, region rectangle/circle stats, path
+  confinement/symlink refusal, in-memory volume caching, and no disk writes.
+- **Implementation:** new `src/mcp.rs` stdio server using `serde_json` only;
+  `voxel mcp <root-dir> [--max-size N]` CLI dispatch; capped rendering helpers
+  in `src/render.rs` that sample at a coarser square spacing and report the
+  matching mm_per_pixel without altering existing CLI/uncapped output.
+- **Privacy warning:** README documents MCP client registration and warns that
+  images may contain burned-in patient text and whatever the agent sees goes
+  to the model provider unless the model runs locally.
+- **Current verification (D28):** `cargo test --offline` — exit 0, 93 passed,
+  2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
+  -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
+  crates.
