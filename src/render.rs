@@ -12,6 +12,7 @@
 use std::fmt;
 use std::fs;
 use std::path::Path;
+use std::thread;
 
 use crate::error::Error;
 use crate::volume::{AxisAssignment, Volume, assign_axes, unit_patient_axis};
@@ -19,6 +20,7 @@ use crate::volume::{AxisAssignment, Volume, assign_axes, unit_patient_axis};
 const BASIS_EPS: f64 = 1e-4;
 const MAX_IMAGE_DIM: usize = 16_384;
 const MAX_IMAGE_PIXELS: usize = 33_554_432;
+const PARALLEL_WORK_THRESHOLD: usize = 10_000;
 
 const AXIS_I: usize = 0; // native columns, row_dir
 const AXIS_J: usize = 1; // native rows, col_dir
@@ -448,92 +450,175 @@ fn checked_pixel_count(width: usize, height: usize) -> Result<usize, Error> {
     Ok(pixels)
 }
 
-/// Sample the volume at continuous native-axis coordinates (millimetres along
-/// row_dir, col_dir, and normal relative to the first voxel center). Clamped
-/// trilinear interpolation uses actual slice positions for non-uniform z.
-fn sample_native(volume: &Volume, geometry: &Geometry, coords: [f64; 3]) -> f64 {
-    let dx = geometry.spacing[AXIS_I];
-    let dy = geometry.spacing[AXIS_J];
-    let ui_raw = coords[AXIS_I] / dx;
-    let uj_raw = coords[AXIS_J] / dy;
-    let max_i = (volume.cols - 1) as f64;
-    let max_j = (volume.rows - 1) as f64;
-    let ui = if ui_raw.is_nan() {
-        0.0
-    } else {
-        ui_raw.clamp(0.0, max_i)
-    };
-    let uj = if uj_raw.is_nan() {
-        0.0
-    } else {
-        uj_raw.clamp(0.0, max_j)
-    };
-    let i0 = (ui.floor() as usize).min(volume.cols - 1);
-    let i1 = (i0 + 1).min(volume.cols - 1);
-    let fi = if i0 == i1 { 0.0 } else { ui - i0 as f64 };
-    let j0 = (uj.floor() as usize).min(volume.rows - 1);
-    let j1 = (j0 + 1).min(volume.rows - 1);
-    let fj = if j0 == j1 { 0.0 } else { uj - j0 as f64 };
+/// Precomputed interpolation position for one native volume axis, computed
+/// with the exact same arithmetic and clamping rules as `sample_native`.
+#[derive(Debug, Clone, Copy)]
+struct AxisSample {
+    index0: usize,
+    index1: usize,
+    fraction: f64,
+}
 
-    let first_z = volume.z_positions_mm[0];
-    let last_z = volume.z_positions_mm[volume.slices - 1];
-    let z_input = coords[AXIS_K];
-    let z_clamped = if z_input.is_nan() {
-        first_z
-    } else {
-        z_input.clamp(first_z, last_z)
-    };
-    let (k0, k1, fz) = if volume.slices == 1 || z_clamped <= first_z {
-        (0, 0, 0.0)
-    } else if z_clamped >= last_z {
-        let last = volume.slices - 1;
-        (last, last, 0.0)
-    } else {
-        let upper = volume.z_positions_mm.partition_point(|&z| z <= z_clamped);
-        let k0 = upper.saturating_sub(1).min(volume.slices - 1);
-        let k1 = upper.min(volume.slices - 1);
-        if k0 == k1 {
-            (k0, k1, 0.0)
-        } else {
-            let span = volume.z_positions_mm[k1] - volume.z_positions_mm[k0];
-            let fraction = if span > 0.0 {
-                ((z_clamped - volume.z_positions_mm[k0]) / span).clamp(0.0, 1.0)
+fn axis_sample(volume: &Volume, geometry: &Geometry, axis: usize, coordinate: f64) -> AxisSample {
+    match axis {
+        AXIS_I | AXIS_J => {
+            let (spacing, count) = if axis == AXIS_I {
+                (geometry.spacing[AXIS_I], volume.cols)
             } else {
-                0.0
+                (geometry.spacing[AXIS_J], volume.rows)
             };
-            (k0, k1, fraction)
+            let raw = coordinate / spacing;
+            let max = (count - 1) as f64;
+            let clamped = if raw.is_nan() {
+                0.0
+            } else {
+                raw.clamp(0.0, max)
+            };
+            let index0 = (clamped.floor() as usize).min(count - 1);
+            let index1 = (index0 + 1).min(count - 1);
+            let fraction = if index0 == index1 {
+                0.0
+            } else {
+                clamped - index0 as f64
+            };
+            AxisSample {
+                index0,
+                index1,
+                fraction,
+            }
         }
-    };
+        AXIS_K => {
+            let first_z = volume.z_positions_mm[0];
+            let last_z = volume.z_positions_mm[volume.slices - 1];
+            let z_clamped = if coordinate.is_nan() {
+                first_z
+            } else {
+                coordinate.clamp(first_z, last_z)
+            };
+            let (index0, index1, fraction) = if volume.slices == 1 || z_clamped <= first_z {
+                (0, 0, 0.0)
+            } else if z_clamped >= last_z {
+                let last = volume.slices - 1;
+                (last, last, 0.0)
+            } else {
+                let upper = volume.z_positions_mm.partition_point(|&z| z <= z_clamped);
+                let index0 = upper.saturating_sub(1).min(volume.slices - 1);
+                let index1 = upper.min(volume.slices - 1);
+                if index0 == index1 {
+                    (index0, index1, 0.0)
+                } else {
+                    let span = volume.z_positions_mm[index1] - volume.z_positions_mm[index0];
+                    let fraction = if span > 0.0 {
+                        ((z_clamped - volume.z_positions_mm[index0]) / span).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    (index0, index1, fraction)
+                }
+            };
+            AxisSample {
+                index0,
+                index1,
+                fraction,
+            }
+        }
+        _ => AxisSample {
+            index0: 0,
+            index1: 0,
+            fraction: 0.0,
+        },
+    }
+}
 
+#[inline(always)]
+fn rescaled_at_direct(volume: &Volume, i: usize, j: usize, k: usize, all_loaded: bool) -> f64 {
+    if !all_loaded {
+        return volume.rescaled_at(i, j, k);
+    }
+    let slice = &volume.data[k];
+    let value = slice.raw[j * volume.cols + i] as f64 * slice.slope + slice.intercept;
+    if value == 0.0 { 0.0 } else { value }
+}
+
+#[inline(always)]
+fn sample_axes(
+    volume: &Volume,
+    i_pos: AxisSample,
+    j_pos: AxisSample,
+    k_pos: AxisSample,
+    all_loaded: bool,
+) -> f64 {
+    let fi = i_pos.fraction;
+    let fj = j_pos.fraction;
+    let fz = k_pos.fraction;
     let bilinear = |k: usize| -> f64 {
-        let v00 = volume.rescaled_at(i0, j0, k);
+        let v00 = rescaled_at_direct(volume, i_pos.index0, j_pos.index0, k, all_loaded);
         if fi == 0.0 && fj == 0.0 {
             return v00;
         }
         if fj == 0.0 {
-            let v10 = volume.rescaled_at(i1, j0, k);
+            let v10 = rescaled_at_direct(volume, i_pos.index1, j_pos.index0, k, all_loaded);
             return v00 + (v10 - v00) * fi;
         }
         if fi == 0.0 {
-            let v01 = volume.rescaled_at(i0, j1, k);
+            let v01 = rescaled_at_direct(volume, i_pos.index0, j_pos.index1, k, all_loaded);
             return v00 + (v01 - v00) * fj;
         }
-        let v10 = volume.rescaled_at(i1, j0, k);
-        let v01 = volume.rescaled_at(i0, j1, k);
-        let v11 = volume.rescaled_at(i1, j1, k);
+        let v10 = rescaled_at_direct(volume, i_pos.index1, j_pos.index0, k, all_loaded);
+        let v01 = rescaled_at_direct(volume, i_pos.index0, j_pos.index1, k, all_loaded);
+        let v11 = rescaled_at_direct(volume, i_pos.index1, j_pos.index1, k, all_loaded);
         let near_row = v00 + (v10 - v00) * fi;
         let far_row = v01 + (v11 - v01) * fi;
         near_row + (far_row - near_row) * fj
     };
-    if k0 == k1 || fz <= 0.0 {
-        bilinear(k0)
+    if k_pos.index0 == k_pos.index1 || fz <= 0.0 {
+        bilinear(k_pos.index0)
     } else if fz >= 1.0 {
-        bilinear(k1)
+        bilinear(k_pos.index1)
     } else {
-        let a = bilinear(k0);
-        let b = bilinear(k1);
+        let a = bilinear(k_pos.index0);
+        let b = bilinear(k_pos.index1);
         a + (b - a) * fz
     }
+}
+
+fn available_threads(work_items: usize, total_samples: usize) -> usize {
+    if total_samples < PARALLEL_WORK_THRESHOLD || work_items <= 1 {
+        return 1;
+    }
+    let available = thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1);
+    available.min(work_items).max(1)
+}
+
+fn parallel_rows<F>(width: usize, height: usize, total_samples: usize, compute_row: &F) -> Vec<u8>
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let mut pixels = vec![0u8; width * height];
+    let threads = available_threads(height, total_samples);
+    if threads <= 1 {
+        for (row, out_row) in pixels.chunks_mut(width).enumerate() {
+            compute_row(row, out_row);
+        }
+        return pixels;
+    }
+    let rows_per_chunk = height.div_ceil(threads);
+    thread::scope(|scope| {
+        for (chunk_index, chunk) in pixels.chunks_mut(rows_per_chunk * width).enumerate() {
+            let start_row = chunk_index * rows_per_chunk;
+            let rows = chunk.len() / width;
+            scope.spawn(move || {
+                for local_row in 0..rows {
+                    let row = start_row + local_row;
+                    let out_row = &mut chunk[local_row * width..(local_row + 1) * width];
+                    compute_row(row, out_row);
+                }
+            });
+        }
+    });
+    pixels
 }
 
 fn depth_coordinates(volume: &Volume, geometry: &Geometry, axis: usize) -> Vec<f64> {
@@ -561,19 +646,38 @@ pub fn render_slice(
     let config = plane_config(&geometry, plane)?;
     let native_index = canonical_plane_native_index(&geometry, &config, plane, index)?;
     let total = checked_pixel_count(config.width, config.height)?;
+    let expected_samples = volume.rows * volume.cols;
+    let all_loaded = volume
+        .data
+        .iter()
+        .all(|slice| slice.raw.len() == expected_samples);
     let fixed = axis_center_coordinate(volume, &geometry, config.normal_axis, native_index);
-    let mut pixels = Vec::with_capacity(total);
-    for row in 0..config.height {
-        let v_coord = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
-        for col in 0..config.width {
-            let h_coord = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
-            let mut coords = [0.0; 3];
-            coords[config.h_axis] = h_coord;
-            coords[config.v_axis] = v_coord;
-            coords[config.normal_axis] = fixed;
-            pixels.push(window.level(sample_native(volume, &geometry, coords)));
+    let normal_pos = axis_sample(volume, &geometry, config.normal_axis, fixed);
+    let h_positions: Vec<AxisSample> = (0..config.width)
+        .map(|col| {
+            let coordinate = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
+            axis_sample(volume, &geometry, config.h_axis, coordinate)
+        })
+        .collect();
+    let v_positions: Vec<AxisSample> = (0..config.height)
+        .map(|row| {
+            let coordinate = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
+            axis_sample(volume, &geometry, config.v_axis, coordinate)
+        })
+        .collect();
+    let compute_row = |row: usize, out_row: &mut [u8]| {
+        let v_pos = v_positions[row];
+        for (col, out_pixel) in out_row.iter_mut().enumerate() {
+            let h_pos = h_positions[col];
+            let mut axes = [normal_pos; 3];
+            axes[config.h_axis] = h_pos;
+            axes[config.v_axis] = v_pos;
+            axes[config.normal_axis] = normal_pos;
+            let value = sample_axes(volume, axes[0], axes[1], axes[2], all_loaded);
+            *out_pixel = window.level(value);
         }
-    }
+    };
+    let pixels = parallel_rows(config.width, config.height, total, &compute_row);
     Ok(RenderedImage {
         width: config.width,
         height: config.height,
@@ -592,33 +696,91 @@ pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<Rende
     if depth.is_empty() {
         return Err(render_error("MIP has no depth samples"));
     }
-    let h_coords: Vec<f64> = (0..config.width)
-        .map(|col| screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign))
+    let expected_samples = volume.rows * volume.cols;
+    let all_loaded = volume
+        .data
+        .iter()
+        .all(|slice| slice.raw.len() == expected_samples);
+    let h_positions: Vec<AxisSample> = (0..config.width)
+        .map(|col| {
+            let coordinate = screen_axis_coordinate(&geometry, config.h_axis, col, config.h_sign);
+            axis_sample(volume, &geometry, config.h_axis, coordinate)
+        })
         .collect();
-    let v_coords: Vec<f64> = (0..config.height)
-        .map(|row| screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign))
+    let v_positions: Vec<AxisSample> = (0..config.height)
+        .map(|row| {
+            let coordinate = screen_axis_coordinate(&geometry, config.v_axis, row, config.v_sign);
+            axis_sample(volume, &geometry, config.v_axis, coordinate)
+        })
         .collect();
-    let mut maxima = vec![f64::NEG_INFINITY; total];
-    for &depth_coord in &depth {
-        for (row, &v_coord) in v_coords.iter().enumerate() {
-            let row_offset = row * config.width;
-            for (col, &h_coord) in h_coords.iter().enumerate() {
-                let mut coords = [0.0; 3];
-                coords[config.h_axis] = h_coord;
-                coords[config.v_axis] = v_coord;
-                coords[config.normal_axis] = depth_coord;
-                let value = sample_native(volume, &geometry, coords);
-                let slot = &mut maxima[row_offset + col];
-                if value > *slot {
-                    *slot = value;
+    let depth_positions: Vec<AxisSample> = depth
+        .iter()
+        .map(|&coordinate| axis_sample(volume, &geometry, config.normal_axis, coordinate))
+        .collect();
+    let total_samples = total.saturating_mul(depth_positions.len());
+    let compute_row = |row: usize, out_row: &mut [u8]| {
+        let v_pos = v_positions[row];
+        match config.normal_axis {
+            AXIS_I => {
+                let h_is_j = config.h_axis == AXIS_J;
+                for (col, out_pixel) in out_row.iter_mut().enumerate() {
+                    let h_pos = h_positions[col];
+                    let (j_pos, k_pos) = if h_is_j {
+                        (h_pos, v_pos)
+                    } else {
+                        (v_pos, h_pos)
+                    };
+                    let mut maximum = f64::NEG_INFINITY;
+                    for &i_pos in &depth_positions {
+                        let value = sample_axes(volume, i_pos, j_pos, k_pos, all_loaded);
+                        if value > maximum {
+                            maximum = value;
+                        }
+                    }
+                    *out_pixel = window.level(maximum);
+                }
+            }
+            AXIS_J => {
+                let h_is_i = config.h_axis == AXIS_I;
+                for (col, out_pixel) in out_row.iter_mut().enumerate() {
+                    let h_pos = h_positions[col];
+                    let (i_pos, k_pos) = if h_is_i {
+                        (h_pos, v_pos)
+                    } else {
+                        (v_pos, h_pos)
+                    };
+                    let mut maximum = f64::NEG_INFINITY;
+                    for &j_pos in &depth_positions {
+                        let value = sample_axes(volume, i_pos, j_pos, k_pos, all_loaded);
+                        if value > maximum {
+                            maximum = value;
+                        }
+                    }
+                    *out_pixel = window.level(maximum);
+                }
+            }
+            _ => {
+                let h_is_i = config.h_axis == AXIS_I;
+                for (col, out_pixel) in out_row.iter_mut().enumerate() {
+                    let h_pos = h_positions[col];
+                    let (i_pos, j_pos) = if h_is_i {
+                        (h_pos, v_pos)
+                    } else {
+                        (v_pos, h_pos)
+                    };
+                    let mut maximum = f64::NEG_INFINITY;
+                    for &k_pos in &depth_positions {
+                        let value = sample_axes(volume, i_pos, j_pos, k_pos, all_loaded);
+                        if value > maximum {
+                            maximum = value;
+                        }
+                    }
+                    *out_pixel = window.level(maximum);
                 }
             }
         }
-    }
-    let mut pixels = Vec::with_capacity(total);
-    for maximum in maxima {
-        pixels.push(window.level(maximum));
-    }
+    };
+    let pixels = parallel_rows(config.width, config.height, total_samples, &compute_row);
     Ok(RenderedImage {
         width: config.width,
         height: config.height,

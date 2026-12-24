@@ -650,3 +650,131 @@ expectation in `src/dicom/parser.rs` was then audited against PS3.6:
   warnings.
 - `cargo fmt --check` passed.
 - No new dependencies and no git commands were used.
+
+## D25 — Parallel loading/rendering, native-axis sampling, and 512x512x133 CT MIP speed (2026-12-24)
+
+- **Goal and rules:** make repeated coronal/sagittal MIP roughly ten times
+  faster on a real-scale 512x512x133 CT with JPEG Lossless, using only
+  `std::thread` and existing crates, with byte-identical output for every
+  plane and orientation. No production code was changed before the output pin
+  tests and the baseline profile were recorded.
+- **Pin tests first (`tests/render_pin.rs`, `tests/cli.rs`):**
+  - `render_outputs_are_pinned_across_planes_and_orientations` pins 54
+    FNV-1a-64 digests of rendered bytes/dimensions: 6 synthetic orientation
+    fixtures (standard anisotropic non-uniform-z axial stack, flipped-IOP axial
+    stack, coronal acquisition, sagittal acquisition, 30-degree oblique stack,
+    and 45-degree assignment tie), each with axial/coronal/sagittal first and
+    last slices plus MIP, using varied per-slice rescale slope/intercept and a
+    non-identity window.
+  - `large_mip_outputs_are_pinned_before_parallel_changes` adds 6 large MIP
+    digests (32x32x20 standard and oblique stacks) that exercise the parallel
+    work path.
+  - `cli_png_bytes_are_pinned_for_all_planes_and_orientations` pins 12 raw PNG
+    byte digests from the CLI for standard and oblique JPEG Lossless series
+    across all three planes, slice and MIP.
+  - All pin tables were captured from the pre-optimization implementation
+    (placeholder runs observed RED, pinned tables observed GREEN) and remained
+    byte-identical after every optimization.
+- **Baseline profile first:** synthetic 512x512x133 12-bit JPEG Lossless P14
+  CT series, 0.8 mm in-plane spacing, 1.5 mm slice spacing (253.5 mm z extent;
+  coronal/sagittal MIP output 512x250), release build, Windows x86_64 Intel64,
+  16 logical CPUs. `tests/perf.rs::profile_512x512x133_ct_coronal_sagittal`
+  measured:
+
+  | Phase | Baseline |
+  |---|---:|
+  | Synthetic series generation (for context only) | 1.501 s |
+  | `series` metadata scan + metadata assembly | 0.160 s |
+  | Raw file reads (133 slices) | 0.026 s |
+  | Sequential DICOM parse + JPEG decode | 0.648 s |
+  | Full assembly including sample clone | 0.042 s |
+  | `render_mip` coronal (512x250, depth 512) | 4.451 s |
+  | `render_mip` sagittal (512x250, depth 512) | 9.314 s |
+  | Whole CLI `mip coronal` | 5.536 s |
+  | Whole CLI `mip sagittal` | 13.635 s |
+
+  Rendering accounted for roughly 80-97% of the whole command wall time;
+  sequential reading/decoding/assembly was about 0.7 s and metadata scanning
+  about 0.16 s. Sagittal was worse than coronal because the old general
+  per-sample sampler recomputed divisions, clamps, floors and z
+  `partition_point` for every pixel/depth sample while striding poorly through
+  memory.
+- **Changes implemented:**
+  1. **Native-axis direct sampling with exact arithmetic preservation:** for
+     each plane, screen axis coordinates and depth coordinates are converted
+     once to precomputed native-axis `AxisSample { index0, index1, fraction }`
+     values using the same divisions, NaN handling, clamping, floor/min and
+     non-uniform-z `partition_point`/fraction arithmetic as the old
+     `sample_native`. A direct `sample_axes` evaluates the same trilinear
+     combination and rescale expression in the same branch/order, including
+     the tiny non-zero fractions that floating-point coordinate division can
+     produce; no geometry work is redone per pixel or per depth sample. The
+     loaded-slice fast path indexes raw samples directly; the unloaded
+     metadata-volume fallback keeps the old zero-sample behaviour.
+  2. **Parallel rendering with `std::thread::scope`:** output rows are split
+     into disjoint row chunks across `available_parallelism()` threads when
+     the MIP work exceeds a small threshold (10,000 depth samples). Each
+     thread writes disjoint output pixels, so results are deterministic; no
+     shared mutable state or cross-thread reduction is used. MIP loops use
+     precomputed axis roles per plane/axis permutation.
+  3. **Parallel loading/decoding:** a scoped `parallel_map` worker helper
+     processes selected-series files concurrently (read + `parse_dicom` +
+     JPEG decode), preserves input-order slice placement and first-error
+     determinism, and moves decoded sample vectors into the volume instead of
+     cloning them. Directory metadata/full scanning uses the same per-file
+     parallel map while preserving sorted, deterministic `files`/`skipped`
+     ordering and UID skip reasons.
+  4. **No unselected-series decoding:** `load_selected_series_metadata` now
+     scans candidate files with the bounds-checked `extract_series_uid` fast
+     path and only parses metadata/assembles files whose recovered UID matches
+     the requested series. Unselected series are not decoded, structurally
+     validated, or assembled for `slice`/`mip`/`probe`; the `series` command
+     retains its full metadata-only structural validation of the directory.
+  5. **Assembly:** selected-series metadata assembly still happens before
+     pixel loading; pixel slices are inserted into the already ordered native
+     slice table.
+- **After timings on the same synthetic profile workload (final runs):**
+
+  | Measurement | After run A | After run B |
+  |---|---:|---:|
+  | `series` metadata scan + assembly | 0.030 s | 0.024 s |
+  | Raw reads | 0.017 s | 0.017 s |
+  | Sequential parse+decode (profile reference only; CLI now parallel) | 0.358 s | 0.362 s |
+  | `render_mip` coronal | 0.145 s | 0.160 s |
+  | `render_mip` sagittal | 0.103 s | 0.110 s |
+  | Whole CLI `mip coronal` | 0.281 s | 0.356 s |
+  | Whole CLI `mip sagittal` | 0.214 s | 0.213 s |
+
+  Whole-command speedups versus the baseline profile: coronal 5.536 s ->
+  0.281-0.356 s (~15-20x), sagittal 13.635 s -> 0.213-0.214 s (~64x).
+  Rendering itself dropped from 4.451 s to 0.145-0.160 s (coronal) and from
+  9.314 s to 0.103-0.110 s (sagittal). Remaining coronal CLI time is now
+  roughly balanced among parallel load/decode, metadata scan, direct render
+  and process/PNG overhead; sagittal is slightly below coronal/within host
+  variance. Shared-host load still varies between runs, so these are
+  representative measured runs rather than a hard guarantee on other
+  hardware.
+- **Output equivalence:** all 54 orientation/plane pin hashes, 6 large MIP pin
+  hashes and 12 CLI PNG byte hashes stayed green through the change. Tests
+  were run with `cargo test --offline`, `cargo clippy --offline --all-targets
+  -- -D warnings` and `cargo fmt --check`.
+- **Honest limitations:** timings are from a synthetic series and this
+  machine; parallel scaling depends on available cores and disk cache. The
+  direct sampler deliberately reproduces the old floating-point arithmetic
+  (including tiny fractions) rather than snapping aligned coordinates, to
+  guarantee byte-identical PNGs; this leaves some branch overhead compared
+  with a mathematically idealized aligned path. Pin coverage spans six
+  representative orientation/spacing fixtures plus CLI standard/oblique
+  series, not exhaustive random volumes. Rendering still uses CPU trilinear
+  sampling and PNG encoding; no GPU or libjpeg dependency is used.
+
+## D26 — Verification record after parallel rendering and loading (2026-12-24)
+
+- `cargo test --offline` passed: 88 integration tests across CLI (15), JPEG
+  Lossless (11), parser (13), RLE (6), sequences (7), rendering (18), render
+  pinning (2), and volume assembly (16); 0 failed, 2 ignored (the opt-in
+  release performance/profile tests in `tests/perf.rs`).
+- `cargo clippy --offline --all-targets -- -D warnings` passed with no
+  warnings.
+- `cargo fmt --check` passed.
+- No new dependencies and no git commands were used.

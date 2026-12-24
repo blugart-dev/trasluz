@@ -207,3 +207,29 @@
 - **Current verification (D24):** `cargo test --offline` — exit 0, 85 passed,
   1 ignored (opt-in perf bench); `cargo clippy --offline --all-targets -- -D
   warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new crates.
+
+## Parallel Load/Render and Native Sampling Speed Addendum (2026-12-24)
+
+- **Pin tests before changes:** added `tests/render_pin.rs` (54 hashes across
+  six orientation fixtures × three planes × first/last slice and MIP, plus six
+  larger parallel-path MIP hashes) and the CLI PNG byte-hash pin test (12 PNG
+  digests for standard/oblique × three planes × slice/MIP). All tables were
+  captured from unmodified code and stayed green after optimization.
+- **Profile first:** synthetic 512x512x133 anisotropic CT (0.8 mm in-plane,
+  1.5 mm slices, JPEG Lossless) release baseline: metadata scan/assembly
+  0.160 s, sequential parse+decode 0.648 s, assembly clone 0.042 s,
+  `render_mip` coronal 4.451 s / sagittal 9.314 s, whole CLI coronal 5.536 s /
+  sagittal 13.635 s.
+- **Changes:** precomputed native-axis positions with exact arithmetic
+  preservation, direct per-voxel sampling, parallel row rendering via
+  `std::thread::scope`, parallel selected-slice loading/JPEG decode via a
+  scoped worker helper, parallel directory file processing with deterministic
+  ordering, and UID-filtered selected-series metadata loading so unselected
+  series are never decoded or assembled.
+- **After:** whole CLI coronal 0.281–0.356 s (~15–20x), sagittal
+  0.213–0.214 s (~64x), `render_mip` 0.145–0.160 s / 0.103–0.110 s.
+  Full profile and limitations are in `docs/decisions.md` D25.
+- **Current verification (D26):** `cargo test --offline` — exit 0, 88 passed,
+  2 ignored (opt-in perf/profile tests); `cargo clippy --offline --all-targets
+  -- -D warnings` — exit 0; `cargo fmt --check` — exit 0. No git, no new
+  crates.

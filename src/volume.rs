@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use serde::Serialize;
 
@@ -640,10 +641,122 @@ struct ScannedFile {
     image: DicomImage,
 }
 
+fn parallel_map<I, T, F>(items: &[I], map: F) -> Vec<T>
+where
+    I: Sync,
+    T: Send,
+    F: Fn(&I) -> T + Sync,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let threads = if items.len() == 1 {
+        1
+    } else {
+        thread::available_parallelism()
+            .map(|value| value.get())
+            .unwrap_or(1)
+            .min(items.len())
+            .max(1)
+    };
+    if threads <= 1 {
+        return items.iter().map(map).collect();
+    }
+    let chunk_size = items.len().div_ceil(threads);
+    let mut slots: Vec<Option<T>> = (0..items.len()).map(|_| None).collect();
+    let collected: Vec<Vec<(usize, T)>> = thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (chunk_index, chunk) in items.chunks(chunk_size).enumerate() {
+            let start = chunk_index * chunk_size;
+            let map_ref = &map;
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, item)| (start + offset, map_ref(item)))
+                    .collect::<Vec<(usize, T)>>()
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("voxel worker thread panicked"))
+            .collect()
+    });
+    for chunk in collected {
+        for (index, value) in chunk {
+            slots[index] = Some(value);
+        }
+    }
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("voxel worker result missing"))
+        .collect()
+}
+
 struct ParsedDirectoryFiles {
     files: Vec<ScannedFile>,
     file_skips: Vec<SkippedEntry>,
     skip_reasons_by_uid: BTreeMap<String, Vec<String>>,
+}
+
+struct FileOutcome {
+    scanned: Option<ScannedFile>,
+    skip: Option<(String, String)>,
+    uid_problem: Option<(String, String)>,
+}
+
+fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return FileOutcome {
+                scanned: None,
+                skip: Some((file_name, format!("I/O error reading file: {err}"))),
+                uid_problem: None,
+            };
+        }
+    };
+    let looks_like_part10 =
+        bytes.len() >= 132 && bytes.get(128..132).is_some_and(|magic| magic == b"DICM");
+    if !looks_like_part10 {
+        return FileOutcome {
+            scanned: None,
+            skip: Some((
+                file_name,
+                "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
+            )),
+            uid_problem: None,
+        };
+    }
+    let parsed = if metadata_only {
+        parse_dicom_metadata(&bytes)
+    } else {
+        parse_dicom(&bytes)
+    };
+    match parsed {
+        Ok(image) => FileOutcome {
+            scanned: Some(ScannedFile {
+                path: path.to_path_buf(),
+                image,
+            }),
+            skip: None,
+            uid_problem: None,
+        },
+        Err(err) => {
+            let reason = err.to_string();
+            let uid_problem = extract_series_uid(&bytes)
+                .map(|uid| (uid, format!("file '{file_name}': {reason}")));
+            FileOutcome {
+                scanned: None,
+                skip: Some((file_name, reason)),
+                uid_problem,
+            }
+        }
+    }
 }
 
 fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDirectoryFiles, Error> {
@@ -671,47 +784,19 @@ fn collect_directory_files(dir: &Path, metadata_only: bool) -> Result<ParsedDire
         }
     }
     paths.sort();
+    let outcomes = parallel_map(&paths, |path| process_directory_file(path, metadata_only));
     let mut files = Vec::with_capacity(paths.len());
     let mut file_skips = non_file_skips;
     let mut skip_reasons_by_uid: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for path in paths {
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                file_skips.push((file_name, format!("I/O error reading file: {err}")));
-                continue;
-            }
-        };
-        let looks_like_part10 =
-            bytes.len() >= 132 && bytes.get(128..132).is_some_and(|magic| magic == b"DICM");
-        if !looks_like_part10 {
-            file_skips.push((
-                file_name,
-                "not a DICOM Part 10 file (missing DICM magic at offset 128)".to_string(),
-            ));
-            continue;
+    for outcome in outcomes {
+        if let Some(scanned) = outcome.scanned {
+            files.push(scanned);
         }
-        let parsed = if metadata_only {
-            parse_dicom_metadata(&bytes)
-        } else {
-            parse_dicom(&bytes)
-        };
-        match parsed {
-            Ok(image) => files.push(ScannedFile { path, image }),
-            Err(err) => {
-                let reason = err.to_string();
-                if let Some(uid) = extract_series_uid(&bytes) {
-                    skip_reasons_by_uid
-                        .entry(uid)
-                        .or_default()
-                        .push(format!("file '{file_name}': {reason}"));
-                }
-                file_skips.push((file_name, reason));
-            }
+        if let Some((uid, problem)) = outcome.uid_problem {
+            skip_reasons_by_uid.entry(uid).or_default().push(problem);
+        }
+        if let Some(skip) = outcome.skip {
+            file_skips.push(skip);
         }
     }
     file_skips.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -748,11 +833,6 @@ pub fn group_by_series(images: Vec<DicomImage>) -> BTreeMap<String, Vec<DicomIma
     grouped
 }
 
-struct ScanOutput {
-    scan: DirectoryScan,
-    sources: BTreeMap<String, Vec<PathBuf>>,
-}
-
 fn order_source_paths(
     images: &[DicomImage],
     paths: &[PathBuf],
@@ -783,7 +863,7 @@ fn order_source_paths(
         .collect())
 }
 
-fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<ScanOutput, Error> {
+fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<DirectoryScan, Error> {
     let parsed = collect_directory_files(dir, metadata_only)?;
     let mut grouped: BTreeMap<String, Vec<ScannedFile>> = BTreeMap::new();
     for file in parsed.files {
@@ -795,7 +875,6 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<ScanOutpu
     let mut volumes = Vec::new();
     let mut series_skips = Vec::new();
     let mut skipped_reasons = parsed.skip_reasons_by_uid;
-    let mut sources: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for (uid, files) in grouped {
         let file_problems = skipped_reasons.get(&uid).cloned().unwrap_or_default();
         if !file_problems.is_empty() {
@@ -814,10 +893,7 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<ScanOutpu
             let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
             match assemble_series(&images) {
                 Ok(volume) => match order_source_paths(&images, &paths, &volume) {
-                    Ok(ordered) => {
-                        sources.insert(uid.clone(), ordered);
-                        volumes.push(volume);
-                    }
+                    Ok(_) => volumes.push(volume),
                     Err(err) => {
                         let reason = err.to_string();
                         series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
@@ -844,27 +920,24 @@ fn scan_directory_with_mode(dir: &Path, metadata_only: bool) -> Result<ScanOutpu
     }
     let mut skipped = parsed.file_skips;
     skipped.extend(series_skips);
-    Ok(ScanOutput {
-        scan: DirectoryScan {
-            volumes,
-            skipped,
-            skipped_reasons,
-        },
-        sources,
+    Ok(DirectoryScan {
+        volumes,
+        skipped,
+        skipped_reasons,
     })
 }
 
 /// Scan `dir` and assemble every usable series, reporting all skipped files
 /// and series instead of aborting on the first unusable object.
 pub fn scan_directory(dir: &Path) -> Result<DirectoryScan, Error> {
-    Ok(scan_directory_with_mode(dir, false)?.scan)
+    scan_directory_with_mode(dir, false)
 }
 
 /// Fast metadata-only directory scan used by the `series` command. Pixel
 /// payloads are structurally validated (including JPEG Lossless headers/tables
 /// and EOI presence) but not decoded. Returned volumes have empty slice data.
 pub(crate) fn scan_series_metadata(dir: &Path) -> Result<DirectoryScan, Error> {
-    Ok(scan_directory_with_mode(dir, true)?.scan)
+    scan_directory_with_mode(dir, true)
 }
 
 /// Load and assemble every usable series in `dir`, sorted by UID, ignoring
@@ -912,25 +985,89 @@ impl SelectedSeries {
             ));
         }
         for &index in indices {
-            let Some(path) = self.slice_files.get(index) else {
+            if self.slice_files.get(index).is_none() {
                 return Err(geometry_error(format!(
                     "native slice index {index} is out of range 0..{}",
                     self.volume.slices
                 )));
-            };
-            let bytes = fs::read(path).map_err(|err| Error::Io(err).with_path(path))?;
-            let image = parse_dicom(&bytes).map_err(|err| err.with_path(path))?;
-            let frame = image.frames.first().ok_or_else(|| {
-                Error::Parse(format!("{}: decoded image has no frame", path.display()))
-            })?;
+            }
+        }
+        let results = parallel_map(indices, |&index| load_slice_file(&self.slice_files[index]));
+        for (&index, result) in indices.iter().zip(results) {
+            let loaded = result?;
             let slice = self.volume.data.get_mut(index).ok_or_else(|| {
                 geometry_error("internal error: selected slice table is too short")
             })?;
-            slice.raw = frame.samples.clone();
-            slice.slope = image.rescale_slope;
-            slice.intercept = image.rescale_intercept;
+            slice.raw = loaded.raw;
+            slice.slope = loaded.slope;
+            slice.intercept = loaded.intercept;
         }
         Ok(())
+    }
+}
+
+struct LoadedSlice {
+    raw: Vec<i32>,
+    slope: f64,
+    intercept: f64,
+}
+
+fn load_slice_file(path: &Path) -> Result<LoadedSlice, Error> {
+    let bytes = fs::read(path).map_err(|err| Error::Io(err).with_path(path))?;
+    let mut image = parse_dicom(&bytes).map_err(|err| err.with_path(path))?;
+    let raw = match image.frames.first_mut() {
+        Some(frame) => std::mem::take(&mut frame.samples),
+        None => {
+            return Err(Error::Parse(format!(
+                "{}: decoded image has no frame",
+                path.display()
+            )));
+        }
+    };
+    Ok(LoadedSlice {
+        raw,
+        slope: image.rescale_slope,
+        intercept: image.rescale_intercept,
+    })
+}
+
+enum SelectedFileOutcome {
+    Other,
+    Parsed {
+        path: PathBuf,
+        image: Box<DicomImage>,
+    },
+    Failed {
+        file_name: String,
+        reason: String,
+    },
+}
+
+fn scan_selected_file(path: &Path, series_uid: &str) -> SelectedFileOutcome {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return SelectedFileOutcome::Other,
+    };
+    if bytes.len() < 132 || bytes.get(128..132) != Some(b"DICM") {
+        return SelectedFileOutcome::Other;
+    }
+    if extract_series_uid(&bytes).as_deref() != Some(series_uid) {
+        return SelectedFileOutcome::Other;
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    match parse_dicom_metadata(&bytes) {
+        Ok(image) if image.series_uid == series_uid => SelectedFileOutcome::Parsed {
+            path: path.to_path_buf(),
+            image: Box::new(image),
+        },
+        Ok(_) => SelectedFileOutcome::Other,
+        Err(err) => SelectedFileOutcome::Failed {
+            file_name,
+            reason: err.to_string(),
+        },
     }
 }
 
@@ -938,35 +1075,63 @@ pub(crate) fn load_selected_series_metadata(
     dir: &Path,
     series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
-    let ScanOutput { scan, sources } = scan_directory_with_mode(dir, true)?;
-    let skipped_reason = scan.skipped_reason(series_uid);
-    let selected_volume = scan
-        .volumes
-        .into_iter()
-        .find(|volume| volume.series_uid == series_uid);
-    if let Some(volume) = selected_volume {
-        let Some(slice_files) = sources.get(series_uid).cloned() else {
-            return Err(geometry_error(format!(
-                "series '{series_uid}': internal missing source paths"
-            )));
-        };
-        if slice_files.len() != volume.slices {
-            return Err(geometry_error(format!(
-                "series '{series_uid}': internal source path count mismatch"
-            )));
+    let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| Error::Io(err).with_path(dir))?;
+        let path = entry.path();
+        if matches!(entry.file_type(), Ok(file_type) if file_type.is_file()) {
+            paths.push(path);
         }
-        return Ok(SelectedSeries {
-            volume,
-            slice_files,
-        });
     }
-    if let Some(reason) = skipped_reason {
+    paths.sort();
+    let outcomes = parallel_map(&paths, |path| scan_selected_file(path, series_uid));
+    let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            SelectedFileOutcome::Other => {}
+            SelectedFileOutcome::Parsed { path, image } => {
+                paths_and_images.push((path, *image));
+            }
+            SelectedFileOutcome::Failed { file_name, reason } => {
+                problems.push(format!("file '{file_name}': {reason}"));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        let reason = if paths_and_images.is_empty() {
+            problems.join("; ")
+        } else {
+            format!(
+                "series contains one or more unusable files: {}",
+                problems.join("; ")
+            )
+        };
         return Err(Error::Usage(format!(
             "series '{series_uid}' was skipped: {reason}"
         )));
     }
-    Err(Error::Usage(format!(
-        "series '{series_uid}' was not found in directory {}",
-        dir.display()
-    )))
+    if paths_and_images.is_empty() {
+        return Err(Error::Usage(format!(
+            "series '{series_uid}' was not found in directory {}",
+            dir.display()
+        )));
+    }
+    let paths: Vec<PathBuf> = paths_and_images
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let images: Vec<DicomImage> = paths_and_images
+        .into_iter()
+        .map(|(_, image)| image)
+        .collect();
+    let volume = assemble_series(&images)
+        .map_err(|err| Error::Usage(format!("series '{series_uid}' was skipped: {}", err)))?;
+    let slice_files = order_source_paths(&images, &paths, &volume)
+        .map_err(|err| Error::Usage(format!("series '{series_uid}' was skipped: {}", err)))?;
+    Ok(SelectedSeries {
+        volume,
+        slice_files,
+    })
 }

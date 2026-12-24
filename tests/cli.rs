@@ -1496,3 +1496,166 @@ fn jpeg_lossless_series_renders_and_skips_color_and_truncated_files() {
     let probe: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(probe["value"].as_f64(), Some(80.0));
 }
+
+fn png_digest(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+const PNG_PINS: &[(&str, u64)] = &[
+    ("standard:axial:slice", 0x0de4_e14d_70d4_3598),
+    ("standard:axial:mip", 0xb0de_5641_9bca_e82b),
+    ("standard:coronal:slice", 0x3612_fd22_ee30_eb01),
+    ("standard:coronal:mip", 0xbab0_0d86_fc9b_7dbc),
+    ("standard:sagittal:slice", 0xfe6f_e74f_633f_f09c),
+    ("standard:sagittal:mip", 0xf94b_eb10_5556_3d9a),
+    ("oblique:axial:slice", 0x1629_0b37_469b_2473),
+    ("oblique:axial:mip", 0xad92_09bb_fc22_26b2),
+    ("oblique:coronal:slice", 0x064b_7d3c_aa1f_c300),
+    ("oblique:coronal:mip", 0xcef3_77b6_3032_31c8),
+    ("oblique:sagittal:slice", 0x26b5_387c_87d8_21b5),
+    ("oblique:sagittal:mip", 0x40dc_9ec7_12fa_cbe9),
+];
+
+#[derive(Clone, Copy)]
+struct PinOrientation {
+    name: &'static str,
+    uid: &'static str,
+    iop: [f64; 6],
+    origin: [f64; 3],
+    spacing: [f64; 2],
+    normal: [f64; 3],
+}
+
+#[test]
+fn cli_png_bytes_are_pinned_for_all_planes_and_orientations() {
+    let dir = TempDir::new("cli_png_pin");
+    let out_dir = TempDir::new("cli_png_pin_out");
+    let angle = 30.0_f64.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let orientations = [
+        PinOrientation {
+            name: "standard",
+            uid: "1.2.3.910.1",
+            iop: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            origin: [1.25, -2.5, 0.75],
+            spacing: [0.85, 0.7],
+            normal: [0.0, 0.0, 1.0],
+        },
+        PinOrientation {
+            name: "oblique",
+            uid: "1.2.3.910.2",
+            iop: [1.0, 0.0, 0.0, 0.0, cos, sin],
+            origin: [-0.75, 2.25, 3.5],
+            spacing: [0.75, 0.9],
+            normal: [0.0, -sin, cos],
+        },
+    ];
+    let rows = 6u16;
+    let cols = 7u16;
+    let slices = 4usize;
+    for orientation in &orientations {
+        let PinOrientation {
+            name,
+            uid,
+            iop,
+            origin,
+            spacing,
+            normal,
+        } = *orientation;
+        for slice_index in 0..slices {
+            let mut samples = Vec::with_capacity(usize::from(rows) * usize::from(cols));
+            for y in 0..u32::from(rows) {
+                for x in 0..u32::from(cols) {
+                    let raw = ((slice_index as u32) * 911 + y * 47 + x * 31 + (x * y) % 73) % 4096;
+                    samples.push(raw as u16);
+                }
+            }
+            let stream = encode_lossless_jpeg(&LosslessJpegSpec {
+                width: usize::from(cols),
+                height: usize::from(rows),
+                precision: 12,
+                predictor: 4 + (slice_index as u8 % 4),
+                point_transform: 0,
+                restart_interval: 0,
+                samples: &samples,
+            });
+            let mut spec = spec(
+                uid,
+                "CT",
+                rows,
+                cols,
+                Vec::new(),
+                spacing,
+                [
+                    origin[0] + normal[0] * slice_index as f64 * 1.3,
+                    origin[1] + normal[1] * slice_index as f64 * 1.3,
+                    origin[2] + normal[2] * slice_index as f64 * 1.3,
+                ],
+            );
+            spec.iop = iop;
+            spec.bits_allocated = 16;
+            spec.bits_stored = Some(12);
+            spec.high_bit = Some(11);
+            spec.slope = 0.95 + 0.03 * slice_index as f64;
+            spec.intercept = -30.0 + 5.0 * slice_index as f64;
+            dir.write(
+                &format!("{name}_{slice_index}.dcm"),
+                &jpeg_dicom_file(&spec, TS_JPEG_LOSSLESS_P14, &[], &[stream]),
+            );
+        }
+    }
+
+    let mut failures = String::new();
+    for orientation in &orientations {
+        let name = orientation.name;
+        let uid = orientation.uid;
+        for plane in ["axial", "coronal", "sagittal"] {
+            for mode in ["slice", "mip"] {
+                let label = format!("{name}:{plane}:{mode}");
+                let out_path = out_dir
+                    .path()
+                    .join(format!("{}_{}_{}.png", name, plane, mode));
+                let mut args = vec![
+                    s(mode),
+                    dir_arg(dir.path()),
+                    s("--series"),
+                    s(uid),
+                    s("--plane"),
+                    s(plane),
+                ];
+                if mode == "slice" {
+                    args.push(s("--index"));
+                    args.push(s("0"));
+                }
+                args.extend([
+                    s("--window"),
+                    s("1500,2000"),
+                    s("--out"),
+                    path_arg(&out_path),
+                ]);
+                let output = voxel(&args);
+                assert!(
+                    output.status.success(),
+                    "{label} failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(output.stdout.is_empty(), "{label} wrote stdout");
+                let bytes = std::fs::read(&out_path).expect("read pinned PNG");
+                let actual = png_digest(&bytes);
+                match PNG_PINS.iter().find(|(pin_label, _)| *pin_label == label) {
+                    Some(&(_, expected)) if expected == actual => {}
+                    Some(&(_, expected)) => failures.push_str(&format!(
+                        "{label}: expected {expected:#018x}, actual {actual:#018x}\n"
+                    )),
+                    None => failures.push_str(&format!("    (\"{label}\", {actual:#018x}),\n")),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "CLI PNG pins differ:\n{failures}");
+}

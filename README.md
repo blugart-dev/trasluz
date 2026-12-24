@@ -241,31 +241,36 @@ same directory from being selected or rendered.
 
 ## Performance
 
-The ignored integration test `tests/perf.rs` generates a synthetic
-512x512x300, 12-bit JPEG Lossless (Process 14) CT series and times the release
-binary:
+The ignored integration tests in `tests/perf.rs` generate synthetic JPEG
+Lossless (Process 14) CT series and time the release binary; they include a
+512x512x133 anisotropic CT profile (0.8 mm in-plane, 1.5 mm slice spacing) and
+a 512x512x300 axial series:
 
 ```text
 cargo test --release --offline --test perf -- --ignored --nocapture
 ```
 
 Measured on Windows x86_64 (`rustc 1.98.1`, Intel64 16 logical CPUs; shared-host
-load varied noticeably between runs). Representative optimized release
-timings:
+load varied noticeably between runs). Final 512x512x133 coronal/sagittal MIP
+timings from the phase profiler:
 
-| Command | Baseline (before optimization) | Optimized representative |
+| Command | Before parallel/direct-render cleanup | After |
 |---|---:|---:|
-| `voxel series <dir>` | 10.748 s | 0.131 s (0.138 s in a faster run) |
-| `voxel slice ... --plane axial --index 150` | 6.788 s | 0.216 s (0.124 s in a faster run) |
-| `voxel mip ... --plane axial` | 12.389 s | 4.499 s (3.604 s in a faster run) |
+| `voxel series <dir>` metadata scan + assembly | 0.160 s | 0.024–0.030 s |
+| parse + JPEG decode (sequential reference; CLI now parallel) | 0.648 s | ~0.1 s in CLI |
+| `render_mip` coronal (512x250) | 4.451 s | 0.145–0.160 s |
+| `render_mip` sagittal (512x250) | 9.314 s | 0.103–0.110 s |
+| whole CLI `mip --plane coronal` | 5.536 s | 0.281–0.356 s (~15–20x) |
+| whole CLI `mip --plane sagittal` | 13.635 s | 0.213–0.214 s (~64x) |
 
-See `docs/decisions.md` D23 for the full run record and optimizations. In
-short: `series` is metadata-only, `slice`/`probe` decode only the needed
-slice(s), `mip`/cross-plane selection decodes only the selected series, the
-JPEG Huffman decoder uses an 8-bit fast lookup, and MIP uses a depth-outer,
-aligned-grid fast path. The remaining MIP cost is dominated by decoding all
-300 lossless frames (78.6 million samples) and is necessarily larger than
-single-slice work.
+See `docs/decisions.md` D22–D26 for the full run records and optimizations.
+In short: `series` is metadata-only; selected-series loading/JPEG decoding and
+rendering are parallelized with `std::thread::scope`; rendering precomputes
+native-axis sampling positions and evaluates the same trilinear arithmetic
+directly per voxel instead of redoing geometry per pixel/depth sample; and
+`slice`/`mip`/`probe` never decode unselected series. Output byte identity
+across planes/orientations is pinned by hashes in `tests/render_pin.rs` and
+the CLI PNG pin test.
 
 ## What is not covered (honest limitations)
 
