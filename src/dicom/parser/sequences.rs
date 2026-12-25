@@ -332,7 +332,7 @@ pub(super) fn parse_sequence_items<T>(
         let _ = read_tag(data, pos, ctx.bound, ctx.order)?;
         let length = read_u32(data, pos, ctx.bound, ctx.order)?;
         if items.len() >= ctx.max_items {
-            return Err(parse_error(format!(
+            return Err(Error::over_limit(format!(
                 "sequence item count exceeds the limit of {}",
                 ctx.max_items
             )));

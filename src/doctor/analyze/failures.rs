@@ -81,7 +81,7 @@ impl FailedRecord {
                 FailKind::UnsupportedCompression
             }
             Error::Unsupported(_) => FailKind::Unsupported,
-            Error::Parse(message) if message.contains("memory budget") => FailKind::TooLarge,
+            _ if error.is_over_limit() => FailKind::TooLarge,
             Error::Parse(message) if is_truncated_message(message) => FailKind::Truncated,
             _ => FailKind::Corrupt,
         };
@@ -119,7 +119,10 @@ impl FailedRecord {
                 "Voxel no sabe leer este tipo de imagen.",
                 "Voxel cannot read this kind of image.",
             ),
-            FailKind::TooLarge => lang.pick("Es demasiado grande.", "It is too large."),
+            FailKind::TooLarge => lang.pick(
+                "Es demasiado grande para voxel.",
+                "It is too large for voxel.",
+            ),
             FailKind::NonImage => {
                 lang.pick("No contiene una imagen.", "It does not hold an image.")
             }
@@ -190,12 +193,12 @@ pub(super) fn failure_issues(failed: &[FailedRecord], lang: Language) -> Vec<Iss
         Severity::Notice,
         count(FailKind::TooLarge),
         (
-            "1 archivo es demasiado grande para comprobarlo.",
-            "{} archivos son demasiado grandes para comprobarlos.",
+            "1 archivo es demasiado grande para que voxel lo compruebe; puede que esté bien.",
+            "{} archivos son demasiado grandes para que voxel los compruebe; puede que estén bien.",
         ),
         (
-            "1 file is too large to check.",
-            "{} files are too large to check.",
+            "1 file is too large for voxel to check; it may be fine.",
+            "{} files are too large for voxel to check; they may be fine.",
         ),
     );
     push(

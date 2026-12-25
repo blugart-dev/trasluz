@@ -213,7 +213,7 @@ fn parse_records(
         let _ = read_tag(data, pos, seq_end, order)?;
         let item_len = read_u32(data, pos, seq_end, order)?;
         if records.len() >= MAX_DIRECTORY_RECORDS {
-            return Err(parse_error(
+            return Err(Error::over_limit(
                 "DICOMDIR directory record count exceeds the safety limit",
             ));
         }

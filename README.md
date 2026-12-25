@@ -433,8 +433,8 @@ no authentication/TLS. It has no write tool.
   orientation. Missing assumptions are warned; unusable/ambiguous mosaics are
   skipped with a clear reason. CSA `ASCCONV`/`MrPhoenixProtocol` text and
   rectangular/overlapping tile layouts are not supported.
-- Hostile input is bounded: sequence depth 64, 65,535 frames, 16,777,216
-  samples per frame, 2,048 functional-group elements and 256 sequences per
+- Hostile input is bounded: sequence depth 64, 65,535 frames, 67,108,864
+  samples per frame (8192 x 8192 in grayscale), 2,048 functional-group elements and 256 sequences per
   item, 16 nested sequence items, 256 dimension indices, and configurable
   decoded-memory budget (default 2 GiB via `VOXEL_DECODE_MEMORY_MB` and
   aliases, also `parse_dicom_with_memory_limit`). Deflate inflation output and

@@ -321,7 +321,7 @@ fn dynamic_trees(reader: &mut BitReader<'_>) -> Result<(Huffman, Huffman), Error
 
 fn push_bounded(output: &mut Vec<u8>, byte: u8, limit: usize) -> Result<(), Error> {
     if output.len() >= limit {
-        return Err(deflate_error(format!(
+        return Err(Error::over_limit(format!(
             "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
         )));
     }
@@ -345,7 +345,7 @@ fn copy_match(
         .checked_add(length)
         .ok_or_else(|| deflate_error("output size overflow"))?;
     if required > limit {
-        return Err(deflate_error(format!(
+        return Err(Error::over_limit(format!(
             "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
         )));
     }
@@ -429,7 +429,7 @@ fn stored_block(
         .checked_add(length)
         .ok_or_else(|| deflate_error("output size overflow"))?;
     if required > limit {
-        return Err(deflate_error(format!(
+        return Err(Error::over_limit(format!(
             "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
         )));
     }

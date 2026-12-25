@@ -67,7 +67,7 @@ pub(super) fn parse_encapsulated_pixel_data(
             bot = Some(value.to_vec());
         } else {
             if fragments.len() >= MAX_RLE_FRAGMENTS {
-                return Err(parse_error(format!(
+                return Err(Error::over_limit(format!(
                     "encapsulated RLE Pixel Data fragment count exceeds the limit of {MAX_RLE_FRAGMENTS} fragments"
                 )));
             }

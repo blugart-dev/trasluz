@@ -33,15 +33,20 @@ pub(super) struct ParsedPart10<'a> {
 struct DeflatedHeaderScanner {
     pos: usize,
     skip_until: Option<usize>,
+    compressed: usize,
     max_output: usize,
     disabled: bool,
 }
 
+/// Deflate never makes data smaller than about 1/1032 of its size.
+const MAX_DEFLATE_RATIO: usize = 1032;
+
 impl DeflatedHeaderScanner {
-    fn new(max_output: usize) -> Self {
+    fn new(compressed: usize, max_output: usize) -> Self {
         Self {
             pos: 0,
             skip_until: None,
+            compressed,
             max_output,
             disabled: false,
         }
@@ -49,9 +54,8 @@ impl DeflatedHeaderScanner {
 
     fn header_error(&self, pos: usize, detail: impl Into<String>) -> Error {
         parse_error(format!(
-            "invalid Deflated Explicit VR Little Endian data: dataset header at byte {pos} is unusable ({}); stopped early within the configured memory budget limit of {} bytes",
-            detail.into(),
-            self.max_output
+            "invalid Deflated Explicit VR Little Endian data: dataset header at byte {pos} is unusable ({}); stopped early",
+            detail.into()
         ))
     }
 
@@ -135,14 +139,20 @@ impl DeflatedHeaderScanner {
                 .checked_add(header_len)
                 .and_then(|value| value.checked_add(value_len))
                 .ok_or_else(|| self.header_error(pos, "dataset element length overflow"))?;
-            if next > self.max_output {
+            if next > self.compressed.saturating_mul(MAX_DEFLATE_RATIO) {
                 return Err(self.header_error(
                     pos,
                     format!(
-                        "element ({:04X},{:04X}) declares {value_len} bytes, so the inflated dataset would need at least {next} bytes",
+                        "element ({:04X},{:04X}) declares {value_len} bytes, more than the compressed data can hold",
                         tag.0, tag.1
                     ),
                 ));
+            }
+            if next > self.max_output {
+                return Err(Error::over_limit(format!(
+                    "the inflated dataset would need at least {next} bytes, over the configured memory budget limit of {} bytes",
+                    self.max_output
+                )));
             }
             self.pos = next;
             if output.len() < next {
@@ -285,7 +295,7 @@ pub(super) fn parse_part10_fields<'a>(
     let order = transfer_syntax.byte_order();
     if transfer_syntax.is_deflated() {
         let lease = lock_inflate();
-        let mut scanner = DeflatedHeaderScanner::new(memory_budget_bytes);
+        let mut scanner = DeflatedHeaderScanner::new(data.len() - pos, memory_budget_bytes);
         let inflated =
             inflate_raw_with_progress(&data[pos..], memory_budget_bytes, &mut |output| {
                 scanner.inspect(output)

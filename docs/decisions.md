@@ -82,7 +82,12 @@ by topic rather than by chronology.
 - Every read is bounds-checked; declared lengths are never trusted for
   allocation. Malformed or truncated input returns `Err`.
 - Limits include `64` sequence levels, `65,535` declared frames, `65,536`
-  encapsulated fragments, and `16,777,216` samples per frame.
+  encapsulated fragments, and `67,108,864` samples per frame (8192 x 8192;
+  large mammograms have 28 million).
+- Going over one of these limits says nothing against the file. Such errors are
+  built with `Error::over_limit`, and the study check reports them as "may be
+  fine", never as damage. Limits that only a damaged file can reach (sequence
+  depth, sizes that the file cannot hold) stay plain parse errors.
 - Total decode memory is configurable (default 2 GiB) through
   `VOXEL_DECODE_MEMORY_MB` (with the documented aliases) or the explicit-budget
   parser API. Budget errors are reported as parse errors and become skipped

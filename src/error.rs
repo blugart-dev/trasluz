@@ -26,7 +26,26 @@ pub enum Error {
     Localized(String),
 }
 
+/// Ends the message of an error about a limit of this program.
+const LIMIT_NOTE: &str = " (a limit of voxel: the file may be fine)";
+
 impl Error {
+    /// The file asks for more than this program accepts, which says nothing
+    /// against the file. For limits that only a damaged file can reach, use
+    /// `Error::Parse`.
+    pub(crate) fn over_limit(message: impl fmt::Display) -> Self {
+        Error::Parse(format!("{message}{LIMIT_NOTE}"))
+    }
+
+    /// Whether this comes from `over_limit`, even if a decoder added context.
+    pub(crate) fn is_over_limit(&self) -> bool {
+        match self {
+            Error::Path { source, .. } => source.is_over_limit(),
+            Error::Parse(message) => message.contains(LIMIT_NOTE),
+            _ => false,
+        }
+    }
+
     pub fn with_path(self, path: impl Into<PathBuf>) -> Self {
         Error::Path {
             path: path.into(),

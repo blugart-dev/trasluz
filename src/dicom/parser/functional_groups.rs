@@ -273,14 +273,14 @@ pub(super) fn parse_fg_item(
     while let Some(header) = next_item_header(data, pos, item_end, ctx, "functional group")? {
         element_count += 1;
         if element_count > MAX_FG_ELEMENTS_PER_ITEM {
-            return Err(parse_error(format!(
+            return Err(Error::over_limit(format!(
                 "functional group item exceeds the limit of {MAX_FG_ELEMENTS_PER_ITEM} elements"
             )));
         }
         if is_functional_group_field_sequence(header.tag) {
             sequence_count += 1;
             if sequence_count > MAX_FG_SEQUENCES_PER_ITEM {
-                return Err(parse_error(format!(
+                return Err(Error::over_limit(format!(
                     "functional group item exceeds the limit of {MAX_FG_SEQUENCES_PER_ITEM} sequences"
                 )));
             }

@@ -336,26 +336,29 @@ pub(super) fn validate_image_fields(
         )));
     }
     if number_of_frames > MAX_FRAMES {
-        return Err(parse_error(format!(
+        return Err(Error::over_limit(format!(
             "NumberOfFrames={number_of_frames} exceeds the maximum supported frame count of {MAX_FRAMES}"
         )));
     }
     let samples_per_frame = rows
         .checked_mul(cols)
         .ok_or_else(|| parse_error("Rows*Columns overflow"))?;
-    if samples_per_frame > MAX_SAMPLES_PER_FRAME {
-        return Err(parse_error(format!(
-            "frame sample count {samples_per_frame} exceeds the per-frame safety limit of {MAX_SAMPLES_PER_FRAME} samples"
-        )));
-    }
     let decoded_channels = if is_color { 3usize } else { 1usize };
     let decoded_samples_per_frame = samples_per_frame
         .checked_mul(decoded_channels)
         .ok_or_else(|| parse_error("decoded frame sample count overflow"))?;
     if decoded_samples_per_frame > MAX_SAMPLES_PER_FRAME {
-        return Err(parse_error(format!(
+        let message = format!(
             "frame sample count {decoded_samples_per_frame} exceeds the per-frame safety limit of {MAX_SAMPLES_PER_FRAME} samples"
-        )));
+        );
+        // Uncompressed samples that are not in the file: the size is wrong.
+        let missing = matches!(&fields.pixel_data, Some(PixelDataRaw::Defined { len, .. })
+            if *len < samples_per_frame);
+        return Err(if missing {
+            parse_error(message)
+        } else {
+            Error::over_limit(message)
+        });
     }
     let total_samples = decoded_samples_per_frame
         .checked_mul(number_of_frames)
@@ -373,7 +376,7 @@ pub(super) fn validate_image_fields(
         .and_then(|bytes| bytes.checked_add(extra_metadata_bytes))
         .ok_or_else(|| parse_error("decoded memory requirement overflow"))?;
     if required_bytes > memory_budget_bytes {
-        return Err(parse_error(format!(
+        return Err(Error::over_limit(format!(
             "decoded pixel memory requirement {required_bytes} bytes for the declared frames exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
         )));
     }
@@ -727,7 +730,7 @@ pub(super) fn validate_image_fields(
             .checked_add(logical_metadata_bytes)
             .ok_or_else(|| parse_error("mosaic memory requirement overflow"))?;
         if required > memory_budget_bytes {
-            return Err(parse_error(format!(
+            return Err(Error::over_limit(format!(
                 "decoded memory requirement {required} bytes for the mosaic exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
             )));
         }

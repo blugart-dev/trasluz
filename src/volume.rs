@@ -138,6 +138,7 @@ pub(crate) fn safe_skip_reason(reason: &str) -> String {
     } else if lower.contains("memory budget")
         || lower.contains("memory requirement")
         || lower.contains("safety limit")
+        || lower.contains("limit of voxel")
     {
         "image exceeds the configured decode memory or safety limit"
     } else if lower.contains("transfer syntax") {

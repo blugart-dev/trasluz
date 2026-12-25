@@ -538,8 +538,8 @@ fn build_packet_order(
                         key: PacketKey { a, b, c, d, e },
                     });
                     if packets.len() > MAX_PACKETS {
-                        return Err(j2k_error(format!(
-                            "tile {tile_index} packet count exceeds the limit of {MAX_PACKETS}"
+                        return Err(Error::over_limit(format!(
+                            "JPEG 2000: tile {tile_index} packet count exceeds the limit of {MAX_PACKETS}"
                         )));
                     }
                 }
@@ -567,8 +567,8 @@ fn validate_codeblock_count(geometry: &[ComponentGeometry]) -> Result<(), Error>
                     let rows = (ceil_div(by1, band.cbh) - by0.div_euclid(band.cbh)).max(0) as usize;
                     total = total.saturating_add(cols.saturating_mul(rows));
                     if total > MAX_CODEBLOCKS_PER_TILE {
-                        return Err(j2k_error(format!(
-                            "tile code-block count exceeds the limit of {MAX_CODEBLOCKS_PER_TILE} (component {component_index})"
+                        return Err(Error::over_limit(format!(
+                            "JPEG 2000: tile code-block count exceeds the limit of {MAX_CODEBLOCKS_PER_TILE} (component {component_index})"
                         )));
                     }
                 }
