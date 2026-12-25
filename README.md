@@ -462,7 +462,9 @@ no authentication/TLS. It has no write tool.
   and fragmented/multi-frame BOT assembly. Code-blocks decode in parallel with
   `std::thread::scope`; unsupported Part 1 features (ROI, POC, packed packet
   headers, component subsampling, Part 2) are refused clearly. Lossless streams
-  match OpenJPEG exactly; see `tools/oracle` for the comparison.
+  match OpenJPEG exactly; lossy ones differ by 1 unit at most up to 14 bits, 2
+  in 15 and 6 in 16 in the streams compared, because OpenJPEG rounds a
+  constant. See `tools/oracle` for the comparison.
   Colour/multi-component, unsupported modes, malformed tables/markers,
   truncation, dimension mismatches, and trailing junk are rejected clearly;
   lossy syntaxes and `LossyImageCompression=01` add a warning.

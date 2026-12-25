@@ -181,8 +181,12 @@ by topic rather than by chronology.
   `LossyImageCompression=01` add a volume warning.
 - OpenJPEG is the reference for JPEG 2000 pixels. `tools/oracle` compares
   random streams and keeps the cases that once failed as test vectors. Lossless
-  output must be identical. Lossy output may differ by a few least significant
-  bits, because OpenJPEG rounds the wavelet gain K.
+  output must be identical. Lossy output may differ, because OpenJPEG rounds
+  the wavelet constant 2/K, and more so the deeper the samples: in some 6700
+  random and full-contrast streams, at most 1 unit up to 14 bits, 2 in 15 and
+  6 in 16. With OpenJPEG's constant in voxel, no difference was over 1. Values
+  seen are not a proven bound: `j2k_fuzz.py` allows 1 up to 13 bits, 2 in 14,
+  4 in 15 and 8 in 16.
 - Lossy transfer syntaxes (`.50`, `.51`, `.81`, `.91`) and `LossyImageCompression`
   tag value `01` add a volume warning that reconstructed values are
   approximate. Lossless syntaxes warn only when tagged `01`; invalid non-empty

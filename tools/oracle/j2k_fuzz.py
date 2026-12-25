@@ -5,14 +5,18 @@ Needs numpy and Pillow; build first with
   cargo build --offline --release --example decode_raw
 
 Exit code 1 when any lossless sample differs, any lossy sample differs by more
-than 1 (8-bit) or 5 (16-bit), or voxel refuses a stream OpenJPEG decodes. The
-16-bit allowance is OpenJPEG's own error: it uses 1.625732422 for 2/K, and with
-that constant in voxel every difference drops to 1 or less.
+than `allowance` says, or voxel refuses a stream OpenJPEG decodes. The allowance
+is OpenJPEG's own error, as it rounds a constant. A failure in 15 or 16 bits can
+be told apart with a copy of voxel where `INV_K` in `dwt.rs` is
+`1.625_732_4 / 2.0`: with it no difference was over 1 in any precision.
 
 Pillow's JPEG 2000 encoder sometimes corrupts its own memory while making the
 cases, and Python dies (0xC0000374 on Windows, exit code 127 in Git Bash).
 voxel runs in another process and is not involved. Nothing was compared then:
-run the seed again.
+run the seed again. The same bug can also write garbage into a stream, most
+often of images of a few pixels: the bytes then change from run to run, and
+voxel refuses those with more coding passes than bit-planes, which OpenJPEG
+lets through. A failure counts against voxel only if the seed repeats it.
 """
 import collections
 import faulthandler
@@ -31,7 +35,7 @@ from common import LOSSLESS, LOSSY, dicom, openjpeg_decode, segment, segments, v
 
 def picture(rng, seed, rows, cols, samples, top):
     noise = np.random.default_rng(seed)
-    kind = rng.randrange(4)
+    kind = rng.randrange(5)
     if kind == 0:
         data = noise.integers(0, top + 1, (rows, cols, samples))
     elif kind == 1:
@@ -40,9 +44,34 @@ def picture(rng, seed, rows, cols, samples, top):
         data = np.clip(data + noise.integers(0, 3, (rows, cols, samples)), 0, top)
     elif kind == 2:
         data = np.where(noise.random((rows, cols, samples)) < 0.05, top, 0)
+    elif kind == 3:
+        # The largest coefficients: checks, stripes and noise of full contrast.
+        y, x = np.mgrid[0:rows, 0:cols]
+        width = rng.randint(1, 4)
+        checks = [(x // width + y // width) % 2, (x // width) % 2, (x * y // width) % 2]
+        on = rng.choice(checks + [noise.integers(0, 2, (rows, cols))])
+        data = np.repeat((on * top)[:, :, None], samples, axis=2)
     else:
         data = np.full((rows, cols, samples), top // 3)
     return data
+
+
+def set_precision(codestream, bits, signed):
+    """Pillow only writes 8 and 16 bits: the same coefficients, fewer bits."""
+    start = next(start for marker, start, _ in segments(codestream)[0] if marker == 0x51)
+    out = bytearray(codestream)
+    out[start + 40] = (bits - 1) | (0x80 if signed else 0)
+    return bytes(out)
+
+
+def allowance(bits):
+    """Largest lossy difference that is OpenJPEG's own error.
+
+    It uses 1.625732422 for 2/K, 3.3e-5 less than the exact 1.625786132, so
+    the error grows with the size of the samples. The most seen in some 6700
+    lossy streams was 6 in 16 bits, 2 in 15, and 1 (rounding) in 14 or less.
+    """
+    return max(1, 8 >> (16 - bits))
 
 
 def side(rng):
@@ -91,10 +120,12 @@ def rewrite(codestream, rng):
 
 def build(rng, seed):
     samples = rng.choice([1, 1, 1, 3])
-    bits = 8 if samples == 3 else rng.choice([8, 16])
+    bits = 8 if samples == 3 else rng.choice([8, 16, rng.randint(9, 15)])
     signed = samples == 1 and rng.random() < 0.3
     rows, cols = side(rng), side(rng)
     data = picture(rng, seed, rows, cols, samples, (1 << bits) - 1)
+    if 8 < bits < 16:  # around the middle, which the encoder subtracts
+        data = data - (1 << (bits - 1)) + (1 << 15)
     if samples == 3:
         image = Image.fromarray(data.astype(np.uint8), "RGB")
     else:
@@ -105,7 +136,7 @@ def build(rng, seed):
         "num_resolutions": rng.randint(1, 7),
         "progression": rng.choice(["LRCP", "RLCP", "RPCL", "PCRL", "CPRL"]),
         "signed": signed,
-        "no_jp2": rng.random() < 0.85,
+        "no_jp2": bits not in (8, 16) or rng.random() < 0.85,
     }
     if samples == 3:
         options["mct"] = rng.randrange(2)
@@ -133,6 +164,8 @@ def build(rng, seed):
     buffer = io.BytesIO()
     image.save(buffer, "JPEG2000", **options)
     stream = buffer.getvalue()
+    if 8 < bits < 16:
+        stream = set_precision(stream, bits, signed)
     label, reference = "original", stream
     if options["no_jp2"] and rng.random() < 0.3:
         label, stream = rewrite(stream, rng)
@@ -147,7 +180,7 @@ def build(rng, seed):
 
 def main():
     faulthandler.enable()  # says where, instead of dying in silence
-    seed =int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
     rng = random.Random(seed)
     stats, bad, cases = collections.Counter(), [], []
@@ -191,8 +224,9 @@ def main():
             worst = int(np.abs(got - reference).max())
             if worst == 0:
                 stats[kind + " exact"] += 1
-            elif lossy and worst <= (1 if bits == 8 else 5):
-                stats["lossy within %d" % (1 if worst == 1 else 5)] += 1
+            elif lossy and worst <= allowance(bits):
+                group = "8" if bits == 8 else "16" if bits == 16 else "9-15"
+                stats["lossy, %s bits: differs by %d" % (group, worst)] += 1
             else:
                 stats[kind + " WRONG"] += 1
                 bad.append("max diff %d (%s) | %s" % (worst, kind, text))

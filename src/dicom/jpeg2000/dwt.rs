@@ -61,7 +61,8 @@ impl Kernel for Reversible53 {
 struct Irreversible97;
 
 /// Table F.4. OpenJPEG rounds 2/K to 1.625732422 (1.625786132 is exact), which
-/// moves its own 16-bit lossy output by up to about 4 units from this one.
+/// moves its own lossy output away from this one: by 1 in any precision, by 2
+/// in 15 bits and by up to 6 in 16 bits, as far as has been seen.
 const K: f32 = 1.230_174_1;
 const INV_K: f32 = 0.812_893_1;
 /// delta, gamma, beta, alpha: the forward steps in reverse order.
