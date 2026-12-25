@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Condvar, Mutex, OnceLock};
 
-use crate::dicom::{DicomImage, DicomSummary, parse_dicom_metadata, scan_dicom_summary};
+use crate::dicom::{
+    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DicomSummary, configured_decode_memory_budget,
+    parse_dicom_metadata, parse_dicom_with_memory_limit, scan_dicom_summary,
+};
 use crate::error::Error;
 
 use super::media::{InputKind, MediaInput};
@@ -20,8 +24,8 @@ mod series_meta;
 
 use dicomdir::{audit_dicomdir, media_issues};
 use failures::{
-    FailedRecord, classify_failure, failure_from_read_error, non_dicom_category, non_dicom_label,
-    non_dicom_message,
+    FailedRecord, classify_failure, failure_from_read_error, is_suspicious_category,
+    non_dicom_category, non_dicom_label, non_dicom_message,
 };
 use names::{
     body_part_label, non_dicom_category_label, open_images_clause, status_cannot, status_complete,
@@ -89,6 +93,191 @@ impl IdentitySet {
         }
         fields
     }
+
+    fn inconsistent_patient_fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        if self.patient_name.len() > 1 {
+            fields.push("patient_name");
+        }
+        if self.patient_id.len() > 1 {
+            fields.push("patient_id");
+        }
+        if self.patient_birth_date.len() > 1 {
+            fields.push("patient_birth_date");
+        }
+        fields
+    }
+}
+
+fn summary_from_image(image: &DicomImage) -> DicomSummary {
+    DicomSummary {
+        series_uid: Some(image.series_uid.clone()),
+        study_uid: image.study_uid.clone(),
+        modality: Some(image.modality.clone()),
+        image_type: image.image_type.clone(),
+        transfer_syntax_uid: Some(image.transfer_syntax.uid().to_string()),
+        patient_name: image.patient_name.clone(),
+        patient_id: image.patient_id.clone(),
+        patient_birth_date: image.patient_birth_date.clone(),
+        accession_number: image.accession_number.clone(),
+    }
+}
+
+fn estimated_decode_bytes(image: &DicomImage) -> usize {
+    let pixels = image.rows.saturating_mul(image.cols);
+    let channels = if image.is_color() { 3usize } else { 1usize };
+    let frames = image.number_of_frames.max(1);
+    pixels
+        .saturating_mul(channels)
+        .saturating_mul(frames)
+        .saturating_mul(4)
+        .saturating_add(frames.saturating_mul(1024))
+}
+
+struct DecodeState {
+    next: usize,
+    active: usize,
+    in_flight: usize,
+    done: usize,
+}
+
+fn decode_candidates(
+    media: &MediaInput,
+    candidates: Vec<(usize, String, DicomImage)>,
+    options: &DoctorOptions,
+    lang: Language,
+    privacy: &Privacy,
+) -> (Vec<(usize, String, DicomImage)>, Vec<FailedRecord>) {
+    if candidates.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let total = candidates.len();
+    let mut jobs: Vec<(usize, String)> = Vec::with_capacity(total);
+    let mut images: Vec<DicomImage> = Vec::with_capacity(total);
+    let mut estimates: Vec<usize> = Vec::with_capacity(total);
+    for (file_index, key, image) in candidates {
+        estimates.push(estimated_decode_bytes(&image));
+        jobs.push((file_index, key));
+        images.push(image);
+    }
+    let budget =
+        configured_decode_memory_budget().unwrap_or(DEFAULT_DECODE_MEMORY_BUDGET_BYTES);
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(total)
+        .max(1);
+    let state = Mutex::new(DecodeState {
+        next: 0,
+        active: 0,
+        in_flight: 0,
+        done: 0,
+    });
+    let ready = Condvar::new();
+    let progress_lock = Mutex::new(());
+    let results: Vec<OnceLock<Result<(), FailedRecord>>> =
+        (0..total).map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let selected = {
+                        let mut state = state.lock().expect("decode state lock");
+                        loop {
+                            if state.next >= total {
+                                break None;
+                            }
+                            let estimate = estimates[state.next].max(1);
+                            let fits = state.active == 0
+                                || (state.active < workers
+                                    && state.in_flight.saturating_add(estimate) <= budget);
+                            if fits {
+                                let index = state.next;
+                                state.next += 1;
+                                state.active += 1;
+                                state.in_flight = state.in_flight.saturating_add(estimate);
+                                break Some(index);
+                            }
+                            state = ready.wait(state).expect("decode state wait");
+                        }
+                    };
+                    let Some(index) = selected else {
+                        break;
+                    };
+                    let (file_index, key) = &jobs[index];
+                    let outcome =
+                        match media.read_full(&media.files[*file_index], MAX_IMAGE_BYTES) {
+                            Ok(bytes) => match parse_dicom_with_memory_limit(&bytes, budget) {
+                                Ok(decoded) => {
+                                    drop(decoded);
+                                    Ok(())
+                                }
+                                Err(err) => {
+                                    let summary = summary_from_image(&images[index]);
+                                    Err(classify_failure(
+                                        *file_index,
+                                        key,
+                                        &err,
+                                        &summary,
+                                        lang,
+                                        privacy,
+                                    ))
+                                }
+                            },
+                            Err(err) => Err(failure_from_read_error(
+                                *file_index,
+                                key,
+                                &err,
+                                true,
+                                lang,
+                                privacy,
+                            )),
+                        };
+                    let _ = results[index].set(outcome);
+                    let done = {
+                        let mut state = state.lock().expect("decode state lock");
+                        state.active -= 1;
+                        state.in_flight = state
+                            .in_flight
+                            .saturating_sub(estimates[index].max(1));
+                        state.done += 1;
+                        ready.notify_all();
+                        state.done
+                    };
+                    if options.progress {
+                        let step = (total / 20).max(1);
+                        if done == 1 || done == total || done % step == 0 {
+                            let _guard = progress_lock.lock().expect("progress lock");
+                            eprintln!("doctor: decoded {done}/{total}");
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let mut parsed = Vec::with_capacity(total);
+    let mut failed = Vec::new();
+    for (((file_index, key), image), slot) in jobs
+        .into_iter()
+        .zip(images)
+        .zip(results)
+    {
+        let outcome = slot
+            .into_inner()
+            .unwrap_or_else(|| Err(failure_from_read_error(
+                file_index,
+                &key,
+                &super::media::ReadError::Io,
+                true,
+                lang,
+                privacy,
+            )));
+        match outcome {
+            Ok(()) => parsed.push((file_index, key, image)),
+            Err(record) => failed.push(record),
+        }
+    }
+    (parsed, failed)
 }
 
 #[derive(Debug)]
@@ -146,6 +335,29 @@ struct StudyDraft {
     pub(super) orphan_failures: Vec<FailedRecord>,
 }
 
+fn push_non_dicom_entry(
+    non_dicom: &mut Vec<NonDicomEntry>,
+    suspicious_count: &mut usize,
+    index: usize,
+    key: &str,
+    prefix: &[u8],
+    lang: Language,
+    privacy: &Privacy,
+) {
+    let category = non_dicom_category(key, prefix);
+    let suspicious = is_suspicious_category(category);
+    if suspicious {
+        *suspicious_count += 1;
+    }
+    non_dicom.push(NonDicomEntry {
+        category: non_dicom_category_label(category, lang),
+        label: non_dicom_label(lang, index),
+        message: non_dicom_message(category, lang),
+        file: privacy.file(key),
+        suspicious,
+    });
+}
+
 impl StudyDraft {
     fn new(raw_uid: Option<String>) -> Self {
         Self {
@@ -173,6 +385,7 @@ pub(crate) fn analyze_media(
     let mut parsed: Vec<(usize, String, DicomImage)> = Vec::new();
     let mut failed: Vec<FailedRecord> = Vec::new();
     let mut non_dicom: Vec<NonDicomEntry> = Vec::new();
+    let mut suspicious_count = 0usize;
     for (index, file) in media.files.iter().enumerate() {
         if dicomdir_keys.contains(&file.key) {
             continue;
@@ -199,15 +412,15 @@ pub(crate) fn analyze_media(
                 ));
                 continue;
             }
-            let category = non_dicom_category(&file.key, &prefix);
-            if category != "other" {
-                non_dicom.push(NonDicomEntry {
-                    category: non_dicom_category_label(category, lang),
-                    label: non_dicom_label(lang, index),
-                    message: non_dicom_message(category, lang),
-                    file: privacy.file(&file.key),
-                });
-            }
+            push_non_dicom_entry(
+                &mut non_dicom,
+                &mut suspicious_count,
+                index,
+                &file.key,
+                &prefix,
+                lang,
+                &privacy,
+            );
             continue;
         }
         if prefix.get(128..132) != Some(b"DICM") {
@@ -223,15 +436,15 @@ pub(crate) fn analyze_media(
                 ));
                 continue;
             }
-            let category = non_dicom_category(&file.key, &prefix);
-            if category != "other" {
-                non_dicom.push(NonDicomEntry {
-                    category: non_dicom_category_label(category, lang),
-                    label: non_dicom_label(lang, index),
-                    message: non_dicom_message(category, lang),
-                    file: privacy.file(&file.key),
-                });
-            }
+            push_non_dicom_entry(
+                &mut non_dicom,
+                &mut suspicious_count,
+                index,
+                &file.key,
+                &prefix,
+                lang,
+                &privacy,
+            );
             continue;
         }
         let bytes = match media.read_full(file, MAX_IMAGE_BYTES) {
@@ -253,6 +466,24 @@ pub(crate) fn analyze_media(
             }
         }
     }
+    if suspicious_count > 0 {
+        all_media_issues.push(Issue {
+            code: "suspicious_unrecognized_files".to_string(),
+            severity: "error".to_string(),
+            message: match lang {
+                Language::En => format!(
+                    "{suspicious_count} file(s) are empty, blank, truncated or unrecognized and could not be identified as valid DICOM or normal media content."
+                ),
+                Language::Es => format!(
+                    "{suspicious_count} archivo(s) están vacíos, en blanco, truncados o no reconocidos y no se pudieron identificar como DICOM válido ni como contenido normal del soporte."
+                ),
+            },
+            count: Some(suspicious_count),
+        });
+    }
+    let (parsed, decode_failures) =
+        decode_candidates(media, parsed, options, lang, &privacy);
+    failed.extend(decode_failures);
 
     let mut studies: BTreeMap<Option<String>, StudyDraft> = BTreeMap::new();
     for (_index, key, image) in parsed {
@@ -313,6 +544,32 @@ pub(crate) fn analyze_media(
         } else {
             global_orphans.push(failed_record);
         }
+    }
+    let mut medium_identities = IdentitySet::default();
+    for study in studies.values() {
+        medium_identities
+            .patient_name
+            .extend(study.identities.patient_name.iter().cloned());
+        medium_identities
+            .patient_id
+            .extend(study.identities.patient_id.iter().cloned());
+        medium_identities
+            .patient_birth_date
+            .extend(study.identities.patient_birth_date.iter().cloned());
+    }
+    let multiple_patient_fields = medium_identities.inconsistent_patient_fields();
+    if !multiple_patient_fields.is_empty() {
+        all_media_issues.push(Issue {
+            code: "multiple_patients".to_string(),
+            severity: "error".to_string(),
+            message: lang
+                .pick(
+                    "Hay archivos de más de un paciente en este soporte (no se muestran los valores de identidad).",
+                    "Files from more than one patient are present on this media (patient identity values are not shown).",
+                )
+                .to_string(),
+            count: Some(multiple_patient_fields.len()),
+        });
     }
 
     let cross_study_uids: BTreeSet<String> = {

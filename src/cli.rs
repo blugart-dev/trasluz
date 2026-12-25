@@ -452,7 +452,8 @@ fn command_doctor(args: &[OsString]) -> Result<(), Error> {
         }
         index += 1;
     }
-    let options = crate::doctor::DoctorOptions::new(lang, show_free_text);
+    let mut options = crate::doctor::DoctorOptions::new(lang, show_free_text);
+    options.progress = true;
     let report = crate::doctor::diagnose_path(&input, &options)?;
     let html = crate::doctor::render_html_report(&report);
     let json = crate::doctor::to_json(&report)?;

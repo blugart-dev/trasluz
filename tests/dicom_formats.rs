@@ -115,6 +115,119 @@ fn big_endian_bytes() -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
+fn big_endian_8bit_bytes(
+    rows: u16,
+    cols: u16,
+    frames: u16,
+    samples_per_pixel: u16,
+    planar: u16,
+    photometric: &str,
+    vr: &str,
+    logical_bytes: &[u8],
+) -> Vec<u8> {
+    let mut out = file_meta(TS_EXPLICIT_BIG_ENDIAN);
+    out.extend_from_slice(&be_text(TAG_SERIES_UID, "UI", "1.2.3.505"));
+    out.extend_from_slice(&be_text(TAG_MODALITY, "CS", "CT"));
+    out.extend_from_slice(&be_us(TAG_ROWS, rows));
+    out.extend_from_slice(&be_us(TAG_COLS, cols));
+    out.extend_from_slice(&be_us(TAG_BITS_ALLOCATED, 8));
+    out.extend_from_slice(&be_us(TAG_BITS_STORED, 8));
+    out.extend_from_slice(&be_us(TAG_HIGH_BIT, 7));
+    out.extend_from_slice(&be_us(TAG_PIXEL_REPRESENTATION, 0));
+    out.extend_from_slice(&be_us(TAG_SAMPLES_PER_PIXEL, samples_per_pixel));
+    out.extend_from_slice(&be_elem(
+        (0x0028, 0x0004),
+        "CS",
+        photometric.as_bytes(),
+    ));
+    if samples_per_pixel == 3 {
+        out.extend_from_slice(&be_us((0x0028, 0x0006), planar));
+    }
+    if frames > 1 {
+        out.extend_from_slice(&be_text((0x0028, 0x0008), "IS", &frames.to_string()));
+    }
+    out.extend_from_slice(&be_text(TAG_PIXEL_SPACING, "DS", "1\\1"));
+    out.extend_from_slice(&be_text(TAG_IPP, "DS", "0\\0\\0"));
+    out.extend_from_slice(&be_text(TAG_IOP, "DS", "1\\0\\0\\0\\1\\0"));
+    let disk_bytes = if vr == "OW" {
+        let mut logical = logical_bytes.to_vec();
+        if logical.len() % 2 == 1 {
+            logical.push(0);
+        }
+        let mut swapped = Vec::with_capacity(logical.len());
+        for pair in logical.chunks_exact(2) {
+            swapped.push(pair[1]);
+            swapped.push(pair[0]);
+        }
+        swapped
+    } else {
+        even(logical_bytes.to_vec(), 0)
+    };
+    out.extend_from_slice(&be_elem(TAG_PIXEL_DATA, vr, &disk_bytes));
+    out
+}
+
+#[test]
+fn explicit_vr_big_endian_8bit_ow_is_byte_swapped_but_ob_is_not() {
+    // Mono, odd dimensions, multi-frame.
+    let frames = 3u16;
+    let rows = 5u16;
+    let cols = 7u16;
+    let samples: Vec<u8> = (0..usize::from(rows) * usize::from(cols) * usize::from(frames))
+        .map(|index| ((index * 37 + 11) & 0xFF) as u8)
+        .collect();
+    for vr in ["OW", "OB"] {
+        let file = big_endian_8bit_bytes(
+            rows,
+            cols,
+            frames,
+            1,
+            0,
+            "MONOCHROME2",
+            vr,
+            &samples,
+        );
+        let image = parse_dicom(&file).unwrap_or_else(|err| panic!("{vr}: {err}"));
+        let expected: Vec<i32> = samples.iter().map(|&value| i32::from(value)).collect();
+        let actual: Vec<i32> = image
+            .frames
+            .iter()
+            .flat_map(|frame| frame.samples.iter().copied())
+            .collect();
+        assert_eq!(actual, expected, "mono multi-frame {vr}");
+    }
+
+    // RGB planar 0 and 1, odd dimensions.
+    let rows = 5u16;
+    let cols = 7u16;
+    let pixels = usize::from(rows) * usize::from(cols);
+    let interleaved: Vec<u8> = (0..pixels * 3)
+        .map(|index| ((index * 19 + 5) & 0xFF) as u8)
+        .collect();
+    let planar1: Vec<u8> = {
+        let mut out = Vec::with_capacity(interleaved.len());
+        for channel in 0..3 {
+            for pixel in 0..pixels {
+                out.push(interleaved[pixel * 3 + channel]);
+            }
+        }
+        out
+    };
+    let expected: Vec<i32> = interleaved.iter().map(|&value| i32::from(value)).collect();
+    for (planar, logical) in [(0u16, interleaved.as_slice()), (1u16, planar1.as_slice())] {
+        for vr in ["OW", "OB"] {
+            let file = big_endian_8bit_bytes(rows, cols, 1, 3, planar, "RGB", vr, logical);
+            let image =
+                parse_dicom(&file).unwrap_or_else(|err| panic!("rgb planar {planar} {vr}: {err}"));
+            assert_eq!(
+                image.frames[0].samples, expected,
+                "rgb planar {planar} {vr}"
+            );
+        }
+    }
+}
+
 #[test]
 fn explicit_vr_big_endian_parses_metadata_and_pixels() {
     let image = parse_dicom(&big_endian_bytes()).expect("parse big endian");

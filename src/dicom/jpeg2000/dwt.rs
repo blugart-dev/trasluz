@@ -86,7 +86,7 @@ fn synth_5_3_1d(
         } else {
             let h = lookup_i32(high, high_origin, n);
             if low.is_empty() {
-                out.push(h);
+                out.push(if full_len == 1 { h >> 1 } else { h });
             } else {
                 let left = even_value(n);
                 let right = even_value(n + 1);
@@ -155,11 +155,14 @@ fn synth_9_7_1d(
                     .unwrap_or(0.0),
             );
         } else {
-            out.push(
-                clamp_index(n, high_origin, high_scaled.len())
-                    .and_then(|index| high_scaled.get(index).copied())
-                    .unwrap_or(0.0),
-            );
+            let value = clamp_index(n, high_origin, high_scaled.len())
+                .and_then(|index| high_scaled.get(index).copied())
+                .unwrap_or(0.0);
+            out.push(if full_len == 1 && full_origin.rem_euclid(2) != 0 {
+                value / 2.0
+            } else {
+                value
+            });
         }
     }
     out
@@ -447,4 +450,222 @@ pub(crate) fn inverse_9_7(
         };
     }
     Ok(plane)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ceil_div2(value: i32) -> i32 {
+        value.div_euclid(2) + value.rem_euclid(2)
+    }
+
+    fn floor_div2(value: i32) -> i32 {
+        value.div_euclid(2)
+    }
+
+    fn reflect_full(mut value: i32, origin: i32, len: usize) -> i32 {
+        if len <= 1 {
+            return origin;
+        }
+        let last = origin + len as i32 - 1;
+        while value < origin || value > last {
+            if value < origin {
+                value = 2 * origin - value;
+            }
+            if value > last {
+                value = 2 * last - value;
+            }
+        }
+        value
+    }
+
+    fn low_bounds(origin: i32, len: usize) -> (i32, usize) {
+        let start = ceil_div2(origin);
+        let end = ceil_div2(origin + len as i32);
+        (start, (end - start).max(0) as usize)
+    }
+
+    fn high_bounds(origin: i32, len: usize) -> (i32, usize) {
+        let start = floor_div2(origin);
+        let end = floor_div2(origin + len as i32);
+        (start, (end - start).max(0) as usize)
+    }
+
+    fn reference_5_3(
+        low: &[i32],
+        low_origin: i32,
+        high: &[i32],
+        high_origin: i32,
+        origin: i32,
+        len: usize,
+    ) -> Vec<i32> {
+        if len == 1 && origin.rem_euclid(2) != 0 {
+            return vec![high[0] >> 1];
+        }
+        let lookup_low = |n: i32| -> i32 { low[(n - low_origin) as usize] };
+        let lookup_high = |n: i32| -> i32 { high[(n - high_origin) as usize] };
+        let even_at = |x: i32| -> i32 {
+            let rx = reflect_full(x, origin, len);
+            let n = floor_div2(rx);
+            let l = lookup_low(n);
+            if high.is_empty() {
+                return l;
+            }
+            let left = floor_div2(reflect_full(2 * n - 1, origin, len));
+            let right = floor_div2(reflect_full(2 * n + 1, origin, len));
+            let h_left = lookup_high(left);
+            let h_right = lookup_high(right);
+            l.wrapping_sub(h_left.wrapping_add(h_right).wrapping_add(2) >> 2)
+        };
+        let mut out = Vec::with_capacity(len);
+        for offset in 0..len {
+            let x = origin + offset as i32;
+            if x.rem_euclid(2) == 0 {
+                out.push(even_at(x));
+            } else {
+                let n = floor_div2(x);
+                let h = lookup_high(n);
+                if low.is_empty() {
+                    out.push(h);
+                } else {
+                    let left = even_at(x - 1);
+                    let right = even_at(x + 1);
+                    out.push(h.wrapping_add(left.wrapping_add(right) >> 1));
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reference_9_7(
+        low: &[f32],
+        low_origin: i32,
+        high: &[f32],
+        high_origin: i32,
+        origin: i32,
+        len: usize,
+    ) -> Vec<f32> {
+        if len == 1 {
+            if origin.rem_euclid(2) == 0 {
+                return vec![low[0] * K];
+            }
+            return vec![high[0] * INV_K / 2.0];
+        }
+        let mut low_scaled: Vec<f32> = low.iter().map(|&value| value * K).collect();
+        let mut high_scaled: Vec<f32> = high.iter().map(|&value| value * INV_K).collect();
+        let lookup_low = |values: &[f32], n: i32| -> f32 {
+            let rx = reflect_full(2 * n, origin, len);
+            let index = floor_div2(rx) - low_origin;
+            values[index as usize]
+        };
+        let lookup_high = |values: &[f32], n: i32| -> f32 {
+            let rx = reflect_full(2 * n + 1, origin, len);
+            let index = floor_div2(rx) - high_origin;
+            values[index as usize]
+        };
+        for index in 0..low_scaled.len() {
+            let n = low_origin + index as i32;
+            low_scaled[index] -= DELTA * (lookup_high(&high_scaled, n - 1) + lookup_high(&high_scaled, n));
+        }
+        for index in 0..high_scaled.len() {
+            let n = high_origin + index as i32;
+            high_scaled[index] -= GAMMA * (lookup_low(&low_scaled, n) + lookup_low(&low_scaled, n + 1));
+        }
+        for index in 0..low_scaled.len() {
+            let n = low_origin + index as i32;
+            low_scaled[index] -= BETA * (lookup_high(&high_scaled, n - 1) + lookup_high(&high_scaled, n));
+        }
+        for index in 0..high_scaled.len() {
+            let n = high_origin + index as i32;
+            high_scaled[index] -= ALPHA * (lookup_low(&low_scaled, n) + lookup_low(&low_scaled, n + 1));
+        }
+        let mut out = Vec::with_capacity(len);
+        for offset in 0..len {
+            let x = origin + offset as i32;
+            let n = floor_div2(x);
+            if x.rem_euclid(2) == 0 {
+                out.push(low_scaled[(n - low_origin) as usize]);
+            } else {
+                out.push(high_scaled[(n - high_origin) as usize]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn inverse_5_3_matches_reference_for_all_origin_and_length_parities() {
+        for origin in 0..6i32 {
+            for len in 1..=8usize {
+                let (low_origin, low_len) = low_bounds(origin, len);
+                let (high_origin, high_len) = high_bounds(origin, len);
+                let low: Vec<i32> = (0..low_len)
+                    .map(|index| ((index * 13 + origin as usize * 5 + 7) % 31) as i32 - 15)
+                    .collect();
+                let high: Vec<i32> = (0..high_len)
+                    .map(|index| ((index * 11 + origin as usize * 3 + 2) % 29) as i32 - 14)
+                    .collect();
+                let actual = synth_5_3_1d(
+                    &low,
+                    low_origin,
+                    &high,
+                    high_origin,
+                    origin,
+                    len,
+                );
+                let expected = reference_5_3(
+                    &low,
+                    low_origin,
+                    &high,
+                    high_origin,
+                    origin,
+                    len,
+                );
+                assert_eq!(
+                    actual, expected,
+                    "5/3 origin={origin} len={len} low={low:?} high={high:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_9_7_matches_reference_for_all_origin_and_length_parities() {
+        for origin in 0..6i32 {
+            for len in 1..=8usize {
+                let (low_origin, low_len) = low_bounds(origin, len);
+                let (high_origin, high_len) = high_bounds(origin, len);
+                let low: Vec<f32> = (0..low_len)
+                    .map(|index| ((index * 13 + origin as usize * 5 + 7) % 31) as f32 - 15.0)
+                    .collect();
+                let high: Vec<f32> = (0..high_len)
+                    .map(|index| ((index * 11 + origin as usize * 3 + 2) % 29) as f32 - 14.0)
+                    .collect();
+                let actual = synth_9_7_1d(
+                    &low,
+                    low_origin,
+                    &high,
+                    high_origin,
+                    origin,
+                    len,
+                );
+                let expected = reference_9_7(
+                    &low,
+                    low_origin,
+                    &high,
+                    high_origin,
+                    origin,
+                    len,
+                );
+                assert_eq!(actual.len(), expected.len());
+                for (index, (&got, &want)) in actual.iter().zip(expected.iter()).enumerate() {
+                    assert!(
+                        (got - want).abs() <= 1e-3,
+                        "9/7 origin={origin} len={len} sample={index} got={got} want={want}"
+                    );
+                }
+            }
+        }
+    }
 }

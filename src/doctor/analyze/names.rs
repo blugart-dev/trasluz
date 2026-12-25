@@ -194,6 +194,20 @@ pub(super) fn open_images_clause(lang: Language, open: usize, total: usize) -> S
 
 pub(super) fn non_dicom_category_label(category: &str, lang: Language) -> String {
     match (category, lang) {
+        ("autorun", Language::Es) => "archivo de inicio automático",
+        ("autorun", Language::En) => "startup information file",
+        ("text", Language::Es) => "documento de texto",
+        ("text", Language::En) => "text document",
+        ("archive", Language::Es) => "archivo comprimido",
+        ("archive", Language::En) => "archive file",
+        ("empty", Language::Es) => "archivo vacío",
+        ("empty", Language::En) => "empty file",
+        ("truncated", Language::Es) => "archivo truncado o incompleto",
+        ("truncated", Language::En) => "truncated or incomplete file",
+        ("zeroed", Language::Es) => "archivo en blanco o con ceros",
+        ("zeroed", Language::En) => "blank or zero-filled file",
+        ("unrecognized", Language::Es) => "archivo no reconocido",
+        ("unrecognized", Language::En) => "unrecognized file",
         ("viewer_executable", Language::Es) => "visor o ejecutable",
         ("viewer_executable", Language::En) => "viewer or executable",
         ("pdf", Language::Es) => "documento PDF",

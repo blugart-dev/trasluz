@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::dicom::jpeg_dct::{
     JpegDctInfo, decode_jpeg_dct_frames, decode_jpeg_dct_frames_selected,
 };
@@ -226,6 +228,21 @@ fn decode_frame_bytes(
     Ok(samples)
 }
 
+fn uncompressed_pixel_bytes<'a>(
+    validated: &ValidatedImage,
+    data: &'a [u8],
+) -> Result<Cow<'a, [u8]>, Error> {
+    let bytes = defined_pixel_bytes(&validated.pixel_data, data)?;
+    if !validated.swap_8bit_ow {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let mut swapped = bytes.to_vec();
+    for pair in swapped.chunks_exact_mut(2) {
+        pair.swap(0, 1);
+    }
+    Ok(Cow::Owned(swapped))
+}
+
 fn decode_frame_bytes_compact(
     frame_bytes: &[u8],
     validated: &ValidatedImage,
@@ -366,7 +383,7 @@ pub(super) fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<V
             | TransferSyntax::DeflatedExplicitVrLittleEndian,
             PixelDataRaw::Defined { .. },
         ) => {
-            let bytes = defined_pixel_bytes(&validated.pixel_data, data)?;
+            let bytes = uncompressed_pixel_bytes(validated, data)?;
             let mut frames = Vec::with_capacity(validated.number_of_frames);
             for frame_index in 0..validated.number_of_frames {
                 let frame_bytes = validated.expected_frame_bytes;
@@ -420,7 +437,7 @@ pub(super) fn decode_uncompressed_frame_compact(
     data: &[u8],
     frame_index: usize,
 ) -> Result<Vec<u16>, Error> {
-    let bytes = defined_pixel_bytes(&validated.pixel_data, data)?;
+    let bytes = uncompressed_pixel_bytes(validated, data)?;
     let frame_bytes = validated.expected_frame_bytes;
     let base = frame_index
         .checked_mul(frame_bytes)

@@ -213,6 +213,8 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
         mct: 0,
         sop: false,
         eph: false,
+        coc_overrides: vec![false; csiz],
+        qcc_overrides: vec![false; csiz],
         components: (0..csiz)
             .map(|_| ComponentCoding {
                 decomp: 0,

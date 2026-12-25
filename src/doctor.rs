@@ -53,6 +53,7 @@ pub struct DoctorOptions {
     pub lang: Language,
     pub show_free_text: bool,
     pub salt: u64,
+    pub(crate) progress: bool,
 }
 
 impl DoctorOptions {
@@ -61,6 +62,7 @@ impl DoctorOptions {
             lang,
             show_free_text,
             salt: fresh_salt(),
+            progress: false,
         }
     }
 }
@@ -197,6 +199,7 @@ pub struct MediaPathEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct DicomDirReport {
     pub present: bool,
+    pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub referenced_count: usize,
@@ -233,6 +236,8 @@ pub struct NonDicomEntry {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub suspicious: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

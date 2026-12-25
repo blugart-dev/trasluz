@@ -5,7 +5,9 @@ use crate::doctor::{DicomDirReport, Issue, Language, MediaPathEntry, Privacy, Zi
 
 use super::super::media::{InputKind, MediaInput, MediaProblemKind};
 use super::MAX_IMAGE_BYTES;
-use super::failures::{reference_label, unreferenced_label, zip_label};
+use super::failures::{
+    is_auxiliary_media_key, reference_label, unreferenced_label, zip_label,
+};
 
 fn safe_record_type(value: &Option<String>, show_free_text: bool) -> Option<String> {
     if show_free_text {
@@ -88,93 +90,21 @@ pub(super) fn audit_dicomdir(
         })
         .map(|file| file.key.clone())
         .collect();
-    let Some(dicomdir_key) = dicomdir_keys.iter().next().cloned() else {
+    if dicomdir_keys.is_empty() {
         return (None, Vec::new(), dicomdir_keys);
-    };
-    let mut issues = Vec::new();
-    let file = media
-        .files
-        .iter()
-        .find(|file| file.key == dicomdir_key)
-        .expect("DICOMDIR key came from media files");
-    let bytes = match media.read_full(file, MAX_IMAGE_BYTES) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            issues.push(Issue {
-                code: "dicomdir_unreadable".to_string(),
-                severity: "error".to_string(),
-                message: lang
-                    .pick(
-                        "No se pudo leer DICOMDIR, por lo que no se pudieron comprobar los archivos a los que hace referencia.",
-                        "DICOMDIR could not be read, so its referenced files could not be checked.",
-                    )
-                    .to_string(),
-                count: None,
-            });
-            return (
-                Some(DicomDirReport {
-                    present: true,
-                    path: privacy.file(&dicomdir_key),
-                    referenced_count: 0,
-                    present_referenced_count: 0,
-                    missing_count: 0,
-                    unreferenced_count: 0,
-                    missing: Vec::new(),
-                    unreferenced: Vec::new(),
-                }),
-                issues,
-                dicomdir_keys,
-            );
-        }
-    };
-    let parsed = match parse_dicomdir(&bytes) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            issues.push(Issue {
-                code: "dicomdir_corrupt".to_string(),
-                severity: "error".to_string(),
-                message: lang
-                    .pick(
-                        "DICOMDIR está corrupto o no es un índice DICOMDIR válido.",
-                        "DICOMDIR is corrupt or not a valid DICOMDIR index.",
-                    )
-                    .to_string(),
-                count: None,
-            });
-            return (
-                Some(DicomDirReport {
-                    present: true,
-                    path: privacy.file(&dicomdir_key),
-                    referenced_count: 0,
-                    present_referenced_count: 0,
-                    missing_count: 0,
-                    unreferenced_count: 0,
-                    missing: Vec::new(),
-                    unreferenced: Vec::new(),
-                }),
-                issues,
-                dicomdir_keys,
-            );
-        }
-    };
-    let base = dicomdir_key
-        .rsplit_once('/')
-        .map(|(head, _)| head)
-        .unwrap_or("");
-    let mut referenced: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut unsafe_references = 0usize;
-    for record in &parsed.records {
-        if let Some(components) = &record.referenced_file_id {
-            match resolve_reference(base, components) {
-                Some(path) => {
-                    referenced
-                        .entry(path)
-                        .or_insert_with(|| record.record_type.clone());
-                }
-                None => unsafe_references += 1,
-            }
-        }
     }
+    let mut issues = Vec::new();
+    let bases: Vec<(String, String)> = dicomdir_keys
+        .iter()
+        .map(|key| {
+            let base = key
+                .rsplit_once('/')
+                .map(|(head, _)| head)
+                .unwrap_or("")
+                .to_string();
+            (key.clone(), base)
+        })
+        .collect();
     let keys: BTreeSet<String> = media.files.iter().map(|file| file.key.clone()).collect();
     let mut lower: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for key in &keys {
@@ -190,15 +120,97 @@ pub(super) fn audit_dicomdir(
         let candidates = lower.get(&path.to_ascii_lowercase())?;
         (candidates.len() == 1).then(|| candidates[0].clone())
     };
-    let mut present_paths = BTreeSet::new();
-    let mut missing_raw = Vec::new();
-    for (path, record_type) in &referenced {
-        if let Some(actual) = find_present(path) {
-            present_paths.insert(actual);
-        } else {
-            missing_raw.push((path.clone(), record_type.clone()));
+    let in_base = |key: &str, base: &str| -> bool {
+        base.is_empty()
+            || (key.starts_with(base)
+                && key.as_bytes().get(base.len()) == Some(&b'/'))
+    };
+    let owner_of = |key: &str| -> Option<&str> {
+        bases
+            .iter()
+            .filter(|(_, base)| in_base(key, base))
+            .max_by_key(|(_, base)| base.len())
+            .map(|(key, _)| key.as_str())
+    };
+    let mut referenced_total = 0usize;
+    let mut unsafe_references = 0usize;
+    let mut missing_map: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut unreferenced_raw: Vec<String> = Vec::new();
+    for (dicomdir_key, base) in &bases {
+        let Some(file) = media.files.iter().find(|file| &file.key == dicomdir_key) else {
+            continue;
+        };
+        let bytes = match media.read_full(file, MAX_IMAGE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                issues.push(Issue {
+                    code: "dicomdir_unreadable".to_string(),
+                    severity: "error".to_string(),
+                    message: lang
+                        .pick(
+                            "No se pudo leer DICOMDIR, por lo que no se pudieron comprobar los archivos a los que hace referencia.",
+                            "DICOMDIR could not be read, so its referenced files could not be checked.",
+                        )
+                        .to_string(),
+                    count: None,
+                });
+                continue;
+            }
+        };
+        let parsed = match parse_dicomdir(&bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                issues.push(Issue {
+                    code: "dicomdir_corrupt".to_string(),
+                    severity: "error".to_string(),
+                    message: lang
+                        .pick(
+                            "DICOMDIR está corrupto o no es un índice DICOMDIR válido.",
+                            "DICOMDIR is corrupt or not a valid DICOMDIR index.",
+                        )
+                        .to_string(),
+                    count: None,
+                });
+                continue;
+            }
+        };
+        let mut referenced: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for record in &parsed.records {
+            if let Some(components) = &record.referenced_file_id {
+                match resolve_reference(base, components) {
+                    Some(path) => {
+                        referenced
+                            .entry(path)
+                            .or_insert_with(|| record.record_type.clone());
+                    }
+                    None => unsafe_references += 1,
+                }
+            }
+        }
+        referenced_total += referenced.len();
+        let mut present_paths = BTreeSet::new();
+        for (path, record_type) in &referenced {
+            if let Some(actual) = find_present(path) {
+                present_paths.insert(actual);
+            } else {
+                missing_map
+                    .entry(path.clone())
+                    .or_insert_with(|| record_type.clone());
+            }
+        }
+        for key in &keys {
+            if dicomdir_keys.contains(key)
+                || is_auxiliary_media_key(key)
+                || present_paths.contains(key)
+            {
+                continue;
+            }
+            if owner_of(key) == Some(dicomdir_key.as_str()) {
+                unreferenced_raw.push(key.clone());
+            }
         }
     }
+    let mut missing_raw: Vec<(String, Option<String>)> = missing_map.into_iter().collect();
     missing_raw.sort_by(|a, b| a.0.cmp(&b.0));
     let missing: Vec<MediaPathEntry> = missing_raw
         .into_iter()
@@ -209,11 +221,8 @@ pub(super) fn audit_dicomdir(
             record_type: safe_record_type(&record_type, privacy.show_free_text),
         })
         .collect();
-    let mut unreferenced_raw: Vec<String> = keys
-        .iter()
-        .filter(|key| !dicomdir_keys.contains(*key) && !present_paths.contains(*key))
-        .cloned()
-        .collect();
+    unreferenced_raw.sort();
+    unreferenced_raw.dedup();
     unreferenced_raw.sort();
     let unreferenced: Vec<MediaPathEntry> = unreferenced_raw
         .into_iter()
@@ -224,7 +233,7 @@ pub(super) fn audit_dicomdir(
             record_type: None,
         })
         .collect();
-    let present_referenced_count = referenced.len() - missing.len();
+    let present_referenced_count = referenced_total.saturating_sub(missing.len());
     if !missing.is_empty() {
         issues.push(Issue {
             code: "dicomdir_missing_files".to_string(),
@@ -278,8 +287,13 @@ pub(super) fn audit_dicomdir(
     }
     let report = DicomDirReport {
         present: true,
-        path: privacy.file(&dicomdir_key),
-        referenced_count: referenced.len(),
+        count: bases.len(),
+        path: if bases.len() == 1 {
+            privacy.file(&bases[0].0)
+        } else {
+            None
+        },
+        referenced_count: referenced_total,
         present_referenced_count,
         missing_count: missing.len(),
         unreferenced_count: unreferenced.len(),

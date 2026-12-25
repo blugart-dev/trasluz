@@ -368,6 +368,9 @@ pub(super) fn validate_image_fields(
     }
     let signed = pixel_representation == 1;
     let lossy_image_compression = fields.lossy_image_compression.unwrap_or(false);
+    let swap_8bit_ow = transfer_syntax == TransferSyntax::ExplicitVrBigEndian
+        && bits_allocated == 8
+        && fields.pixel_data_ow;
     let pixel_data_ref = fields
         .pixel_data
         .as_ref()
@@ -838,6 +841,7 @@ pub(super) fn validate_image_fields(
         pixel_digests,
         mosaic,
         pixel_data,
+        swap_8bit_ow,
         samples_per_frame,
     })
 }

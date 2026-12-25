@@ -73,6 +73,7 @@ impl RawFields {
             has_enhanced_functional_groups: false,
             seen_per_frame_functional_groups: false,
             pixel_data: None,
+            pixel_data_ow: false,
             csa_image_info: None,
             csa_series_info: None,
             mosaic_count: None,

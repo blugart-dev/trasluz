@@ -313,6 +313,93 @@ fn check_gradient_precinct(name: &str, rows: u16, cols: u16) {
     check_samples(&actual, &expected, 0, name);
 }
 
+fn lossy_vector(name: &'static str) -> Vector {
+    Vector {
+        name,
+        rows: 64,
+        cols: 64,
+        bits_allocated: 8,
+        bits_stored: 8,
+        signed: false,
+        samples_per_pixel: 1,
+        photometric: None,
+        syntax: TS_JPEG2000_LOSSY,
+        tolerance: 1,
+    }
+}
+
+fn rewrite_main_qcd(
+    stream: &[u8],
+    transform: impl FnOnce(&[u8]) -> Vec<(u8, Vec<u8>)>,
+) -> Vec<u8> {
+    let marker = find_qcd(stream);
+    let length = u16::from_be_bytes([stream[marker + 2], stream[marker + 3]]) as usize;
+    let payload = &stream[marker + 4..marker + 2 + length];
+    let segment_end = marker + 2 + length;
+    let mut out = stream[..marker].to_vec();
+    for (code, body) in transform(payload) {
+        out.push(0xFF);
+        out.push(code);
+        out.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&body);
+    }
+    out.extend_from_slice(&stream[segment_end..]);
+    out
+}
+
+fn find_qcd(stream: &[u8]) -> usize {
+    let mut pos = 2usize;
+    while pos + 4 <= stream.len() {
+        assert_eq!(stream[pos], 0xFF, "marker expected at {pos}");
+        let code = stream[pos + 1];
+        if code == 0x5C {
+            return pos;
+        }
+        if code == 0x90 || code == 0xD9 {
+            break;
+        }
+        let length = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]) as usize;
+        pos += 2 + length;
+    }
+    panic!("QCD marker not found");
+}
+
+#[test]
+fn derived_quantization_marker_decodes() {
+    let (stream, _raw) = fixture("10_lossy97_64.j2k");
+    let derived = rewrite_main_qcd(&stream, |payload| {
+        let style = (payload[0] & 0xE0) | 1;
+        let mut body = vec![style, payload[1], payload[2]];
+        // Replace the QCD with a derived-quantization marker carrying the LL
+        // step size. The length is adjusted by rewrite_main_qcd.
+        body.shrink_to_fit();
+        vec![(0x5C, body)]
+    });
+    let vector = lossy_vector("derived-qcd");
+    let actual = parse_fixture(&vector, &derived);
+    assert_eq!(actual.len(), 64 * 64);
+    assert!(actual.iter().all(|&value| (0..=255).contains(&value)));
+}
+
+#[test]
+fn qcc_before_qcd_overrides_the_default_quantization() {
+    let (stream, raw) = fixture("10_lossy97_64.j2k");
+    let rebuilt = rewrite_main_qcd(&stream, |payload| {
+        let mut other = vec![payload[0]];
+        for pair in payload[1..].chunks_exact(2) {
+            let value = u16::from_be_bytes([pair[0], pair[1]]) ^ 0x0400;
+            other.extend_from_slice(&value.to_be_bytes());
+        }
+        let mut qcc = vec![0u8];
+        qcc.extend_from_slice(payload);
+        vec![(0x5D, qcc), (0x5C, other)]
+    });
+    let vector = lossy_vector("qcc-before-qcd");
+    let actual = parse_fixture(&vector, &rebuilt);
+    let expected = raw_samples(&raw, 8, false);
+    check_samples(&actual, &expected, 1, "qcc-before-qcd");
+}
+
 #[test]
 fn precincts_decode_exactly_for_512_and_multiple_progressions() {
     check_gradient_precinct("13_precinct_512_p128.j2k", 512, 512);

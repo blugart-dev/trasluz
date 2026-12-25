@@ -317,6 +317,7 @@ pub(super) struct RawFields {
     pub(super) has_enhanced_functional_groups: bool,
     pub(super) seen_per_frame_functional_groups: bool,
     pub(super) pixel_data: Option<PixelDataRaw>,
+    pub(super) pixel_data_ow: bool,
     pub(super) csa_image_info: Option<CsaInfo>,
     pub(super) csa_series_info: Option<CsaInfo>,
     pub(super) mosaic_count: Option<usize>,
@@ -468,6 +469,7 @@ pub(super) struct ValidatedImage {
     pub(super) pixel_digests: Vec<Option<u128>>,
     pub(super) mosaic: Option<MosaicSpec>,
     pub(super) pixel_data: PixelDataRaw,
+    pub(super) swap_8bit_ow: bool,
     pub(super) samples_per_frame: usize,
 }
 

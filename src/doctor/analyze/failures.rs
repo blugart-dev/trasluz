@@ -357,7 +357,11 @@ pub(super) fn failure_from_read_error(
 
 pub(super) fn non_dicom_category(key: &str, prefix: &[u8]) -> &'static str {
     let lower = key.to_ascii_lowercase();
-    let ext = lower.rsplit('.').next().unwrap_or("");
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if name == "autorun.inf" || ext == "inf" {
+        return "autorun";
+    }
     if ext == "pdf" || prefix.starts_with(b"%PDF-") {
         return "pdf";
     }
@@ -372,11 +376,126 @@ pub(super) fn non_dicom_category(key: &str, prefix: &[u8]) -> &'static str {
     {
         return "viewer_executable";
     }
-    "other"
+    if ext == "zip" || prefix.starts_with(b"PK\x03\x04") {
+        return "archive";
+    }
+    if matches!(
+        ext,
+        "txt" | "md" | "nfo" | "rst" | "log" | "html" | "htm" | "xml" | "csv" | "json"
+    ) {
+        return "text";
+    }
+    if prefix.is_empty() {
+        return "empty";
+    }
+    if prefix.len() < 132 {
+        return "truncated";
+    }
+    if prefix.iter().all(|&byte| byte == 0) {
+        return "zeroed";
+    }
+    "unrecognized"
+}
+
+pub(super) fn is_suspicious_category(category: &str) -> bool {
+    matches!(
+        category,
+        "archive" | "empty" | "truncated" | "zeroed" | "unrecognized"
+    )
+}
+
+pub(super) fn is_auxiliary_media_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if name == "autorun.inf" || ext == "inf" {
+        return true;
+    }
+    matches!(
+        ext,
+        "pdf"
+            | "jpg"
+            | "jpeg"
+            | "txt"
+            | "md"
+            | "nfo"
+            | "rst"
+            | "log"
+            | "html"
+            | "htm"
+            | "xml"
+            | "csv"
+            | "json"
+            | "exe"
+            | "msi"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "scr"
+            | "app"
+            | "dmg"
+            | "sh"
+            | "run"
+            | "bin"
+            | "dll"
+            | "so"
+            | "jar"
+    )
 }
 
 pub(super) fn non_dicom_message(category: &str, lang: Language) -> String {
     match (category, lang) {
+        ("autorun", Language::En) => {
+            "Startup information file found (normal media content, not a DICOM image)."
+                .to_string()
+        }
+        ("autorun", Language::Es) => {
+            "Se encontró un archivo de inicio automático (contenido normal del soporte, no es una imagen DICOM)."
+                .to_string()
+        }
+        ("text", Language::En) => {
+            "Text or readme file found (normal media content, not a DICOM image).".to_string()
+        }
+        ("text", Language::Es) => {
+            "Se encontró un archivo de texto o léame (contenido normal del soporte, no es una imagen DICOM)."
+                .to_string()
+        }
+        ("archive", Language::En) => {
+            "Archive or ZIP file found inside the media (its contents were not checked)."
+                .to_string()
+        }
+        ("archive", Language::Es) => {
+            "Se encontró un archivo comprimido o ZIP dentro del soporte (no se comprobó su contenido)."
+                .to_string()
+        }
+        ("empty", Language::En) => {
+            "Empty file found (not a valid DICOM image).".to_string()
+        }
+        ("empty", Language::Es) => {
+            "Se encontró un archivo vacío (no es una imagen DICOM válida).".to_string()
+        }
+        ("truncated", Language::En) => {
+            "Truncated or incomplete file found (not a valid DICOM image).".to_string()
+        }
+        ("truncated", Language::Es) => {
+            "Se encontró un archivo truncado o incompleto (no es una imagen DICOM válida)."
+                .to_string()
+        }
+        ("zeroed", Language::En) => {
+            "Blank or zero-filled file found (not a valid DICOM image).".to_string()
+        }
+        ("zeroed", Language::Es) => {
+            "Se encontró un archivo en blanco o relleno con ceros (no es una imagen DICOM válida)."
+                .to_string()
+        }
+        ("unrecognized", Language::En) => {
+            "Unrecognized file found (not a valid DICOM image or known media content)."
+                .to_string()
+        }
+        ("unrecognized", Language::Es) => {
+            "Se encontró un archivo no reconocido (no es una imagen DICOM válida ni contenido habitual del soporte)."
+                .to_string()
+        }
         ("viewer_executable", Language::En) => {
             "Viewer or executable file found (not a DICOM image).".to_string()
         }

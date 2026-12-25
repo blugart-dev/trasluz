@@ -67,6 +67,8 @@ pub(crate) struct TileCoding {
     pub sop: bool,
     pub eph: bool,
     pub components: Vec<ComponentCoding>,
+    pub coc_overrides: Vec<bool>,
+    pub qcc_overrides: Vec<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -443,30 +445,26 @@ fn parse_quant_payload(payload: &[u8], num_bands: usize) -> Result<Quant, Error>
             })
         }
         1 => {
-            if payload.len() != pos + 1 {
+            if payload.len() != pos + 2 {
                 return Err(j2k_error(
-                    "derived scalar quantization marker must contain one exponent byte",
+                    "derived scalar quantization marker must contain one two-byte step size",
                 ));
             }
-            let byte = payload[pos];
-            if byte & 0x07 != 0 {
-                return Err(j2k_error(
-                    "derived quantization exponent reserved bits are set",
-                ));
-            }
-            let base = byte >> 3;
+            let high = payload[pos];
+            let low = payload[pos + 1];
+            let base = high >> 3;
+            let mantissa = (u16::from(high & 0x07) << 8) | u16::from(low);
             let mut exponents = Vec::with_capacity(num_bands);
             let mut mantissas: Vec<u16> = Vec::with_capacity(num_bands);
             exponents.push(base);
-            mantissas.push(0);
-            // Subband order: LL then (HL, LH, HH) per resolution; nominal
-            // analysis gains are 0 for LL and 1,1,2 per detail resolution.
-            for resolution in 1..=(num_bands.saturating_sub(1) / 3) {
-                let _ = resolution;
-                exponents.push(base.saturating_add(1));
-                exponents.push(base.saturating_add(1));
-                exponents.push(base.saturating_add(2));
-                mantissas.extend_from_slice(&[0, 0, 0]);
+            mantissas.push(mantissa);
+            // T.800 E-5 derived scalar quantization: the exponent decreases
+            // by one for each resolution level while the mantissa is kept.
+            let levels = num_bands.saturating_sub(1) / 3;
+            for level in 1..=levels {
+                let exponent = base.saturating_sub(level as u8);
+                exponents.extend_from_slice(&[exponent, exponent, exponent]);
+                mantissas.extend_from_slice(&[mantissa, mantissa, mantissa]);
             }
             Ok(Quant {
                 guard_bits,
@@ -553,19 +551,27 @@ pub(super) fn apply_updates(
                 coding.mct = cod.mct;
                 coding.sop = cod.sop;
                 coding.eph = cod.eph;
-                for component in &mut coding.components {
+                for (index, component) in coding.components.iter_mut().enumerate() {
+                    if coding.coc_overrides.get(index).copied().unwrap_or(false) {
+                        continue;
+                    }
                     component.decomp = cod.decomp;
                     component.xcb = cod.xcb;
                     component.ycb = cod.ycb;
                     component.cb_style = cod.cb_style;
                     component.transform = cod.transform;
                     component.precincts = cod.precincts.clone();
-                    if component.quant.exponents.len() != 1 + 3 * usize::from(cod.decomp) {
+                    if !coding.qcc_overrides.get(index).copied().unwrap_or(false)
+                        && component.quant.exponents.len() != 1 + 3 * usize::from(cod.decomp)
+                    {
                         component.quant = default_quant();
                     }
                 }
             }
             HeaderUpdate::Coc(index, coc) => {
+                if let Some(flag) = coding.coc_overrides.get_mut(index) {
+                    *flag = true;
+                }
                 let component = coding
                     .components
                     .get_mut(index)
@@ -578,11 +584,17 @@ pub(super) fn apply_updates(
                 component.precincts = coc.precincts;
             }
             HeaderUpdate::Qcd(quant) => {
-                for component in &mut coding.components {
+                for (index, component) in coding.components.iter_mut().enumerate() {
+                    if coding.qcc_overrides.get(index).copied().unwrap_or(false) {
+                        continue;
+                    }
                     component.quant = quant.clone();
                 }
             }
             HeaderUpdate::Qcc(index, quant) => {
+                if let Some(flag) = coding.qcc_overrides.get_mut(index) {
+                    *flag = true;
+                }
                 let component = coding
                     .components
                     .get_mut(index)
@@ -624,7 +636,17 @@ pub(super) fn parse_main_marker(
             updates.push(HeaderUpdate::Qcd(parse_qcd(payload, decomp)?));
         }
         QCC => {
-            let decomp = current_cod_decomp(updates).unwrap_or(0);
+            let component = if csiz < 257 {
+                payload.first().map(|&value| usize::from(value))
+            } else {
+                payload
+                    .get(0..2)
+                    .map(|bytes| usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
+            };
+            let decomp = component
+                .and_then(|component| current_component_decomp(updates, component))
+                .or_else(|| current_cod_decomp(updates))
+                .unwrap_or(0);
             let (comp, quant) = parse_qcc(payload, csiz, decomp)?;
             updates.push(HeaderUpdate::Qcc(comp, quant));
         }
@@ -666,6 +688,13 @@ pub(super) fn parse_main_marker(
 fn current_cod_decomp(updates: &[HeaderUpdate]) -> Option<u8> {
     updates.iter().rev().find_map(|update| match update {
         HeaderUpdate::Cod(cod) => Some(cod.decomp),
+        _ => None,
+    })
+}
+
+fn current_component_decomp(updates: &[HeaderUpdate], component: usize) -> Option<u8> {
+    updates.iter().rev().find_map(|update| match update {
+        HeaderUpdate::Coc(index, coc) if *index == component => Some(coc.decomp),
         _ => None,
     })
 }

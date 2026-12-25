@@ -108,6 +108,7 @@ pub(super) fn parse_dataset(
             if header.vr.is_some() {
                 expect_vr(&header, &[*b"OB", *b"OW"])?;
             }
+            fields.pixel_data_ow = header.vr == Some(*b"OW");
             if header.length == UNDEFINED_LENGTH {
                 let (bot, fragments) = parse_encapsulated_pixel_data(data, &mut pos, order)?;
                 RawFields::set(

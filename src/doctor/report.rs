@@ -171,16 +171,15 @@ pub(crate) fn build_request_text(
             });
         }
     }
-    if !non_dicom.is_empty() {
-        let extra = non_dicom.len();
+    let suspicious_non_dicom = non_dicom.iter().filter(|entry| entry.suspicious).count();
+    if suspicious_non_dicom > 0 {
+        let extra = suspicious_non_dicom;
         problem_lines.push(match lang {
             Language::En => format!(
-                "- Media: {} non-DICOM file(s) found (viewer/executable, PDF or JPEG).",
-                extra
+                "- Media: {extra} suspicious or unrecognized file(s) found."
             ),
             Language::Es => format!(
-                "- Soporte: se encontraron {} archivo(s) que no son DICOM (visor/ejecutable, PDF o JPEG).",
-                extra
+                "- Soporte: se encontraron {extra} archivo(s) sospechoso(s) o no reconocido(s)."
             ),
         });
     }
