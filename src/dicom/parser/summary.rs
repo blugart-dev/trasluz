@@ -17,6 +17,7 @@ pub(crate) struct DicomSummary {
     pub(crate) patient_id: Option<String>,
     pub(crate) patient_birth_date: Option<String>,
     pub(crate) accession_number: Option<String>,
+    pub(crate) instance_number: Option<i32>,
 }
 
 fn decode_optional_text(value: &[u8]) -> Option<String> {
@@ -75,6 +76,10 @@ fn scan_dataset(
             TAG_SERIES_UID => out.series_uid = decode_optional_text(value),
             TAG_STUDY_UID => out.study_uid = decode_optional_text(value),
             TAG_MODALITY => out.modality = decode_optional_text(value),
+            TAG_INSTANCE_NUMBER => {
+                out.instance_number =
+                    decode_optional_text(value).and_then(|text| text.parse().ok());
+            }
             TAG_IMAGE_TYPE => out.image_type = decode_image_type(value),
             TAG_PATIENT_NAME => out.patient_name = text(value),
             TAG_PATIENT_ID => out.patient_id = text(value),

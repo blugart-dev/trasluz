@@ -38,8 +38,8 @@ pub(crate) fn disclaimers(lang: Language, show_free_text: bool) -> Disclaimers {
             "It says nothing about your health: no medical interpretation, it only checks the files.",
         ),
         completeness: text(
-            "Si faltan imágenes al principio o al final de una serie, no se puede saber: la integridad total no se puede confirmar.",
-            "Images missing at the start or end of a series cannot be noticed: full completeness cannot be confirmed.",
+            "Si falta una serie entera, o imágenes al principio o al final de una serie, no se puede saber: la integridad total no se puede confirmar.",
+            "A whole missing series, or images missing at the start or end of one, cannot be noticed: full completeness cannot be confirmed.",
         ),
         integrity: text(
             "Que una imagen se abra no asegura que esté intacta: DICOM no lleva ninguna suma de comprobación. Busco huecos a cero, que es lo que deja una copia interrumpida o un disco dañado, pero no puedo ver un hueco en una zona que ya era negra, ni datos cambiados por otros.",
@@ -166,6 +166,10 @@ fn general_message(lang: Language, issue: &Issue) -> String {
         "missing_slices" => lang.pick(
             "faltan cortes en medio.",
             "slices are missing in the middle.",
+        ),
+        "numbering_gaps" => lang.pick(
+            "por la numeración, puede que falten imágenes.",
+            "going by the numbers, images may be missing.",
         ),
         "irregular_spacing" => lang.pick(
             "los cortes no están a distancias iguales.",

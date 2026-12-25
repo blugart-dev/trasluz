@@ -18,6 +18,7 @@ mod identity;
 mod lost;
 mod media_checks;
 mod names;
+mod numbers;
 mod scan;
 mod series;
 
@@ -26,6 +27,7 @@ use files::{Category, categorize, extension, has_number, in_program_folder, is_d
 use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
+use numbers::SeriesNumbers;
 use scan::{Content, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
 
@@ -42,6 +44,7 @@ struct StudyDraft {
     series: BTreeMap<String, SeriesDraft>,
     /// Damaged files that say their study but not their series.
     orphans: Vec<FailedRecord>,
+    numbers: SeriesNumbers,
 }
 
 type Studies = BTreeMap<Option<String>, StudyDraft>;
@@ -52,7 +55,11 @@ fn folder_of(key: &str) -> &str {
 
 /// Groups images by study and series. Also returns the failures that belong
 /// to no known study.
-fn group(images: Vec<ParsedImage>, failed: Vec<FailedRecord>) -> (Studies, Vec<FailedRecord>) {
+fn group(
+    images: Vec<ParsedImage>,
+    failed: Vec<FailedRecord>,
+    objects: &[FailedRecord],
+) -> (Studies, Vec<FailedRecord>) {
     let mut studies = Studies::new();
     fn study(studies: &mut Studies, uid: Option<String>, file: usize) -> &mut StudyDraft {
         let draft = studies.entry(uid).or_insert_with(|| StudyDraft {
@@ -76,6 +83,7 @@ fn group(images: Vec<ParsedImage>, failed: Vec<FailedRecord>) -> (Studies, Vec<F
             ),
             image.accession_number.as_deref(),
         );
+        draft.numbers.add(&image.series_uid, image.instance_number);
         let series = draft.series.entry(image.series_uid.clone()).or_default();
         series.describe(
             Some(&image.modality),
@@ -111,11 +119,20 @@ fn group(images: Vec<ParsedImage>, failed: Vec<FailedRecord>) -> (Studies, Vec<F
             summary.accession_number.as_deref(),
         );
         if let Some(series_uid) = summary.series_uid.clone() {
+            draft.numbers.add(&series_uid, summary.instance_number);
             let series = draft.series.entry(series_uid).or_default();
             series.describe(summary.modality.as_deref(), None, None, &summary.image_type);
             series.failed.push(record);
         } else {
             draft.orphans.push(record);
+        }
+    }
+    // Reports and annotations may be numbered along with the images.
+    for summary in objects.iter().map(|record| &record.summary) {
+        if let Some(draft) = studies.get_mut(&summary.study_uid)
+            && let Some(series_uid) = &summary.series_uid
+        {
+            draft.numbers.add(series_uid, summary.instance_number);
         }
     }
     (studies, unknown)
@@ -240,8 +257,16 @@ fn build_study(
     let mut built = Vec::new();
     let only_secondary = !draft.series.values().any(SeriesDraft::is_original_stack);
     for (series_uid, series_draft) in &draft.series {
-        let mut parts = build_series(context, series_uid, series_draft, only_secondary);
-        if shared.contains(series_uid.as_str()) {
+        let shared = shared.contains(series_uid.as_str());
+        let mut parts = build_series(
+            context,
+            series_uid,
+            series_draft,
+            only_secondary,
+            // The other study has the rest of the numbers.
+            (!shared).then_some(&draft.numbers),
+        );
+        if shared {
             for part in &mut parts {
                 let report = &mut part.report;
                 report.issues.push(Issue::new(
@@ -506,11 +531,10 @@ pub(crate) fn analyze_media(
             Content::Other(prefix) => others.push((file_index, prefix)),
         }
     }
-    let objects = failed
-        .iter()
-        .filter(|record| record.kind == FailKind::NonImage)
-        .count();
-    failed.retain(|record| record.kind != FailKind::NonImage);
+    let (object_records, failed): (Vec<_>, Vec<_>) = failed
+        .into_iter()
+        .partition(|record| record.kind == FailKind::NonImage);
+    let objects = object_records.len();
     let failed_count = failed.len();
 
     let image_keys: BTreeSet<String> = images
@@ -536,7 +560,7 @@ pub(crate) fn analyze_media(
     media_issues.extend(index.issues);
     media_issues.extend(other_file_issues(&other_files, lang));
 
-    let (studies, unknown) = group(images, failed);
+    let (studies, unknown) = group(images, failed, &object_records);
     let mut issues = media_issues.clone();
     issues.extend(copy_issues(&studies, &unknown, objects, lang));
     let mut seen = BTreeSet::new();

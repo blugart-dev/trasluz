@@ -13,6 +13,7 @@ use crate::volume::{Volume, assemble_volumes_from_images};
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
+use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
 
 /// Slice positions are written with few decimals and some scanners jitter by
 /// a few hundredths of a millimetre. Gaps this close to the nominal one, as a
@@ -22,6 +23,9 @@ const EVEN_SPACING_TOLERANCE: f64 = 0.05;
 const COARSE_SPACING_MM: f64 = 2.5;
 /// Fewer slices than this are not a useful volume when others are available.
 const FEW_SLICES: usize = 20;
+/// Slices up to this many times further apart than thick leave the usual gap
+/// between them, or none.
+const CONTIGUOUS: f64 = 1.5;
 const LOCALIZER_TYPES: &[&str] = &["LOCALIZER", "SCOUT", "TOPOGRAM", "SURVIEW", "SCANOGRAM"];
 
 /// In the order in which they are shown.
@@ -269,6 +273,74 @@ fn unordered_reason(error: &Error, lang: Language) -> &'static str {
     }
 }
 
+/// Pairs of image numbers whose slices follow each other in a stack: the
+/// distances between slices already say whether one is missing there.
+fn neighbours(draft: &SeriesDraft, stacks: &[Stack]) -> BTreeSet<(i32, i32)> {
+    stacks
+        .iter()
+        // With fewer slices, a missing one does not show in the distances.
+        .filter(|stack| stack.has_positions() && stack.slices.len() > 3)
+        .flat_map(|stack| stack.slices.windows(2))
+        .filter_map(|pair| {
+            let a = draft.parsed[pair[0].0].image.instance_number?;
+            let b = draft.parsed[pair[1].0].image.instance_number?;
+            Some((a.min(b), a.max(b)))
+        })
+        .collect()
+}
+
+/// Whether the slices are so close that there is no room for one between them.
+fn are_contiguous(draft: &SeriesDraft, stacks: &[Stack]) -> bool {
+    stacks.iter().all(|stack| {
+        let thickness = stack
+            .slices
+            .first()
+            .and_then(|slice| draft.parsed[slice.0].image.slice_thickness_mm)
+            .filter(|thickness| *thickness > 0.0);
+        let spacing = stack.volume.as_ref().map(|volume| volume.spacing_mm[0]);
+        match (thickness, spacing) {
+            (Some(thickness), Some(spacing)) => {
+                stack.has_positions() && spacing < CONTIGUOUS * thickness
+            }
+            _ => false,
+        }
+    })
+}
+
+fn missing_numbers(
+    lang: Language,
+    raw_uid: &str,
+    draft: &SeriesDraft,
+    stacks: &[Stack],
+    numbers: &SeriesNumbers,
+) -> Option<Issue> {
+    let found = check_numbers(
+        &numbers.of(raw_uid),
+        &numbers.sharing_count_with(raw_uid),
+        &neighbours(draft, stacks),
+    )?;
+    let without_number = draft
+        .failed
+        .iter()
+        .filter(|record| record.summary.instance_number.is_none())
+        .count();
+    let explained = match found {
+        Numbering::Missing(count, _) => count <= without_number,
+        Numbering::Every(_) => stacks
+            .iter()
+            .flat_map(|stack| &stack.issues)
+            .any(|issue| issue.code == "missing_slices"),
+    };
+    if explained {
+        return None;
+    }
+    let minor = stacks
+        .iter()
+        .all(|stack| matches!(stack.role, Role::Localizer | Role::Derived));
+    let contiguous = are_contiguous(draft, stacks);
+    Some(numbering_issue(lang, &found, minor, contiguous))
+}
+
 fn issue(code: &'static str, severity: Severity, lang: Language, es: &str, en: &str) -> Issue {
     Issue::new(code, severity, lang.pick(es, en).to_string())
 }
@@ -467,6 +539,14 @@ struct Stack {
     slices: Vec<(usize, usize)>,
     volume: Option<Volume>,
     issues: Vec<Issue>,
+}
+
+impl Stack {
+    fn has_positions(&self) -> bool {
+        self.volume
+            .as_ref()
+            .is_some_and(|volume| volume.has_geometry)
+    }
 }
 
 fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) -> Vec<Stack> {
@@ -706,6 +786,7 @@ pub(super) fn build_series(
     raw_uid: &str,
     draft: &SeriesDraft,
     only_secondary: bool,
+    numbers: Option<&SeriesNumbers>,
 ) -> Vec<BuiltSeries> {
     let lang = context.lang;
     let mut stacks = stacks(draft, lang, only_secondary);
@@ -717,6 +798,10 @@ pub(super) fn build_series(
             issues: Vec::new(),
         });
     }
+    // Said once, with the first part of a split series.
+    let missing =
+        numbers.and_then(|numbers| missing_numbers(lang, raw_uid, draft, &stacks, numbers));
+    stacks[0].issues.extend(missing);
     stacks
         .into_iter()
         .enumerate()

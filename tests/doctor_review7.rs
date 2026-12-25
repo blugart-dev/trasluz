@@ -500,3 +500,88 @@ fn descriptions_with_accents_are_shown_when_asked() {
     let json = doctor_with(dir.path(), &["--show-free-text"]);
     assert_eq!(json["studies"][0]["description"], "CRÁNEO");
 }
+
+// M3: the numbers of the images tell of missing ones.
+
+/// Radiographs of one series, without position, with these numbers.
+fn radiographs(dir: &TempDir, series: &str, numbers: impl IntoIterator<Item = i32>) {
+    for number in numbers {
+        let mut spec = slice(8, 8, number as usize);
+        spec.series_uid = series.to_string();
+        spec.modality = "CR".to_string();
+        spec.instance_number = number;
+        let nowhere = [(TAG_IPP, Vec::new()), (TAG_IOP, Vec::new())];
+        let bytes = image_bytes_with_tag_replacements(&spec, &nowhere);
+        dir.write(&format!("{series}/IM{number:04}"), &bytes);
+    }
+}
+
+#[test]
+fn missing_numbers_are_told() {
+    let dir = TempDir::new("doctor-review7-numbers");
+    radiographs(&dir, "1.2.3.700.1", (1..=8).chain(13..=20));
+    let json = doctor(dir.path());
+    assert_eq!(problems(&json), ["notice numbering_gaps"]);
+    assert_eq!(json["verdict_code"], "notice");
+    assert!(!asks_for_another_copy(&json));
+    let issue = &json["studies"][0]["series"][0]["issues"][0];
+    assert_eq!(issue["count"], 4);
+    let message = issue["message"].as_str().unwrap();
+    assert!(message.contains("9-12"), "{message}");
+}
+
+#[test]
+fn every_other_slice_missing_is_told() {
+    for (thickness, spacing_tag, expected) in [
+        (None, None, "notice numbering_gaps"),
+        (Some(1.0), None, "notice numbering_gaps"),
+        // Contiguous slices may well be all there is.
+        (Some(2.0), None, "info numbering_gaps"),
+        // Positions say it better.
+        (Some(1.0), Some(1.0), "defect missing_slices"),
+    ] {
+        let dir = TempDir::new("doctor-review7-every-other");
+        for number in (0..60).step_by(2) {
+            let mut spec = slice(8, 8, number);
+            spec.slice_thickness = thickness;
+            spec.slice_spacing_hint = spacing_tag;
+            dir.write(&format!("IM{number:04}"), &image_bytes(&spec));
+        }
+        let found = problems(&doctor(dir.path()));
+        assert_eq!(found, [expected], "{thickness:?} {spacing_tag:?}");
+    }
+}
+
+#[test]
+fn numbers_with_a_reason_are_not_missing_images() {
+    // Blocks numbered from 1001, as in-phase and out-of-phase images.
+    let dir = TempDir::new("doctor-review7-blocks");
+    radiographs(&dir, "1.2.3.700.1", (1..=6).chain(1001..=1006));
+    assert_healthy(&doctor(dir.path()));
+
+    // One count for all the series of the study.
+    let dir = TempDir::new("doctor-review7-shared-count");
+    radiographs(&dir, "1.2.3.700.1", [1, 2, 5, 6]);
+    radiographs(&dir, "1.2.3.700.2", [3, 4, 7]);
+    assert_healthy(&doctor(dir.path()));
+
+    // The slices are at even distances: nothing is missing between them.
+    let dir = TempDir::new("doctor-review7-even");
+    for number in 0..20 {
+        let mut spec = slice(8, 8, number);
+        spec.instance_number = number as i32 + if number < 9 { 1 } else { 8 };
+        dir.write(&format!("IM{number:04}"), &image_bytes(&spec));
+    }
+    assert_healthy(&doctor(dir.path()));
+}
+
+#[test]
+fn a_damaged_image_is_not_also_missing() {
+    let dir = TempDir::new("doctor-review7-damaged-number");
+    radiographs(&dir, "1.2.3.700.1", 1..=8);
+    let path = dir.path().join("1.2.3.700.1").join("IM0004");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() - 60]).unwrap();
+    let found = problems(&doctor(dir.path()));
+    assert_eq!(found, ["defect truncated_files"]);
+}

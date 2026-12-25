@@ -127,7 +127,7 @@ impl Person {
             .filter(|field| **field == Some(false))
             .count();
         match (differing, agreeing) {
-            (0 | 1, 0) if incomparable => Match::Unclear,
+            (0 | 1, 0 | 1) if incomparable => Match::Unclear,
             (0, _) => Match::Same,
             // Each hospital has its own patient numbers.
             (1, 2) if id == Some(true) => Match::Same,
@@ -207,6 +207,8 @@ mod tests {
             ("王^小", "1", "19800101", Match::Same),
             ("王^小", "2", "19800101", Match::Unclear),
             ("王^小", "2", "", Match::Unclear),
+            ("王^小", "1", "", Match::Unclear),
+            ("王^小", "", "19800101", Match::Unclear),
             ("王^小", "", "", Match::Unclear),
             ("\u{E0CD}\u{E0F5}", "", "", Match::Unclear),
             ("王^小", "2", "19900101", Match::Different),

@@ -438,6 +438,17 @@ by topic rather than by chronology.
     multi-byte Asian sets that voxel does not read, are never called different
     from a Latin name; two of them are still compared with each other.
   - Findings of the same kind in more than three series are told as one line.
+- Missing images (`analyze/numbers.rs`). Where slices have positions, the
+  distances decide. `InstanceNumber` is for what they cannot see: radiographs,
+  whole phases, every other slice.
+  - It is a notice, never a defect: hospitals discard images. It does not ask
+    for another copy.
+  - Not a hole: slices that touch, numbers held by another series that shares
+    the count or by a file that does not open, blocks that start at a round
+    number (1001), and numbers that are not a count.
+  - Even steps (4, 8, 12) are only information if the slices are contiguous.
+    Of the 48 numbered series of the public studies, 3 have holes, all complete
+    or known subsets; none gets a notice.
 - Lost data (`analyze/lost.rs`). An image that opens is not an intact image:
   a copy that was interrupted, or read from a bad disc, has zeros where data
   should be, and DICOM has no checksum to tell.
