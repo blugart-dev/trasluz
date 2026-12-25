@@ -1,0 +1,149 @@
+//! Use without a terminal: something dropped on the program, or a double
+//! click. The browser is never opened here.
+
+mod common;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use common::doctor::*;
+use common::*;
+
+fn study(dir: &TempDir) {
+    for slice in 0..3usize {
+        let pixels = (0..16).map(|p| p * 10 + slice as i32).collect();
+        let mut spec = ImageSpec::new("1.2.3.800.1", 4, 4, pixels);
+        spec.ipp = [0.0, 0.0, slice as f64];
+        tag_study_and_identity(&mut spec, "1.2.3.800", "ORIGINAL\\PRIMARY", "A^B", "ID");
+        dir.write(&format!("mi estudio/IM{slice}"), &image_bytes(&spec));
+    }
+}
+
+/// Runs the program with its own user folder and `typed` as keyboard input.
+fn run(home: &TempDir, args: &[&str], typed: &str) -> (Output, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_voxel"))
+        .args(args)
+        .env("VOXEL_NO_BROWSER", "1")
+        .env("LOCALAPPDATA", home.path())
+        .env("XDG_DATA_HOME", home.path())
+        .env("HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(typed.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    (output, stderr)
+}
+
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_dropped_folder_gets_a_report_in_the_user_folder() {
+    let (media, home) = (TempDir::new("hand-media"), TempDir::new("hand-home"));
+    study(&media);
+    let before = files_under(media.path());
+    let folder = media.path().join("mi estudio");
+    let folder = folder.to_str().unwrap();
+    let (output, said) = run(&home, &[folder], "");
+    assert!(output.status.success(), "{said}");
+    assert!(output.stdout.is_empty());
+    let reports = files_under(home.path());
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(said.contains(reports[0].to_str().unwrap()), "{said}");
+    assert!(said.contains("Contiene imágenes del paciente"), "{said}");
+    assert!(said.contains("No he encontrado problemas"), "{said}");
+    assert!(said.contains("Revisando 3/3 (100 %)"), "{said}");
+    let html = std::fs::read_to_string(&reports[0]).unwrap();
+    assert!(html.contains("Se abren las 3 imágenes"));
+    assert_eq!(files_under(media.path()), before, "the copy was changed");
+
+    // Reports are never overwritten, and the language can be chosen.
+    let (_, said) = run(&home, &[folder, "--lang", "en"], "");
+    assert!(said.contains("Report saved in:"), "{said}");
+    assert_eq!(files_under(home.path()).len(), 2);
+
+    // The `doctor` command without --out saves it in the same place.
+    let (output, said) = run(&home, &["doctor", folder], "");
+    assert!(output.stdout.starts_with(b"{"), "JSON still goes to stdout");
+    assert!(said.contains("Informe guardado en:"), "{said}");
+    assert_eq!(files_under(home.path()).len(), 3);
+}
+
+#[test]
+fn the_report_is_never_written_on_the_copy() {
+    let media = TempDir::new("hand-inside");
+    study(&media);
+    let before = files_under(media.path());
+    // The user folder is inside what is being checked.
+    let (_, said) = run(&media, &[media.path().to_str().unwrap()], "");
+    assert_eq!(files_under(media.path()), before, "{said}");
+    // It went to the temporary folder instead; leave nothing behind.
+    let saved = said
+        .lines()
+        .map(str::trim)
+        .find(|line| line.ends_with(".html"))
+        .unwrap_or_else(|| panic!("{said}"));
+    std::fs::remove_file(saved).unwrap();
+}
+
+#[test]
+fn a_double_click_explains_what_to_do_and_accepts_a_dropped_path() {
+    let (media, home) = (TempDir::new("hand-click"), TempDir::new("hand-click-home"));
+    study(&media);
+    let folder = media.path().join("mi estudio");
+    let typed = format!("\n\"{}\"\nC:\\no\\existe\n", folder.display());
+    let (_, said) = run(&home, &[], &typed);
+    for expected in [
+        "Arrastre la carpeta, el disco o el ZIP a esta ventana y pulse Intro",
+        "Informe guardado en:",
+        "No encuentro esa carpeta",
+        "Para comprobar otra copia",
+    ] {
+        assert!(said.contains(expected), "missing {expected:?}: {said}");
+    }
+    assert_eq!(files_under(home.path()).len(), 1);
+}
+
+#[test]
+fn mistakes_are_explained_in_the_chosen_language() {
+    let home = TempDir::new("hand-wrong");
+    for (args, expected) in [
+        (&["C:\\a\\b", "C:\\c\\d"][..], "Ha arrastrado varias cosas"),
+        (&["C:\\a\\b", "C:\\c\\d", "--lang", "en"], "several things"),
+        (&["C:\\a\\b"], "No encuentro esa carpeta"),
+        (&["doctor"], "Diga qué quiere comprobar"),
+        (&["doctor", ".", "--lang", "fr"], "solo admite «es» o «en»"),
+        (&["doctor", ".", "--nada"], "No existe la opción --nada"),
+        (&["doctor", ".", "--out"], "Falta el valor"),
+        (&["doctor", ".", "--lang=en", "--out"], "needs a value"),
+        (&["doctor", ".", "suelto"], "No entiendo «suelto»"),
+    ] {
+        let (output, said) = run(&home, args, "");
+        assert!(!output.status.success(), "{args:?}: {said}");
+        assert!(output.stdout.is_empty());
+        assert!(said.contains(expected), "{args:?}: {said}");
+        assert!(!said.contains("error:"), "{args:?}: {said}");
+    }
+    assert!(files_under(home.path()).is_empty());
+}

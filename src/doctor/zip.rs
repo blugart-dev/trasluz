@@ -10,13 +10,15 @@ use crate::error::Error;
 
 use super::problem::InputProblem;
 
-const MAX_ZIP_ENTRIES: u64 = 200_000;
+const MAX_ZIP_ENTRIES: u64 = 100_000;
 const MAX_DIRECTORY_BYTES: u64 = 256 * 1024 * 1024;
 /// A ZIP may always expand to this much; beyond it, only up to
 /// `MAX_TOTAL_RATIO` times its own size. Real studies compress 2 to 4 times,
 /// so this bounds the work a hostile file can ask for without refusing a DVD.
 const MIN_TOTAL_UNCOMPRESSED: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_TOTAL_RATIO: u64 = 20;
+/// Compressed bytes read to find out what an entry is.
+const PREFIX_INPUT_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_DICOM_FILE_BYTES: usize = 512 * 1024 * 1024;
 
 const LOCAL_HEADER: u32 = 0x0403_4b50;
@@ -301,6 +303,7 @@ pub(crate) fn open_zip_bytes(bytes: Bytes) -> Result<ZipSource, Error> {
     let mut entries = Vec::new();
     let mut seen = 0u64;
     let mut total = 0u64;
+    let mut total_compressed = 0u64;
     let mut pos = 0usize;
     // Walk the whole directory, not just the number of entries it claims:
     // the count may be wrong and files must never be skipped silently.
@@ -336,6 +339,8 @@ pub(crate) fn open_zip_bytes(bytes: Bytes) -> Result<ZipSource, Error> {
             Some(ZipEntryProblem::UnsupportedMethod(method_name(method)))
         } else if uncompressed_size > MAX_DICOM_FILE_BYTES as u64 {
             Some(ZipEntryProblem::TooLarge)
+        } else if compressed_size > largest_compressed(method, uncompressed_size) {
+            Some(ZipEntryProblem::Corrupt)
         } else {
             None
         };
@@ -344,6 +349,12 @@ pub(crate) fn open_zip_bytes(bytes: Bytes) -> Result<ZipSource, Error> {
             total = total.saturating_add(uncompressed_size);
             if total > limit {
                 return Err(Error::Input(InputProblem::ZipTooBig));
+            }
+            // More data than the file holds: entries share their bytes, the
+            // way a small file is made to cost hours of work.
+            total_compressed = total_compressed.saturating_add(compressed_size);
+            if total_compressed > bytes.len() {
+                return Err(damaged());
             }
             match local_data_offset(&bytes, local_offset, raw_name.len(), compressed_size) {
                 Some(offset) => data_offset = offset,
@@ -373,6 +384,16 @@ pub(crate) fn open_zip_bytes(bytes: Bytes) -> Result<ZipSource, Error> {
         bytes,
         entries,
     })
+}
+
+/// Largest size valid data can take in the archive. DEFLATE never adds more
+/// than a few bytes per block to data it cannot compress.
+fn largest_compressed(method: u16, uncompressed_size: u64) -> u64 {
+    if method == 0 {
+        uncompressed_size
+    } else {
+        uncompressed_size + uncompressed_size / 64 + 1024
+    }
 }
 
 fn local_data_offset(
@@ -411,16 +432,14 @@ impl ZipSource {
         if entry.method == 0 {
             return self.read_raw(entry, entry.compressed_size.min(want as u64));
         }
-        // Enough for a dynamic block header plus `want` incompressible bytes.
-        let guess = (want as u64 + 4096).min(entry.compressed_size);
-        if let Ok(prefix) = inflate_raw_prefix(&self.read_raw(entry, guess)?, want)
-            && prefix.len() == want
-        {
-            return Ok(prefix);
+        // Block headers take a few hundred bytes. A stream that produces
+        // nothing for this long is not worth reading whole: many are read at
+        // once, and this step is not counted against the memory budget.
+        let input = self.read_raw(entry, entry.compressed_size.min(PREFIX_INPUT_BYTES))?;
+        match inflate_raw_prefix(&input, want) {
+            Ok(prefix) if prefix.len() == want => Ok(prefix),
+            _ => Err(ReadError::Damaged),
         }
-        let mut all = self.read_full(entry, MAX_DICOM_FILE_BYTES)?;
-        all.truncate(want);
-        Ok(all)
     }
 
     pub(crate) fn read_full(&self, entry: &ZipEntry, limit: usize) -> Result<Vec<u8>, ReadError> {
@@ -429,10 +448,6 @@ impl ZipSource {
         }
         if entry.uncompressed_size > limit as u64 {
             return Err(ReadError::TooLarge);
-        }
-        // A larger compressed size than this is not possible for valid data.
-        if entry.compressed_size > entry.uncompressed_size.saturating_add(1 << 20) * 2 {
-            return Err(ReadError::Damaged);
         }
         let stored = self.read_raw(entry, entry.compressed_size)?;
         let data = if entry.method == 0 {
@@ -451,6 +466,102 @@ impl ZipSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Entry {
+        method: u16,
+        data: Vec<u8>,
+        uncompressed_size: u32,
+        /// Points at the data of the first entry instead of its own.
+        shared: bool,
+    }
+
+    fn archive(entries: &[Entry]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut directory = Vec::new();
+        for entry in entries {
+            let offset = if entry.shared { 0 } else { out.len() as u32 };
+            let mut common = Vec::new();
+            common.extend_from_slice(&[20, 0, 0, 0]);
+            common.extend_from_slice(&entry.method.to_le_bytes());
+            common.extend_from_slice(&[0; 4]);
+            common.extend_from_slice(&crc32(&entry.data).to_le_bytes());
+            common.extend_from_slice(&(entry.data.len() as u32).to_le_bytes());
+            common.extend_from_slice(&entry.uncompressed_size.to_le_bytes());
+            common.extend_from_slice(&[1, 0, 0, 0]);
+            if !entry.shared {
+                out.extend_from_slice(&LOCAL_HEADER.to_le_bytes());
+                out.extend_from_slice(&common);
+                out.push(b'a');
+                out.extend_from_slice(&entry.data);
+            }
+            directory.extend_from_slice(&CENTRAL_HEADER.to_le_bytes());
+            directory.extend_from_slice(&[20, 0]);
+            directory.extend_from_slice(&common);
+            directory.extend_from_slice(&[0; 10]);
+            directory.extend_from_slice(&offset.to_le_bytes());
+            directory.push(b'a');
+        }
+        let start = out.len() as u32;
+        out.extend_from_slice(&directory);
+        out.extend_from_slice(&END_RECORD.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+        out.extend_from_slice(&start.to_le_bytes());
+        out.extend_from_slice(&[0; 2]);
+        out
+    }
+
+    fn stored(shared: bool) -> Entry {
+        Entry {
+            method: 0,
+            data: vec![7; 5000],
+            uncompressed_size: 5000,
+            shared,
+        }
+    }
+
+    #[test]
+    fn entries_that_share_their_bytes_are_refused() {
+        let honest = archive(&[stored(false), stored(false)]);
+        let zip = open_zip_bytes(Bytes::Memory(honest)).unwrap();
+        assert_eq!(zip.read_full(&zip.entries[1], 5000), Ok(vec![7; 5000]));
+
+        let entries: Vec<Entry> = (0..100).map(|at| stored(at > 0)).collect();
+        let result = open_zip_bytes(Bytes::Memory(archive(&entries)));
+        assert!(matches!(
+            result,
+            Err(Error::Input(InputProblem::ZipDamaged))
+        ));
+    }
+
+    #[test]
+    fn a_prefix_never_costs_a_whole_entry() {
+        // Empty stored blocks: input without output, then the content.
+        let mut data = [0, 0, 0, 0xFF, 0xFF].repeat(100_000);
+        data.extend_from_slice(&[1, 4, 0, 0xFB, 0xFF, 1, 2, 3, 4]);
+        let slow = Entry {
+            method: 8,
+            data,
+            uncompressed_size: 1_000_000,
+            shared: false,
+        };
+        let zip = open_zip_bytes(Bytes::Memory(archive(&[slow]))).unwrap();
+        let entry = &zip.entries[0];
+        assert_eq!(entry.problem, None);
+        assert_eq!(zip.read_prefix(entry, 132), Err(ReadError::Damaged));
+
+        // The same input for a tiny file is impossible, and known at once.
+        let padded = Entry {
+            method: 8,
+            data: vec![0; 100_000],
+            uncompressed_size: 4,
+            shared: false,
+        };
+        let zip = open_zip_bytes(Bytes::Memory(archive(&[padded]))).unwrap();
+        assert_eq!(zip.entries[0].problem, Some(ZipEntryProblem::Corrupt));
+    }
 
     #[test]
     fn crc_matches_the_published_check_value() {

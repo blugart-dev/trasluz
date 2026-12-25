@@ -5,7 +5,7 @@ use voxel::error::Error;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match voxel::cli::run(&args) {
+    let code = match voxel::cli::run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             let mut stderr = std::io::stderr().lock();
@@ -16,5 +16,7 @@ fn main() -> ExitCode {
             };
             ExitCode::FAILURE
         }
-    }
+    };
+    voxel::cli::wait_before_closing(&args);
+    code
 }
