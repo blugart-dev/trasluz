@@ -105,7 +105,7 @@ pub(super) fn audit_dicomdir(
                 severity: "error".to_string(),
                 message: lang
                     .pick(
-                        "DICOMDIR could not be read, so its referenced files could not be checked.",
+                        "No se pudo leer DICOMDIR, por lo que no se pudieron comprobar los archivos a los que hace referencia.",
                         "DICOMDIR could not be read, so its referenced files could not be checked.",
                     )
                     .to_string(),
@@ -135,7 +135,7 @@ pub(super) fn audit_dicomdir(
                 severity: "error".to_string(),
                 message: lang
                     .pick(
-                        "DICOMDIR is corrupt or not a valid DICOMDIR index.",
+                        "DICOMDIR está corrupto o no es un índice DICOMDIR válido.",
                         "DICOMDIR is corrupt or not a valid DICOMDIR index.",
                     )
                     .to_string(),
@@ -305,7 +305,7 @@ pub(super) fn media_issues(
                 severity: "warning".to_string(),
                 message: lang
                     .pick(
-                        "A symbolic link or reparse point was skipped.",
+                        "Se omitió un enlace simbólico o punto de reanálisis.",
                         "A symbolic link or reparse point was skipped.",
                     )
                     .to_string(),
@@ -316,7 +316,7 @@ pub(super) fn media_issues(
                 severity: "warning".to_string(),
                 message: lang
                     .pick(
-                        "A non-regular file was skipped.",
+                        "Se omitió un archivo que no es regular.",
                         "A non-regular file was skipped.",
                     )
                     .to_string(),
@@ -333,7 +333,7 @@ pub(super) fn media_issues(
                     severity: "error".to_string(),
                     message: lang
                         .pick(
-                            "A ZIP entry with an unsafe path was blocked; path traversal is not allowed.",
+                            "Se bloqueó una entrada ZIP con una ruta insegura; no se permite salir de la carpeta.",
                             "A ZIP entry with an unsafe path was blocked; path traversal is not allowed.",
                         )
                         .to_string(),
@@ -345,7 +345,7 @@ pub(super) fn media_issues(
                 severity: "error".to_string(),
                 message: lang
                     .pick(
-                        "A ZIP entry is encrypted and cannot be checked.",
+                        "Una entrada ZIP está cifrada y no se puede comprobar.",
                         "A ZIP entry is encrypted and cannot be checked.",
                     )
                     .to_string(),
@@ -376,7 +376,7 @@ pub(super) fn media_issues(
                 severity: "error".to_string(),
                 message: lang
                     .pick(
-                        "A ZIP entry is too large to check safely.",
+                        "Una entrada ZIP es demasiado grande para comprobarla de forma segura.",
                         "A ZIP entry is too large to check safely.",
                     )
                     .to_string(),
@@ -387,7 +387,7 @@ pub(super) fn media_issues(
                 severity: "error".to_string(),
                 message: lang
                     .pick(
-                        "A ZIP entry is corrupt or has an inconsistent local header.",
+                        "Una entrada ZIP está corrupta o tiene una cabecera local incoherente.",
                         "A ZIP entry is corrupt or has an inconsistent local header.",
                     )
                     .to_string(),
@@ -398,7 +398,7 @@ pub(super) fn media_issues(
                 severity: "warning".to_string(),
                 message: lang
                     .pick(
-                        "A media entry could not be inspected and was skipped.",
+                        "No se pudo inspeccionar una entrada del soporte y se omitió.",
                         "A media entry could not be inspected and was skipped.",
                     )
                     .to_string(),

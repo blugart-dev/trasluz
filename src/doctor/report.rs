@@ -5,39 +5,39 @@ use crate::doctor::{
 pub(crate) fn disclaimers(lang: Language, show_free_text: bool) -> Disclaimers {
     let medical = lang
         .pick(
-            "Este informe no es un dispositivo médico ni una opinión médica; no interpreta las imágenes.",
-            "This report is not a medical device or medical advice; it does not interpret images.",
+            "No es un dispositivo médico ni una opinión médica.",
+            "Not a medical device or medical advice.",
         )
         .to_string();
     let no_interpretation = lang
         .pick(
-            "No se ofrece ninguna interpretación médica.",
+            "No ofrece interpretación médica.",
             "No medical interpretation is provided.",
         )
         .to_string();
     let completeness = lang
         .pick(
-            "La integridad del estudio no se puede determinar a partir de esta copia: pueden faltar cortes fuera del rango observado o archivos que no aparezcan en ningún índice.",
-            "Completeness cannot be determined from this copy: slices outside the observed range or files not referenced by any index may be missing.",
+            "La integridad total no se puede confirmar con esta copia.",
+            "Full completeness cannot be confirmed from this copy.",
         )
         .to_string();
     let privacy = if show_free_text {
         lang.pick(
-            "El modo de texto libre está activado: se muestran descripciones, nombres de archivo y rutas. Los valores de identidad del paciente nunca se muestran.",
-            "Free-text mode is enabled: descriptions, file names and paths are shown. Patient identity values are never shown.",
+            "Se muestran textos y rutas; los datos de identidad nunca se muestran.",
+            "Free text and paths are shown; identity values are never shown.",
         )
         .to_string()
     } else {
         lang.pick(
-            "La salida predeterminada omite descripciones, nombres de archivo, rutas y datos de identidad del paciente; las inconsistencias de identidad se indican sin mostrar sus valores.",
-            "Default output omits descriptions, file names, paths and patient identity data; identity inconsistencies are reported without showing their values.",
+            "Por defecto se ocultan textos, nombres y rutas; los datos de identidad nunca se muestran.",
+            "Free text, names and paths are hidden by default; identity values are never shown.",
         )
         .to_string()
     };
     let thumbnails = lang
         .pick(
-            "Las miniaturas se generan a partir de los píxeles de las imágenes y pueden contener texto o anotaciones grabadas en la imagen (texto quemado).",
-            "Thumbnails are rendered from image pixels and may contain burned-in text or annotations.",
+            "Las miniaturas pueden contener texto grabado en la imagen.",
+            "Thumbnails may contain burned-in text.",
         )
         .to_string();
     Disclaimers {
@@ -109,14 +109,14 @@ pub(crate) fn build_request_text(
                     "{} / Series {} ({}, {} image(s))",
                     study_label,
                     series_index + 1,
-                    series.modality,
+                    series.plain_name,
                     series.image_count
                 ),
                 Language::Es => format!(
                     "{} / Serie {} ({}, {} imagen(es))",
                     study_label,
                     series_index + 1,
-                    series.modality,
+                    series.plain_name,
                     series.image_count
                 ),
             };
@@ -171,25 +171,18 @@ pub(crate) fn build_request_text(
             });
         }
     }
-    if non_dicom.is_empty() {
-        // Nothing extra to list.
-    } else {
-        let extra = non_dicom
-            .iter()
-            .filter(|item| item.category != "other")
-            .count();
-        if extra > 0 {
-            problem_lines.push(match lang {
-                Language::En => format!(
-                    "- Media: {} non-DICOM file(s) found (viewer/executable, PDF or JPEG).",
-                    extra
-                ),
-                Language::Es => format!(
-                    "- Soporte: se encontraron {} archivo(s) que no son DICOM (visor/ejecutable, PDF o JPEG).",
-                    extra
-                ),
-            });
-        }
+    if !non_dicom.is_empty() {
+        let extra = non_dicom.len();
+        problem_lines.push(match lang {
+            Language::En => format!(
+                "- Media: {} non-DICOM file(s) found (viewer/executable, PDF or JPEG).",
+                extra
+            ),
+            Language::Es => format!(
+                "- Soporte: se encontraron {} archivo(s) que no son DICOM (visor/ejecutable, PDF o JPEG).",
+                extra
+            ),
+        });
     }
     let heading = match lang {
         Language::En => "Problems found:",

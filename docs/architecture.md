@@ -120,7 +120,8 @@ into focused modules.
   path-traversal blocking; `src/doctor/analyze/` classifies files, audits
   DICOMDIR references, groups studies/series, detects spacing/duplicate/
   identity issues, classifies localizer/derived/single/colour series, chooses
-  3D recommendations, and builds localized issue text.
+  3D recommendations, derives localized plain series/status names, and builds
+  localized issue text.
 - `src/doctor/thumbnail.rs` renders one bounded preview PNG per series and
   `src/doctor/html.rs` renders the self-contained responsive HTML report;
   `src/doctor/report.rs` builds disclaimers and the ready-to-send request text.

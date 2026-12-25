@@ -401,16 +401,18 @@ by topic rather than by chronology.
     Truncated, corrupt, unsupported compression/feature, non-image DICOM,
     no-geometry, oversized and unreadable files are classified and associated
     with their recoverable study/series where possible.
-  - Series with failed image files are not presented as usable, mirroring the
-    directory scanner's incompleteness rule. Non-image DICOM objects sharing a
-    series UID do not poison an otherwise valid image series.
+  - Series with a few failed/truncated files are still usable when the readable
+    images assemble; they are reported as "usable with problems" with counts of
+    images that open and a 3D-impact notice. Only a series with no readable
+    images (or an unassemblable geometry) is "cannot be used". Non-image DICOM
+    objects sharing a series UID do not poison an otherwise valid image series.
   - Missing slices between observed positions are recomputed from the volume's
     nominal spacing and actual slice positions; non-uniform spacing, dropped
     identical duplicates, refused duplicate positions, irregular in-plane
     offsets, tilt, gantry tilt and lossy compression are reported separately.
-  - Unsupported compression is reported by human-readable transfer syntax name
-    (for example JPEG 2000 Part 2, JPEG-LS, RLE Lossless, MPEG/HEVC) plus the
-    numeric UID when no name is known.
+  - Unsupported compression is reported by language-localized human-readable
+    transfer syntax name (for example "JPEG 2000 Parte 2"/"JPEG 2000 Part 2",
+    JPEG-LS, RLE) plus the numeric UID when no name is known.
   - Patient identity inconsistency within a study compares non-empty
     PatientName, PatientID, PatientBirthDate and AccessionNumber values (and
     series UIDs appearing under multiple studies). Only the conflicting field
@@ -425,6 +427,19 @@ by topic rather than by chronology.
     single-image, colour/slice-only and unusable series are likewise excluded.
     The best candidate is `preferred_for_3d` and ordered deterministically by
     fewer spacing/duplicate issues, then series/study order.
+- Verdict levels and report layout:
+  - Top-level, per-study and per-series status uses three plain levels:
+    complete-as-far-as-can-be-known, usable-with-problems, and cannot-be-used.
+    Any known missing/irregular/duplicate slices, bad files, unsupported
+    compression, missing geometry, identity inconsistency, or DICOMDIR problem
+    on otherwise usable data yields usable-with-problems.
+  - HTML order is optimized for a non-expert phone reader: one-line disclaimer,
+    one-sentence verdict, what-is-wrong, what-to-do (ready-to-send request text
+    with a copy button), what-is-inside (one card per series with plain name
+    and thumbnail), collapsed technical details (UIDs, DICOMDIR, ZIP, counts),
+    then short disclaimers. Empty sections and zero counters are omitted.
+  - Series cards use plain names composed from modality and allow-listed body
+    part (for example "TAC de tórax" / "CT of the chest").
 - Output and privacy:
   - JSON is the source of truth; HTML is generated from the same report and
     embeds responsive CSS and per-series PNG thumbnails as data URIs with no
@@ -437,12 +452,14 @@ by topic rather than by chronology.
     text/paths (never identity values) and is available in both CLI and MCP
     server modes.
   - Both `--lang es` (default) and `--lang en` localize report prose, labels,
-    disclaimers, role/why-not messages and the ready-to-send request text.
-  - The report always says `completeness: "unknown"` and includes legal/
-    privacy/thumbnail/completeness disclaimers; it never claims the study is
-    complete and provides no medical interpretation. The request text asks the
-    issuing centre for a correct, complete copy listing the actual structural
-    problems without patient data.
+    categories, roles, statuses, plain series names, disclaimers, why-not
+    messages and the ready-to-send request text. Internal codes and other
+    language's strings are not emitted in human-facing values or messages.
+  - The report always carries the completeness caveat and short legal/privacy/
+    thumbnail disclaimers; it never claims the study is complete and provides
+    no medical interpretation. The request text asks the issuing centre for a
+    correct, complete copy listing the actual structural problems without
+    patient data.
 - MCP:
   - The read-only `doctor` tool accepts a confined folder or relative `.zip`
     path (or opaque folder id) plus `lang` (`es` default/`en`), applies the

@@ -116,13 +116,6 @@ impl Privacy {
         format!("2.25.{}", self.salted_hash(b"doctor-uid:", raw.as_bytes()))
     }
 
-    pub(crate) fn modality(&self, raw: &str) -> String {
-        if self.show_free_text || crate::mcp::privacy_valid_modality(raw) {
-            return raw.to_string();
-        }
-        "OT".to_string()
-    }
-
     pub(crate) fn body_part(&self, raw: Option<&str>) -> Option<String> {
         let raw = raw?;
         if self.show_free_text {
@@ -165,11 +158,15 @@ pub struct SummaryReport {
     pub non_dicom_count: usize,
     pub dicomdir_missing_count: usize,
     pub dicomdir_unreferenced_count: usize,
+    pub open_image_count: usize,
+    pub three_d_affected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Issue {
+    #[serde(skip_serializing)]
     pub code: String,
+    #[serde(skip_serializing)]
     pub severity: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +178,7 @@ pub struct FileIssue {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    #[serde(skip_serializing)]
     pub kind: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,7 +190,7 @@ pub struct MediaPathEntry {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing)]
     pub record_type: Option<String>,
 }
 
@@ -248,14 +246,21 @@ pub struct SeriesReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub what_it_is: String,
+    pub plain_name: String,
+    pub modality_label: String,
+    pub status: String,
     pub image_count: usize,
     pub readable_image_count: usize,
     pub file_count: usize,
     pub usable: bool,
     pub usable_reason: String,
     pub role: String,
+    #[serde(skip_serializing)]
+    pub role_code: String,
     pub use_for_3d: bool,
     pub preferred_for_3d: bool,
+    pub three_d_affected: bool,
+    pub three_d_impact: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_for_3d_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -286,6 +291,7 @@ pub struct StudyReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub what_it_is: String,
+    pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modality: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -316,6 +322,8 @@ pub struct DoctorReport {
     pub tool: String,
     pub schema_version: u32,
     pub language: String,
+    pub verdict: String,
+    pub verdict_level: String,
     pub input: InputReport,
     pub completeness: String,
     pub summary: SummaryReport,

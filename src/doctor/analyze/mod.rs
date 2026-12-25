@@ -14,14 +14,21 @@ use super::{
 
 mod dicomdir;
 mod failures;
+mod names;
 mod series;
+mod series_meta;
 
 use dicomdir::{audit_dicomdir, media_issues};
 use failures::{
     FailedRecord, classify_failure, failure_from_read_error, non_dicom_category, non_dicom_label,
     non_dicom_message,
 };
-use series::{build_series_reports, identity_field_label, study_body_part, study_modality};
+use names::{
+    body_part_label, non_dicom_category_label, open_images_clause, status_cannot, status_complete,
+    status_problems,
+};
+use series::{build_series_reports, study_body_part, study_modality_label};
+use series_meta::identity_field_label;
 
 pub(super) const MAX_IMAGE_BYTES: usize = MAX_DICOM_FILE_BYTES;
 
@@ -195,7 +202,7 @@ pub(crate) fn analyze_media(
             let category = non_dicom_category(&file.key, &prefix);
             if category != "other" {
                 non_dicom.push(NonDicomEntry {
-                    category: category.to_string(),
+                    category: non_dicom_category_label(category, lang),
                     label: non_dicom_label(lang, index),
                     message: non_dicom_message(category, lang),
                     file: privacy.file(&file.key),
@@ -219,7 +226,7 @@ pub(crate) fn analyze_media(
             let category = non_dicom_category(&file.key, &prefix);
             if category != "other" {
                 non_dicom.push(NonDicomEntry {
-                    category: category.to_string(),
+                    category: non_dicom_category_label(category, lang),
                     label: non_dicom_label(lang, index),
                     message: non_dicom_message(category, lang),
                     file: privacy.file(&file.key),
@@ -402,13 +409,16 @@ pub(crate) fn analyze_media(
                             .to_string(),
                         count: None,
                     });
+                    report.status = status_problems(lang).to_string();
                     if report.usable {
-                        report.usable_reason = lang
-                            .pick(
-                                "Utilizable para ver, pero la identificación de la serie es incoherente entre estudios.",
-                                "Usable for viewing, but series identification is inconsistent across studies.",
+                        report.usable_reason = format!(
+                            "{} {}",
+                            report.usable_reason,
+                            lang.pick(
+                                "La identificación de la serie es incoherente entre estudios.",
+                                "Series identification is inconsistent across studies.",
                             )
-                            .to_string();
+                        );
                     }
                 }
             }
@@ -418,35 +428,46 @@ pub(crate) fn analyze_media(
         let series_count = series_reports.len();
         let usable_series = series_reports.iter().filter(|series| series.usable).count();
         let usable = usable_series > 0;
-        let modality = study_modality(&series_reports);
+        let modality = study_modality_label(&series_reports);
         let body_part = study_body_part(&series_reports);
         let recommended: Vec<String> = series_reports
             .iter()
             .filter(|series| series.use_for_3d)
             .map(|series| series.series_id.clone())
             .collect();
-        let usable_reason = if series_count == 0 {
+        let study_has_problem_issues = study_issues
+            .iter()
+            .any(|issue| issue.severity == "error" || issue.severity == "warning");
+        let series_have_problems = series_reports.iter().any(|series| {
+            !series.usable
+                || series
+                    .issues
+                    .iter()
+                    .any(|issue| issue.severity == "error" || issue.severity == "warning")
+        });
+        let study_status = if !usable {
+            status_cannot(lang)
+        } else if usable_series < series_count || study_has_problem_issues || series_have_problems {
+            status_problems(lang)
+        } else {
+            status_complete(lang)
+        };
+        let usable_reason = if !usable {
             lang.pick(
                 "No se encontraron series utilizables en este estudio.",
                 "No usable series were found in this study.",
             )
             .to_string()
-        } else if usable_series == series_count {
+        } else if study_status == status_complete(lang) {
             lang.pick(
-                "Todas las series listadas son utilizables para ver.",
-                "All listed series are usable for viewing.",
-            )
-            .to_string()
-        } else if usable {
-            lang.pick(
-                "Algunas series son utilizables para ver, pero otras tienen problemas.",
-                "Some series are usable for viewing, but others have problems.",
+                "No se encontraron problemas en lo que se puede comprobar de este estudio.",
+                "No problems were found in what can be checked in this study.",
             )
             .to_string()
         } else {
             lang.pick(
-                "Ninguna serie de este estudio es utilizable.",
-                "No series in this study is usable.",
+                "El estudio se puede usar, pero tiene problemas; consulte la lista.",
+                "The study can be used, but has problems; see the list.",
             )
             .to_string()
         };
@@ -464,14 +485,17 @@ pub(crate) fn analyze_media(
                 image_count
             ),
         };
+        let study_body_part = privacy
+            .body_part(stored_study_body_part.as_deref().or(body_part.as_deref()))
+            .and_then(|part| body_part_label(lang, Some(&part)).map(Some).unwrap_or(None));
         study_reports.push(StudyReport {
             study_id,
             uid: raw_uid.as_deref().map(|uid| privacy.uid(uid)),
             description: privacy.free_text(study_description.as_deref()),
             what_it_is,
+            status: study_status.to_string(),
             modality,
-            body_part: privacy
-                .body_part(stored_study_body_part.as_deref().or(body_part.as_deref())),
+            body_part: study_body_part,
             image_count,
             series_count,
             usable,
@@ -530,40 +554,6 @@ pub(crate) fn analyze_media(
             .collect();
     }
 
-    let status = if study_reports.is_empty() {
-        "no_dicom_images"
-    } else if recommended_series.is_empty() && !study_reports.iter().any(|s| s.usable) {
-        "unusable"
-    } else if study_reports
-        .iter()
-        .flat_map(|study| &study.series)
-        .all(|series| series.usable)
-    {
-        "usable"
-    } else {
-        "partially_usable"
-    };
-    let headline = match (status, lang) {
-        ("no_dicom_images", Language::En) => "No DICOM images were found in the input.",
-        ("no_dicom_images", Language::Es) => "No se encontraron imágenes DICOM en el estudio.",
-        ("usable", Language::En) => {
-            "The study has usable series, but completeness cannot be determined."
-        }
-        ("usable", Language::Es) => {
-            "El estudio tiene series utilizables, pero la integridad no se puede determinar."
-        }
-        ("partially_usable", Language::En) => {
-            "The study has some usable series and some with problems."
-        }
-        ("partially_usable", Language::Es) => {
-            "El estudio tiene algunas series utilizables y otras con problemas."
-        }
-        ("unusable", Language::En) => "The study has no usable series.",
-        ("unusable", Language::Es) => "El estudio no tiene series utilizables.",
-        (_, Language::En) => "The study has problems; see the details.",
-        (_, Language::Es) => "El estudio tiene problemas; consulte los detalles.",
-    }
-    .to_string();
     let series_total: usize = study_reports.iter().map(|study| study.series.len()).sum();
     let usable_series_total: usize = study_reports
         .iter()
@@ -572,6 +562,11 @@ pub(crate) fn analyze_media(
         .count();
     let unusable_series_total = series_total.saturating_sub(usable_series_total);
     let image_file_count = study_reports.iter().map(|study| study.image_count).sum();
+    let open_image_count: usize = study_reports
+        .iter()
+        .flat_map(|study| &study.series)
+        .map(|series| series.readable_image_count)
+        .sum();
     let dicomdir_missing_count = dicomdir_report.as_ref().map_or(0, |dir| dir.missing_count);
     let dicomdir_unreferenced_count = dicomdir_report
         .as_ref()
@@ -589,6 +584,94 @@ pub(crate) fn analyze_media(
             count: None,
         });
     }
+    let any_usable = usable_series_total > 0;
+    let any_problem = study_reports.iter().any(|study| {
+        study.status != status_complete(lang)
+            || study
+                .issues
+                .iter()
+                .any(|issue| issue.severity == "error" || issue.severity == "warning")
+            || study.series.iter().any(|series| {
+                !series.usable
+                    || series.status != status_complete(lang)
+                    || series
+                        .issues
+                        .iter()
+                        .any(|issue| issue.severity == "error" || issue.severity == "warning")
+            })
+    }) || all_media_issues
+        .iter()
+        .any(|issue| issue.severity == "error" || issue.severity == "warning")
+        || global_issues
+            .iter()
+            .any(|issue| issue.severity == "error" || issue.severity == "warning")
+        || dicomdir_missing_count > 0
+        || dicomdir_unreferenced_count > 0;
+    let three_d_affected = study_reports.iter().any(|study| {
+        study
+            .series
+            .iter()
+            .any(|series| series.use_for_3d && series.three_d_affected)
+    });
+    let verdict_level = if !any_usable {
+        status_cannot(lang)
+    } else if any_problem {
+        status_problems(lang)
+    } else {
+        status_complete(lang)
+    }
+    .to_string();
+    let verdict = if !any_usable {
+        if image_file_count == 0 {
+            lang.pick(
+                "No se puede usar: no se encontraron imágenes DICOM que se puedan abrir en este estudio.",
+                "Cannot be used: no DICOM images that can be opened were found in this study.",
+            )
+            .to_string()
+        } else {
+            lang.pick(
+                "No se puede usar: no se encontró ninguna serie que se pueda abrir en este estudio.",
+                "Cannot be used: no series that can be opened was found in this study.",
+            )
+            .to_string()
+        }
+    } else if !any_problem {
+        lang.pick(
+            "Completo hasta donde se puede comprobar: no se encontraron problemas en lo que se puede revisar de este estudio (la integridad total no se puede confirmar).",
+            "Complete as far as can be known: no problems were found in what can be checked in this study (full completeness cannot be confirmed).",
+        )
+        .to_string()
+    } else {
+        let open_clause = open_images_clause(lang, open_image_count, image_file_count);
+        let mut sentence = match lang {
+            Language::Es => format!("Se puede usar, con problemas en este estudio: {open_clause}"),
+            Language::En => format!("Usable with problems in this study: {open_clause}"),
+        };
+        if unusable_series_total > 0 {
+            sentence.push_str(&match lang {
+                Language::Es => format!("; {unusable_series_total} serie(s) no se puede(n) usar"),
+                Language::En => format!("; {unusable_series_total} series cannot be used"),
+            });
+        }
+        if recommended_series.is_empty() {
+            sentence.push_str(match lang {
+                Language::Es => "; no hay ninguna serie adecuada para 3D",
+                Language::En => "; no series is suitable for 3D",
+            });
+        } else if three_d_affected {
+            sentence.push_str(match lang {
+                Language::Es => "; el trabajo en 3D se ve afectado",
+                Language::En => "; 3D work is affected",
+            });
+        } else {
+            sentence.push_str(match lang {
+                Language::Es => "; las series para 3D no parecen afectadas",
+                Language::En => "; 3D series do not appear to be affected",
+            });
+        }
+        sentence.push('.');
+        sentence
+    };
     let source = if privacy.show_free_text {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -596,9 +679,11 @@ pub(crate) fn analyze_media(
     } else {
         None
     };
-    let input_kind = match media.kind {
-        InputKind::Folder => "folder",
-        InputKind::Zip => "zip",
+    let input_kind = match (media.kind, lang) {
+        (InputKind::Folder, Language::Es) => "carpeta",
+        (InputKind::Folder, Language::En) => "folder",
+        (InputKind::Zip, Language::Es) => "ZIP",
+        (InputKind::Zip, Language::En) => "zip",
     };
     let media_report = MediaReport {
         kind: input_kind.to_string(),
@@ -613,15 +698,17 @@ pub(crate) fn analyze_media(
         tool: "voxel-doctor".to_string(),
         schema_version: 1,
         language: lang.code().to_string(),
+        verdict: verdict.clone(),
+        verdict_level: verdict_level.clone(),
         input: InputReport {
             kind: input_kind.to_string(),
             file_count: media.files.len(),
             source,
         },
-        completeness: "unknown".to_string(),
+        completeness: lang.pick("no se puede determinar", "unknown").to_string(),
         summary: SummaryReport {
-            status: status.to_string(),
-            headline,
+            status: verdict_level,
+            headline: verdict,
             study_count: study_reports.len(),
             series_count: series_total,
             image_file_count,
@@ -631,6 +718,8 @@ pub(crate) fn analyze_media(
             non_dicom_count: non_dicom.len(),
             dicomdir_missing_count,
             dicomdir_unreferenced_count,
+            open_image_count,
+            three_d_affected,
         },
         media: media_report,
         non_dicom,

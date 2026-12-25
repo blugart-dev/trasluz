@@ -203,19 +203,19 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
     assert!(
         series
             .iter()
-            .any(|entry| entry["role"] == "localizer" && entry["use_for_3d"] == false),
+            .any(|entry| entry["role"] == "Localizer" && entry["use_for_3d"] == false),
         "localizer classification missing: {series:?}"
     );
     assert!(
         series
             .iter()
-            .any(|entry| entry["role"] == "derived" && entry["use_for_3d"] == false),
+            .any(|entry| entry["role"] == "Derived series" && entry["use_for_3d"] == false),
         "derived classification missing: {series:?}"
     );
     assert!(
         series
             .iter()
-            .any(|entry| entry["role"] == "single_image" && entry["use_for_3d"] == false),
+            .any(|entry| entry["role"] == "Single image" && entry["use_for_3d"] == false),
         "single image classification missing: {series:?}"
     );
     assert!(
@@ -237,11 +237,13 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
         "truncated/corrupt signal missing: {series:?}"
     );
     assert!(
-        json["non_dicom"]
-            .as_array()
-            .is_some_and(|items| ["viewer_executable", "pdf", "jpeg"]
-                .iter()
-                .all(|kind| { items.iter().any(|item| item["category"] == *kind) })),
+        json["non_dicom"].as_array().is_some_and(|items| [
+            "viewer or executable",
+            "PDF document",
+            "JPEG image"
+        ]
+        .iter()
+        .all(|kind| { items.iter().any(|item| item["category"] == *kind) })),
         "non-DICOM categories missing: {}",
         json["non_dicom"]
     );
@@ -293,7 +295,11 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
         html.to_lowercase().contains("burned-in"),
         "thumbnail warning missing in HTML"
     );
-    assert!(!html.contains("<script>"), "HTML must escape free text");
+    assert!(
+        !html.contains("<script>alert"),
+        "HTML must escape free text"
+    );
+    assert!(html.contains("copy-request"), "copy button missing");
     assert!(
         !html.contains("http://") && !html.contains("https://"),
         "HTML must be self-contained"
@@ -460,7 +466,7 @@ fn doctor_recommends_clean_3d_and_reports_spacing_and_duplicates() {
         .iter()
         .find(|entry| entry["uid"] == "1.2.3.60.1")
         .unwrap();
-    assert_eq!(clean["role"], "primary_volume", "{clean:?}");
+    assert_eq!(clean["role"], "3D volume", "{clean:?}");
     assert_eq!(clean["use_for_3d"], true, "{clean:?}");
     assert_eq!(clean["preferred_for_3d"], true, "{clean:?}");
     assert_eq!(clean["usable"], true);
@@ -481,7 +487,7 @@ fn doctor_recommends_clean_3d_and_reports_spacing_and_duplicates() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|issue| issue["code"] == "missing_slices")
+            .any(|issue| issue["message"].as_str().unwrap_or("").contains("missing"))
     );
     let irregular = series
         .iter()

@@ -31,10 +31,6 @@ pub(crate) fn privacy_valid_uid(value: &str) -> bool {
     presentation::is_valid_dicom_uid(value)
 }
 
-pub(crate) fn privacy_valid_modality(value: &str) -> bool {
-    presentation::is_valid_modality_code(value)
-}
-
 const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
     ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];

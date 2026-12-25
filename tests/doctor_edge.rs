@@ -51,8 +51,7 @@ fn doctor_reports_zip_method_and_short_truncated_dicom() {
     assert!(
         problems
             .iter()
-            .any(|issue| issue["code"] == "zip_unsupported_compression"
-                && issue["message"].as_str().unwrap_or("").contains("BZIP2")),
+            .any(|issue| issue["message"].as_str().unwrap_or("").contains("BZIP2")),
         "{problems:?}"
     );
     assert_eq!(json["studies"].as_array().unwrap().len(), 1);
@@ -72,7 +71,11 @@ fn doctor_reports_zip_method_and_short_truncated_dicom() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|issue| issue["code"] == "truncated"),
+            .any(|issue| issue["message"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("truncated")),
         "{}",
         json["issues"]
     );
@@ -122,6 +125,6 @@ fn doctor_mcp_accepts_zip_under_root_without_leaking_name() {
     let payload = common::mcp::content_json(&result);
     assert_eq!(payload["input"]["kind"], "zip");
     assert_eq!(payload["studies"].as_array().unwrap().len(), 1);
-    assert_eq!(payload["non_dicom"][0]["category"], "pdf");
+    assert_eq!(payload["non_dicom"][0]["category"], "PDF document");
     session.finish();
 }

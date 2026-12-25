@@ -180,8 +180,14 @@ JSON; HTML is written only after the input was checked successfully.
 
 The report includes, per study and series:
 
-- what the series is (modality, dimensions, spacing, image/file count), whether
-  it is usable and why in plain words;
+- a three-level verdict: **complete as far as can be known** / **usable with
+  problems** / **cannot be used**. A few truncated/bad files or missing slices
+  make a series or study "usable with problems" rather than unusable; the report
+  says how many images still open and whether 3D work is affected;
+- a plain-language series name such as "TAC de tórax" / "CT of the chest"
+  derived from modality and allow-listed body part;
+- what the series is (dimensions, spacing, image/file count), and why it is
+  usable or not in plain words;
 - missing slices between observed positions, dropped identical duplicate
   slices, irregular/non-uniform spacing, refused duplicate positions,
   truncated/corrupt files, unsupported compression by name, images without
@@ -191,7 +197,7 @@ The report includes, per study and series:
   without ever printing the identity values;
 - non-DICOM content: viewer/executable files, PDFs and JPEGs (other stray
   files are ignored by the doctor report);
-- a 3D recommendation: `primary_volume` series are marked `use_for_3d` with
+- a 3D recommendation: primary-volume series are marked `use_for_3d` with
   the best candidate marked `preferred_for_3d`; localizer/scout, derived,
   single-image, colour/slice-only and unusable series are explained;
 - a ready-to-send request text for the issuing centre listing the problems
@@ -199,14 +205,22 @@ The report includes, per study and series:
 - a per-series preview thumbnail embedded as a PNG data URI and a warning that
   thumbnails may contain burned-in text.
 
-The report always states `completeness: "unknown"` and explains that missing
-slices outside the observed range cannot be detected from a copy alone. It is
-not a medical device and gives no medical interpretation.
+The HTML report is ordered for a worried non-expert on a phone: a one-line
+disclaimer at the top, the verdict in one plain sentence, "what is wrong",
+"what to do" with the ready-to-send request and a copy button, "what is inside"
+with one card per series (thumbnail plus plain name), then collapsed "technical
+details" (UIDs, DICOMDIR, ZIP, counts), and short disclaimers at the end. Empty
+sections and zero counters are not rendered. The JSON always states that
+completeness cannot be determined (`"unknown"` in English, `"no se puede
+determinar"` in Spanish); HTML and JSON localize values and prose for the
+chosen language rather than exposing internal codes. It is not a medical device
+and gives no medical interpretation.
 
 Privacy defaults match the MCP server's allow-list: descriptions, file names,
 paths, raw DICOMDIR references, invalid UIDs/modalities and raw parser details
 are omitted by default; valid DICOM UIDs/modality codes and allow-listed body
-parts remain visible. Patient identity values are never emitted, even with
+parts remain visible in the collapsed technical details (body parts are shown
+with plain-language names). Patient identity values are never emitted, even with
 `--show-free-text` (aliases `--expose-free-text`, `--allow-free-text`,
 `--include-free-text`, `--free-text`, `--show-real-text`,
 `--show-private-text`, `--show-paths`), which shows the other free text and
