@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::error::Error;
 
-use super::decode::{decode_frames, decode_selected_compact_frames};
+use super::decode::{decode_compact_frames, decode_frames};
 use super::mosaic::{expand_mosaic_frames, extract_mosaic_tile};
 use super::pixel_data::parse_dataset;
 use super::primitives::{
@@ -373,6 +373,23 @@ pub(crate) fn parse_selected_frames_with(
     requested: &[usize],
     reading: Reading,
 ) -> Result<(DicomImage, CompactDecodedFrames), Error> {
+    let mut frames = Vec::with_capacity(requested.len());
+    let image = read_frames(data, requested, reading, |frame, samples| {
+        frames.push((frame, samples?));
+        Ok(())
+    })?;
+    Ok((image, frames))
+}
+
+/// Gives each frame of `requested`, in increasing order, to `emit`, or why it
+/// could not be read: those next to it may be fine. An error of `emit` stops
+/// it. With no frames requested, it only reads the rest of the file.
+pub(crate) fn read_frames(
+    data: &[u8],
+    requested: &[usize],
+    reading: Reading,
+    mut emit: impl FnMut(usize, Result<Vec<u16>, Error>) -> Result<(), Error>,
+) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
     let mut parsed = parse_part10_fields(data, memory_budget_bytes)?;
     if reading.lenient {
@@ -411,43 +428,36 @@ pub(crate) fn parse_selected_frames_with(
         "selected frames",
     )?;
     let image = validated.metadata_image();
-    let frames = if let Some(spec) = &validated.mosaic {
-        let stored = decode_selected_compact_frames(&validated, dataset, &[0])?;
-        let source = stored
-            .first()
-            .map(|(_, samples)| samples.as_slice())
-            .ok_or_else(|| parse_error("mosaic stored frame was not decoded"))?;
-        let mut frames = Vec::with_capacity(sorted.len());
-        for &slice_index in &sorted {
-            frames.push((
-                slice_index,
-                extract_mosaic_tile(source, validated.cols, spec, slice_index)?,
-            ));
-        }
-        frames
-    } else {
-        decode_selected_compact_frames(&validated, dataset, &sorted)?
+    if sorted.is_empty() {
+        return Ok(image);
+    }
+    let Some(spec) = &validated.mosaic else {
+        decode_compact_frames(&validated, dataset, &sorted, emit)?;
+        return Ok(image);
     };
-    Ok((image, frames))
+    decode_compact_frames(&validated, dataset, &[0], |_, source| {
+        let source = source?;
+        for &slice_index in &sorted {
+            emit(
+                slice_index,
+                extract_mosaic_tile(&source, validated.cols, spec, slice_index),
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(image)
 }
 
 /// Parse and validate DICOM metadata and pixel-payload structure without
 /// decoding pixel samples. The returned image has an empty `frames` vector.
 pub(crate) fn parse_dicom_metadata(data: &[u8]) -> Result<DicomImage, Error> {
-    parse_metadata_with(data, Reading::STRICT)
-}
-
-pub(crate) fn parse_metadata_with(data: &[u8], reading: Reading) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
-    let mut parsed = parse_part10_fields(data, memory_budget_bytes)?;
-    if reading.lenient {
-        repair(&mut parsed.fields, parsed.transfer_syntax);
-    }
+    let parsed = parse_part10_fields(data, memory_budget_bytes)?;
     let validated = validate_image_fields(
         parsed.transfer_syntax,
         parsed.fields,
         true,
-        reading.geometry,
+        Geometry::Required,
         memory_budget_bytes,
         parsed.dataset.as_ref(),
     )?;

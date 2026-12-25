@@ -14,7 +14,7 @@ use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
-use super::scan::{PreviewSource, frame_memory};
+use super::scan::{Frames, PreviewSource, frame_memory};
 
 /// Slice positions are written with few decimals and some scanners jitter by
 /// a few hundredths of a millimetre. Gaps this close to the nominal one, as a
@@ -107,7 +107,7 @@ impl Role {
 pub(super) struct ParsedImage {
     pub(super) file_index: usize,
     pub(super) image: DicomImage,
-    pub(super) blank_frames: Vec<usize>,
+    pub(super) frames: Frames,
     pub(super) zeros: Option<Zeros>,
     pub(super) irregularities: Vec<Irregularity>,
 }
@@ -459,6 +459,28 @@ fn lost_data_issue(lang: Language, lost: usize) -> Option<Issue> {
                 (
                     "1 image opens, but seems to have lost a part: there is a gap in its data.",
                     "{} images open, but seem to have lost a part: there are gaps in their data.",
+                ),
+            ),
+        )
+    })
+}
+
+fn corrupt_frames_issue(lang: Language, corrupt: usize) -> Option<Issue> {
+    (corrupt > 0).then(|| {
+        Issue::counted(
+            "corrupt_frames",
+            Severity::Defect,
+            corrupt,
+            sentence(
+                lang,
+                corrupt,
+                (
+                    "1 imagen está dañada y no se puede abrir; las demás de su archivo sí se abren.",
+                    "{} imágenes están dañadas y no se pueden abrir; las demás de sus archivos sí se abren.",
+                ),
+                (
+                    "1 image is corrupt and cannot be opened; the others in its file do open.",
+                    "{} images are corrupt and cannot be opened; the others in their files do open.",
                 ),
             ),
         )
@@ -895,19 +917,34 @@ fn build_report(
     let mut files: Vec<usize> = stack.slices.iter().map(|&(at, _)| at).collect();
     files.sort_unstable();
     files.dedup();
-    let readable = stack.slices.len();
-    let total = readable + failed.len();
-    let lost = slices_with_lost_data(draft, &stack);
-    let blank_slices: Vec<bool> = stack
-        .slices
+    let corrupt: BTreeSet<usize> = (0..stack.slices.len())
+        .filter(|&slice| {
+            let (at, frame) = stack.slices[slice];
+            draft.parsed[at]
+                .frames
+                .corrupt
+                .binary_search(&frame)
+                .is_ok()
+        })
+        .collect();
+    let readable = stack.slices.len() - corrupt.len();
+    let not_open = failed.len() + corrupt.len();
+    let total = readable + not_open;
+    let mut lost = slices_with_lost_data(draft, &stack);
+    lost.retain(|slice| !corrupt.contains(slice));
+    let open: Vec<usize> = (0..stack.slices.len())
+        .filter(|slice| !corrupt.contains(slice))
+        .collect();
+    let blank_slices: Vec<bool> = open
         .iter()
-        .enumerate()
-        .map(|(slice, (at, frame))| {
-            draft.parsed[*at].blank_frames.contains(frame) && !lost.contains(&slice)
+        .map(|slice| {
+            let (at, frame) = stack.slices[*slice];
+            draft.parsed[at].frames.blank.binary_search(&frame).is_ok() && !lost.contains(slice)
         })
         .collect();
     let blank = blank_slices.iter().filter(|blank| **blank).count();
     let mut issues = failure_issues(failed, lang, privacy);
+    issues.extend(corrupt_frames_issue(lang, corrupt.len()));
     issues.extend(lost_data_issue(lang, lost.len()));
     issues.extend(blank_issue(
         lang,
@@ -930,12 +967,7 @@ fn build_report(
     let use_for_3d = role == Role::Volume;
     let without_position = files.iter().any(|&at| !draft.parsed[at].image.has_geometry);
     let (three_d_affected, impact) = if use_for_3d {
-        three_d_impact(
-            lang,
-            &issues,
-            failed.len(),
-            spacing_mm.map_or(0.0, |mm| mm[0]),
-        )
+        three_d_impact(lang, &issues, not_open, spacing_mm.map_or(0.0, |mm| mm[0]))
     } else {
         (false, role.why_not_3d(lang).to_string())
     };
@@ -962,6 +994,23 @@ fn build_report(
         );
         let key = &context.media.files[index].key;
         file_issue(lang, privacy, index, key, message)
+    });
+    let mut corrupt: Vec<usize> = corrupt.iter().map(|&slice| stack.slices[slice].0).collect();
+    corrupt.sort_unstable();
+    corrupt.dedup();
+    let files_with_corrupt_frames = corrupt.iter().map(|&at| {
+        let index = draft.parsed[at].file_index;
+        let message = lang.pick(
+            "Una parte de sus imágenes está dañada.",
+            "Some of its images are corrupt.",
+        );
+        file_issue(
+            lang,
+            privacy,
+            index,
+            &context.media.files[index].key,
+            message,
+        )
     });
     let first = files.first().map(|&at| &draft.parsed[at].image);
     let failed_as = |kinds: &[FailKind]| {
@@ -1014,7 +1063,8 @@ fn build_report(
         missing_slices: issue_count("missing_slices"),
         duplicate_slices: issue_count("duplicate_slices"),
         irregular_spacing: issues.iter().any(|issue| issue.code == "irregular_spacing"),
-        truncated_or_corrupt_files: failed_as(&[FailKind::Truncated, FailKind::Corrupt]),
+        truncated_or_corrupt_files: failed_as(&[FailKind::Truncated, FailKind::Corrupt])
+            + corrupt.len(),
         unsupported_compression: compressions,
         images_without_geometry: if without_position { readable } else { 0 },
         issues,
@@ -1024,6 +1074,7 @@ fn build_report(
                 let key = &context.media.files[record.file_index].key;
                 record.file_issue(lang, privacy, key)
             })
+            .chain(files_with_corrupt_frames)
             .chain(files_with_lost_data)
             .collect(),
         thumbnail_data_uri: None,
@@ -1035,7 +1086,7 @@ fn build_report(
             slices: slices_to_try(readable)
                 .into_iter()
                 .map(|slice| {
-                    let (at, frame) = stack.slices[slice];
+                    let (at, frame) = stack.slices[open[slice]];
                     (draft.parsed[at].file_index, frame)
                 })
                 .collect(),

@@ -300,30 +300,17 @@ fn decode_grouped_frame(
     })
 }
 
+/// Gives each frame of `requested` to `emit`, or why it could not be read.
 pub(crate) fn decode_rle_frames(
     info: &RleInfo,
     bot: &[u8],
     fragments: &[EncapsulatedFragment],
-) -> Result<Vec<Vec<i32>>, Error> {
-    let grouped = group_fragments(info.frames, bot, fragments)?;
-    (0..info.frames)
-        .map(|index| decode_grouped_frame(&grouped, index, info))
-        .collect()
-}
-
-pub(crate) fn decode_rle_frames_selected<F>(
-    info: &RleInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
     requested: &[usize],
-    mut emit: F,
-) -> Result<(), Error>
-where
-    F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
-{
+    mut emit: impl FnMut(usize, Result<Vec<i32>, Error>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let grouped = group_fragments(info.frames, bot, fragments)?;
     for &index in requested {
-        emit(index, decode_grouped_frame(&grouped, index, info)?)?;
+        emit(index, decode_grouped_frame(&grouped, index, info))?;
     }
     Ok(())
 }

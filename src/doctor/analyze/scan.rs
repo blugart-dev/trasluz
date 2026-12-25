@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use crate::dicom::{
     DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, Geometry, Irregularity, Reading,
-    TransferSyntax, configured_decode_memory_budget, irregularities, parse_metadata_with,
-    parse_selected_frames_with, scan_dicom_summary, starts_with_data_set,
+    TransferSyntax, configured_decode_memory_budget, irregularities, read_frames,
+    scan_dicom_summary, starts_with_data_set,
 };
 use crate::doctor::media::{MediaInput, ReadError};
 use crate::doctor::thumbnail::preview;
@@ -19,8 +19,6 @@ use super::failures::{FailKind, FailedRecord, is_no_geometry_error};
 use super::files::has_dicom_extension;
 use super::lost::{Zeros, inspect};
 
-/// Frames of a large multi-frame file are decoded in batches of this size.
-const DECODE_BATCH_BYTES: usize = 256 * 1024 * 1024;
 /// File contents held at once by all workers together.
 const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 /// What all decoders together hold at once: coefficients, samples and pixels.
@@ -34,14 +32,22 @@ const MAX_FLAT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub(super) enum Content {
     Image {
         image: Box<DicomImage>,
-        /// Frames where every pixel has the same value.
-        blank_frames: Vec<usize>,
+        frames: Frames,
         zeros: Option<Zeros>,
         irregularities: Vec<Irregularity>,
     },
     Failed(Box<FailedRecord>),
     /// Not DICOM; the first bytes say what it is.
     Other(Vec<u8>),
+}
+
+/// What was seen in the pixels.
+#[derive(Debug, Default)]
+pub(super) struct Frames {
+    /// Those where every pixel has the same value.
+    pub(super) blank: Vec<usize>,
+    /// Those that cannot be read, although others of the file can.
+    pub(super) corrupt: Vec<usize>,
 }
 
 /// Lets workers in while their total stays under a limit. One is always
@@ -162,29 +168,33 @@ impl Limits {
     }
 }
 
-/// Decodes every frame and returns the ones that are a single flat value.
-fn decode_all(
-    bytes: &[u8],
-    image: &DicomImage,
-    reading: Reading,
-    batch_bytes: usize,
-) -> Result<Vec<usize>, Error> {
-    let frames: Vec<usize> = (0..image.number_of_frames.max(1)).collect();
+/// Decodes every frame, one at a time.
+fn decode_all(bytes: &[u8], image: &DicomImage, reading: Reading) -> Result<Frames, Error> {
+    let all: Vec<usize> = (0..image.number_of_frames.max(1)).collect();
     let channels = if image.is_color() { 3 } else { 1 };
-    let mut blank = Vec::new();
-    for batch in frames.chunks((batch_bytes / frame_bytes(image)).max(1)) {
-        let (_, decoded) = parse_selected_frames_with(bytes, batch, reading)?;
-        blank.extend(
-            decoded
-                .iter()
+    let mut frames = Frames::default();
+    let mut first_error = None;
+    read_frames(bytes, &all, reading, |frame, samples| {
+        match samples {
+            Ok(samples) => {
                 // As long as it is equal to itself one pixel later.
-                .filter(|(_, samples)| {
-                    samples.get(channels..) == samples.get(..samples.len().saturating_sub(channels))
-                })
-                .map(|(frame, _)| *frame),
-        );
+                let shifted = samples.len().saturating_sub(channels);
+                if samples.get(channels..) == samples.get(..shifted) {
+                    frames.blank.push(frame);
+                }
+            }
+            Err(error @ Error::Parse(_)) if !error.is_over_limit() => {
+                frames.corrupt.push(frame);
+                first_error.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    })?;
+    match first_error {
+        Some(error) if frames.corrupt.len() == all.len() => Err(error),
+        _ => Ok(frames),
     }
-    Ok(blank)
 }
 
 /// Metadata in the strictest way that works: with geometry if the file has
@@ -193,7 +203,9 @@ fn parse_metadata(bytes: &[u8]) -> Result<(DicomImage, Reading), Error> {
     let read = |lenient| {
         let read = |geometry| {
             let reading = Reading { geometry, lenient };
-            parse_metadata_with(bytes, reading).map(|image| (image, reading))
+            // The pixels come later, frame by frame.
+            let image = read_frames(bytes, &[], reading, |_, _| Ok(()))?;
+            Ok((image, reading))
         };
         match read(Geometry::Required) {
             Err(error) if is_no_geometry_error(&error) => read(Geometry::Ignored),
@@ -234,13 +246,20 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
     let decoded = parse_metadata(&bytes).and_then(|(image, reading)| {
         let total = frame_bytes(&image).saturating_mul(image.number_of_frames.max(1));
         limits.admit(total, media.stored_size(file))?;
-        let batch = DECODE_BATCH_BYTES.min(limits.decoding.limit);
-        let memory = total.min(batch).saturating_add(frame_memory(&image));
-        let _pixel_permit = limits.decoding.enter(memory);
-        decode_all(&bytes, &image, reading, batch).map(|blank| (image, reading, blank))
+        // A mosaic is one large frame that holds all the others. They are
+        // grey, and what a grey image says of itself does not tell them apart.
+        let pixels = if image.is_color() {
+            frame_bytes(&image)
+        } else {
+            total
+        };
+        let _pixel_permit = limits
+            .decoding
+            .enter(pixels.saturating_add(frame_memory(&image)));
+        decode_all(&bytes, &image, reading).map(|frames| (image, reading, frames))
     });
     match decoded {
-        Ok((image, reading, blank_frames)) => Content::Image {
+        Ok((image, reading, frames)) => Content::Image {
             irregularities: {
                 let mut found = Vec::new();
                 if headerless {
@@ -253,7 +272,7 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
             },
             zeros: inspect(&bytes, image.transfer_syntax.is_compressed()),
             image: Box::new(image),
-            blank_frames,
+            frames,
         },
         Err(error) => {
             let summary = scan_dicom_summary(&bytes).unwrap_or_default();

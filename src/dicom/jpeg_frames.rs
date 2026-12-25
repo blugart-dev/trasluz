@@ -155,14 +155,14 @@ impl JpegInfo {
         Ok(starts)
     }
 
-    /// Reads the frames of `requested`, in increasing order, and gives their
-    /// samples to `emit`.
+    /// Reads the frames of `requested`, in increasing order, and gives each one
+    /// to `emit`, or why it could not be read.
     pub(crate) fn decode(
         &self,
         bot: &[u8],
         fragments: &[EncapsulatedFragment],
         requested: &[usize],
-        emit: impl FnMut(usize, Vec<i32>) -> Result<(), Error>,
+        emit: impl FnMut(usize, Result<Vec<i32>, Error>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.read(bot, fragments, requested, true, emit)
     }
@@ -174,7 +174,9 @@ impl JpegInfo {
         fragments: &[EncapsulatedFragment],
     ) -> Result<(), Error> {
         let all: Vec<usize> = (0..self.frames).collect();
-        self.read(bot, fragments, &all, false, |_, _| Ok(()))
+        self.read(bot, fragments, &all, false, |_, samples| {
+            samples.map(|_| ())
+        })
     }
 
     fn read(
@@ -183,7 +185,7 @@ impl JpegInfo {
         fragments: &[EncapsulatedFragment],
         requested: &[usize],
         decode: bool,
-        mut emit: impl FnMut(usize, Vec<i32>) -> Result<(), Error>,
+        mut emit: impl FnMut(usize, Result<Vec<i32>, Error>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if let Some(&bad) = requested.iter().find(|&&frame| frame >= self.frames) {
             return Err(self.error(format!(
@@ -194,16 +196,14 @@ impl JpegInfo {
         if let Some(frames) = self.split(bot, fragments)? {
             for &frame in requested {
                 let data = concat(&fragments[frames[frame].clone()]);
-                let (samples, end) = self
-                    .stream(&data, 0, decode)
-                    .map_err(|error| self.in_frame(frame, error))?;
-                if !only_padding(&data[end..]) {
-                    return Err(self.in_frame(
-                        frame,
-                        self.error("trailing data or extra JPEG frame after EOI"),
-                    ));
-                }
-                emit(frame, samples)?;
+                let samples = self.stream(&data, 0, decode).and_then(|(samples, end)| {
+                    if only_padding(&data[end..]) {
+                        Ok(samples)
+                    } else {
+                        Err(self.error("trailing data or extra JPEG frame after EOI"))
+                    }
+                });
+                emit(frame, samples.map_err(|error| self.in_frame(frame, error)))?;
             }
             return Ok(());
         }
@@ -215,12 +215,17 @@ impl JpegInfo {
                 pos += 1;
             }
             let is_wanted = wanted.next_if_eq(&frame).is_some();
-            let (samples, end) = self
-                .stream(&data, pos, decode && is_wanted)
-                .map_err(|error| self.in_frame(frame, error))?;
+            let result = self.stream(&data, pos, decode && is_wanted);
+            // Without the pixels of this one, the next may still be found.
+            let end = match &result {
+                Ok((_, end)) => Ok(*end),
+                Err(_) => self.stream(&data, pos, false).map(|(_, end)| end),
+            };
             if is_wanted {
-                emit(frame, samples)?;
+                let samples = result.map(|(samples, _)| samples);
+                emit(frame, samples.map_err(|error| self.in_frame(frame, error)))?;
             }
+            let end = end.map_err(|error| self.in_frame(frame, error))?;
             pos = end;
         }
         if !only_padding(&data[pos..]) {

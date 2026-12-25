@@ -181,6 +181,10 @@ fn general_message(lang: Language, issue: &Issue) -> String {
         ),
         "truncated_files" => lang.pick("hay imágenes cortadas.", "there are truncated images."),
         "corrupt_files" => lang.pick("hay imágenes dañadas.", "there are corrupt images."),
+        "corrupt_frames" => lang.pick(
+            "hay imágenes dañadas; las demás de sus archivos se abren.",
+            "there are corrupt images; the others in their files open.",
+        ),
         "unreadable_files" => lang.pick(
             "hay archivos que no se pueden leer.",
             "there are files that cannot be read.",

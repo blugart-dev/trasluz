@@ -19,8 +19,8 @@ mod types;
 mod validate;
 
 pub(crate) use api::{
-    extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames, parse_metadata_with,
-    parse_selected_frames_with,
+    extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames,
+    parse_selected_frames_with, read_frames,
 };
 pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
 pub(crate) use charset::is_unknown_character;

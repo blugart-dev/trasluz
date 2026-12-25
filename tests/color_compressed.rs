@@ -144,8 +144,36 @@ fn doctor_checks_every_frame_of_a_compressed_cine() {
         }
         spec.stored = Stored::Fragments(offsets(&encoded), encoded);
         dir.write("CINE", &spec.bytes());
-        assert_defect(&doctor(dir.path()), "corrupt_files");
+        let json = doctor(dir.path());
+        assert_corrupt_frames(&json, 1, 11);
     }
+
+    // With none that opens, it is the file that is damaged.
+    let mut spec = spec.clone();
+    let encoded: Vec<Vec<u8>> = encoded.iter().map(|frame| frame[..300].to_vec()).collect();
+    spec.stored = Stored::Fragments(offsets(&encoded), encoded);
+    dir.write("CINE", &spec.bytes());
+    let json = doctor(dir.path());
+    assert_defect(&json, "corrupt_files");
+    assert_eq!(json["verdict_code"], "unusable");
+}
+
+#[track_caller]
+fn assert_corrupt_frames(json: &serde_json::Value, corrupt: usize, open: usize) {
+    assert_defect(json, "corrupt_frames");
+    assert_eq!(problems(json).len(), 1, "{:?}", problems(json));
+    assert_eq!(json["verdict_code"], "problem");
+    assert_eq!(json["summary"]["open_image_count"], open);
+    let series = &json["studies"][0]["series"][0];
+    assert_eq!(series["readable_image_count"], open);
+    assert_eq!(series["image_count"], open + corrupt);
+    assert_eq!(series["file_issues"].as_array().map(Vec::len), Some(1));
+    assert!(series["thumbnail_data_uri"].is_string());
+    let verdict = json["verdict"].as_str().expect("a verdict");
+    assert!(
+        verdict.contains(&format!("{open} de {}", open + corrupt)),
+        "{verdict}"
+    );
 }
 
 // JPEG and JPEG-LS: streams of other encoders with the pixels of other
@@ -330,29 +358,68 @@ fn any_frame_of_a_compressed_cine_can_be_read() {
 
 #[test]
 fn doctor_checks_colour_jpeg() {
-    for name in ["dct_420_rgb", "lossless_1", "jls_ilv2_near0"] {
+    for name in ["jls_ilv0_near0", "lossless_1", "jls_ilv2_near0"] {
         let vector = Vector::named(name);
         let streams = vec![pad_even(vector.stream.clone(), 0); 6];
         let mut spec = vector.spec(streams.clone());
         let dir = TempDir::new("color-jpeg-doctor");
         dir.write("CINE", &spec.bytes());
         let json = doctor(dir.path());
-        assert_eq!(json["verdict_code"], "ok", "{name}: {}", json["verdict"]);
-        assert!(!asks_for_another_copy(&json));
+        assert_healthy(&json);
         assert_eq!(json["summary"]["open_image_count"], 6, "{name}");
         assert!(json["studies"][0]["series"][0]["thumbnail_data_uri"].is_string());
 
+        // The middle one, from which the preview would come.
         let mut streams = streams;
-        streams[4].truncate(400);
-        spec.stored = Stored::Fragments(offsets(&streams), streams);
-        dir.write("CINE", &spec.bytes());
-        let json = doctor(dir.path());
-        assert!(
-            problems(&json)
-                .iter()
-                .any(|code| code == "defect truncated_files" || code == "defect corrupt_files"),
-            "{name}: {:?}",
-            problems(&json)
-        );
+        streams[3].truncate(400);
+        for bot in [offsets(&streams), Vec::new()] {
+            spec.stored = Stored::Fragments(bot, streams.clone());
+            dir.write("CINE", &spec.bytes());
+            assert_corrupt_frames(&doctor(dir.path()), 1, 5);
+        }
     }
+}
+
+/// The usual compression of colour pictures is not a problem, only worth
+/// knowing.
+#[test]
+fn lossy_colour_is_not_a_problem() {
+    let vector = Vector::named("dct_420_rgb");
+    let spec = vector.spec(vec![vector.stream.clone(); 3]);
+    let dir = TempDir::new("color-jpeg-lossy");
+    dir.write("CINE", &spec.bytes());
+    let json = doctor(dir.path());
+    assert_eq!(json["verdict_code"], "ok", "{}", json["verdict"]);
+    assert_eq!(problems(&json), ["info lossy_compression"]);
+    assert!(!asks_for_another_copy(&json));
+}
+
+/// Without offsets and with several fragments per frame, only the streams
+/// tell where each frame ends.
+#[test]
+fn a_damaged_frame_does_not_hide_the_next_ones() {
+    let vector = Vector::named("lossless_1");
+    let mut damaged = vector.stream.clone();
+    // Codes that do not exist, without the bytes that would end the scan.
+    let scan = damaged
+        .windows(2)
+        .position(|pair| pair == [0xFF, 0xDA])
+        .expect("a scan");
+    let end = damaged.len() - 40;
+    for pair in damaged[scan + 40..end].as_chunks_mut::<2>().0 {
+        pair.copy_from_slice(&[0xFF, 0]);
+    }
+    let fragments: Vec<Vec<u8>> = [&vector.stream, &damaged, &vector.stream]
+        .into_iter()
+        .flat_map(|stream| {
+            let stream = pad_even(stream.clone(), 0);
+            let (a, b) = stream.split_at(300);
+            [a.to_vec(), b.to_vec()]
+        })
+        .collect();
+    let mut spec = vector.spec(vec![Vec::new(); 3]);
+    spec.stored = Stored::Fragments(Vec::new(), fragments);
+    let dir = TempDir::new("color-jpeg-next");
+    dir.write("CINE", &spec.bytes());
+    assert_corrupt_frames(&doctor(dir.path()), 1, 2);
 }

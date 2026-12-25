@@ -516,13 +516,13 @@ pub(crate) fn analyze_media(
         match content {
             Content::Image {
                 image,
-                blank_frames,
+                frames,
                 zeros,
                 irregularities,
             } => images.push(ParsedImage {
                 file_index,
                 image: *image,
-                blank_frames,
+                frames,
                 zeros,
                 irregularities,
             }),
@@ -534,7 +534,8 @@ pub(crate) fn analyze_media(
         .into_iter()
         .partition(|record| record.kind == FailKind::NonImage);
     let objects = object_records.len();
-    let failed_count = failed.len();
+    let corrupt_frames: usize = images.iter().map(|image| image.frames.corrupt.len()).sum();
+    let failed_count = failed.len() + corrupt_frames;
 
     let image_keys: BTreeSet<String> = images
         .iter()

@@ -167,48 +167,25 @@ fn frame_context(frame_index: usize, error: Error) -> Error {
     }
 }
 
-fn decode_frames_mode(
-    info: &Jpeg2000Info,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    decode_samples: bool,
-) -> Result<Vec<Vec<i32>>, Error> {
-    let groups = bot_frame_groups(info, bot, fragments)?;
-    let mut out = Vec::with_capacity(groups.len());
-    for (frame_index, group) in groups.into_iter().enumerate() {
-        let samples = frame_from_slices(&group, info, decode_samples)
-            .map_err(|err| frame_context(frame_index, err))?;
-        out.push(samples);
-    }
-    Ok(out)
-}
-
-pub(crate) fn decode_jpeg2000_frames(
-    info: &Jpeg2000Info,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<Vec<Vec<i32>>, Error> {
-    decode_frames_mode(info, bot, fragments, true)
-}
-
 pub(crate) fn validate_jpeg2000_frames(
     info: &Jpeg2000Info,
     bot: &[u8],
     fragments: &[EncapsulatedFragment],
 ) -> Result<(), Error> {
-    decode_frames_mode(info, bot, fragments, false).map(|_| ())
+    for (frame_index, group) in bot_frame_groups(info, bot, fragments)?.iter().enumerate() {
+        frame_from_slices(group, info, false).map_err(|err| frame_context(frame_index, err))?;
+    }
+    Ok(())
 }
 
-pub(crate) fn decode_jpeg2000_frames_selected<F>(
+/// Gives each frame of `requested` to `emit`, or why it could not be read.
+pub(crate) fn decode_jpeg2000_frames(
     info: &Jpeg2000Info,
     bot: &[u8],
     fragments: &[EncapsulatedFragment],
     requested: &[usize],
-    mut emit: F,
-) -> Result<(), Error>
-where
-    F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
-{
+    mut emit: impl FnMut(usize, Result<Vec<i32>, Error>) -> Result<(), Error>,
+) -> Result<(), Error> {
     if let Some(&bad) = requested.iter().find(|&&index| index >= info.frames) {
         return Err(j2k_error(format!(
             "frame index {bad} is out of range 0..{}",
@@ -217,9 +194,11 @@ where
     }
     let groups = bot_frame_groups(info, bot, fragments)?;
     for &frame_index in requested {
-        let samples = frame_from_slices(&groups[frame_index], info, true)
-            .map_err(|err| frame_context(frame_index, err))?;
-        emit(frame_index, samples)?;
+        let samples = frame_from_slices(&groups[frame_index], info, true);
+        emit(
+            frame_index,
+            samples.map_err(|err| frame_context(frame_index, err)),
+        )?;
     }
     Ok(())
 }

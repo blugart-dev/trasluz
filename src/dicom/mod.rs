@@ -20,7 +20,6 @@ pub use parser::{
 pub(crate) use parser::{
     DicomSummary, Geometry, Irregularity, Reading, StoredPixels, configured_decode_memory_budget,
     extract_series_uid, irregularities, is_unknown_character, pack_raw_sample,
-    parse_dicom_metadata, parse_dicom_selected_frames, parse_dicomdir, parse_metadata_with,
-    parse_selected_frames_with, scan_dicom_summary, starts_with_data_set, stored_pixels,
-    with_file_header,
+    parse_dicom_metadata, parse_dicom_selected_frames, parse_dicomdir, parse_selected_frames_with,
+    read_frames, scan_dicom_summary, starts_with_data_set, stored_pixels, with_file_header,
 };

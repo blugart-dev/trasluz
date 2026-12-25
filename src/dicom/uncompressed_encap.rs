@@ -161,35 +161,15 @@ fn concat_frame(parts: &[&[u8]], expected: usize) -> Result<Vec<u8>, Error> {
     Ok(frame)
 }
 
+/// Gives the bytes of each frame of `requested` to `emit`.
 pub(crate) fn decode_uncompressed_encapsulated_frames(
     frames: usize,
     expected_frame_bytes: usize,
     bot: &[u8],
     fragments: &[EncapsulatedFragment],
-) -> Result<Vec<Vec<u8>>, Error> {
-    let grouped = group_fragments(frames, bot, fragments)?;
-    validate_grouped_frames(&grouped, expected_frame_bytes)?;
-    grouped
-        .iter()
-        .enumerate()
-        .map(|(frame_index, parts)| {
-            concat_frame(parts, expected_frame_bytes)
-                .map_err(|err| encap_error(format!("frame {frame_index}: {err}")))
-        })
-        .collect()
-}
-
-pub(crate) fn decode_uncompressed_encapsulated_selected<F>(
-    frames: usize,
-    expected_frame_bytes: usize,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
     requested: &[usize],
-    mut emit: F,
-) -> Result<(), Error>
-where
-    F: FnMut(usize, Vec<u8>) -> Result<(), Error>,
-{
+    mut emit: impl FnMut(usize, Result<Vec<u8>, Error>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let grouped = group_fragments(frames, bot, fragments)?;
     for &frame_index in requested {
         let parts = grouped.get(frame_index).ok_or_else(|| {
@@ -198,9 +178,11 @@ where
                 frames.saturating_sub(1)
             ))
         })?;
-        let frame = concat_frame(parts, expected_frame_bytes)
-            .map_err(|err| encap_error(format!("frame {frame_index}: {err}")))?;
-        emit(frame_index, frame)?;
+        let frame = concat_frame(parts, expected_frame_bytes);
+        emit(
+            frame_index,
+            frame.map_err(|err| encap_error(format!("frame {frame_index}: {err}"))),
+        )?;
     }
     Ok(())
 }
