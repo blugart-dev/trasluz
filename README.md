@@ -214,7 +214,8 @@ worst one:
   a defect. It has blanks for the name and date, and no patient data.
 - Files without extension, or listed in the `DICOMDIR`, that are empty, cut,
   zeroed or unrecognizable count as damaged images. Viewers, manuals, licences
-  and system files do not count against the copy.
+  and system files do not count against the copy, and system folders such as
+  `System Volume Information` or `.fseventsd` are not opened.
 - Radiographs and other images without a position in the patient are healthy.
   In CT, MR, PET and NM a missing position is a notice.
 - Slice gaps within 5 % of the nominal one are even. Missing slices at either

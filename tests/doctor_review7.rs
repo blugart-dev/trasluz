@@ -327,3 +327,72 @@ fn a_good_report_says_what_it_cannot_see() {
     let (note, inside) = (html.find(limits), html.find("Qué hay dentro"));
     assert!(note.is_some() && note < inside, "next to the verdict");
 }
+
+// M1: what operating systems and viewers leave on a drive is not a damaged
+// image, and what was an image still is.
+
+/// Bytes that look like nothing in particular.
+fn odd_bytes(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|index| (index * 37 % 128) as u8 | 0x80)
+        .collect()
+}
+
+#[test]
+fn system_and_program_files_are_not_damaged_images() {
+    for name in [
+        "System Volume Information/IndexerVolumeGuid",
+        "SYSTEM VOLUME INFORMATION/IndexerVolumeGuid",
+        "$RECYCLE.BIN/S-1-5-21-1004/$I30ABCD",
+        ".fseventsd/0000000001a2b3c4",
+        ".Spotlight-V100/Store-V2/ABC/0",
+        ".Trashes/501/IM0007",
+        ".Trash-1000/files/IM0007",
+        "S/.git/index",
+        "S/.git/objects/3a/5b0c1d",
+        "lost+found/12345",
+        "VIEWER/jre/lib/zi/Europe/Madrid",
+        "VIEWER/jre/lib/zi/EST5EDT",
+        "S/version",
+    ] {
+        for len in [0, 76, 300] {
+            let dir = TempDir::new("doctor-review7-company");
+            write_series(&dir, 5, |_, bytes| bytes);
+            dir.write(name, &odd_bytes(len));
+            let json = doctor(dir.path());
+            assert_eq!(problems(&json), Vec::<String>::new(), "{name}, {len} bytes");
+            assert_eq!(json["verdict_code"], "ok", "{name}, {len} bytes");
+        }
+    }
+}
+
+#[test]
+fn system_folders_in_a_zip_are_not_part_of_the_copy() {
+    let slices: Vec<Vec<u8>> = (0..5).map(|n| image_bytes(&slice(SIDE, SIDE, n))).collect();
+    let names: Vec<String> = (0..5).map(|n| format!("S/IM{n:04}")).collect();
+    let odd = odd_bytes(300);
+    let mut entries: Vec<(&str, &[u8], ZipMethod)> = names
+        .iter()
+        .zip(&slices)
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice(), ZipMethod::Stored))
+        .collect();
+    entries.push(("S/.fseventsd/00000001", &odd, ZipMethod::Stored));
+    let dir = TempDir::new("doctor-review7-zip");
+    let zip = dir.write("study.zip", &zip_bytes(&entries));
+    assert_healthy(&doctor(&zip));
+}
+
+#[test]
+fn destroyed_images_are_still_noticed() {
+    for (name, len) in [
+        ("S/IM0099", 300),
+        ("T/IM0001", 300),
+        ("VIEWER/IMAGES/00000001", 0),
+        ("S/1.2.840.113619.2.5", 100),
+    ] {
+        let dir = TempDir::new("doctor-review7-destroyed");
+        write_series(&dir, 5, |_, bytes| bytes);
+        dir.write(name, &odd_bytes(len));
+        assert_defect(&doctor(dir.path()), "damaged_files");
+    }
+}

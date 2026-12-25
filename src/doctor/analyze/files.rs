@@ -59,6 +59,26 @@ fn named_like_an_image(key: &str, image_extensions: &BTreeSet<String>) -> bool {
         || image_extensions.contains(&ext)
 }
 
+/// Whether the name has a number, as images do on discs: `IM0001`,
+/// `1.2.840.17`, `00000001`.
+pub(super) fn has_number(key: &str) -> bool {
+    file_name(key).bytes().any(|byte| byte.is_ascii_digit())
+}
+
+/// Whether the file is inside a program that came with the copy, such as the
+/// Java of a viewer, with hundreds of files of any name.
+pub(super) fn in_program_folder(key: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "bin", "java", "jdk", "jre", "lib", "lib32", "lib64", "plugins", "runtime", "zi",
+        "zoneinfo",
+    ];
+    key.rsplit_once('/').is_some_and(|(folders, _)| {
+        folders
+            .split('/')
+            .any(|folder| NAMES.contains(&folder.to_ascii_lowercase().as_str()))
+    })
+}
+
 fn is_text(prefix: &[u8]) -> bool {
     let printable = |byte: &u8| *byte >= 0x20 || matches!(byte, b'\t' | b'\r' | b'\n');
     !prefix.is_empty()
@@ -96,7 +116,13 @@ pub(super) fn categorize(
             (&[0xFF, 0xD8, 0xFF], Category::Jpeg),
             (b"MZ", Category::Viewer),
             (b"\x7FELF", Category::Viewer),
+            (&[0xCF, 0xFA, 0xED, 0xFE], Category::Viewer),
+            (&[0xCA, 0xFE, 0xBA, 0xBE], Category::Viewer),
             (b"PK\x03\x04", Category::Archive),
+            (b"TZif", Category::Other),
+            (b"SQLite format 3\0", Category::Other),
+            (b"\x89PNG", Category::Other),
+            (b"GIF8", Category::Other),
         ] {
             if prefix.starts_with(magic) {
                 return category;

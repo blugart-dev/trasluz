@@ -57,6 +57,36 @@ pub(crate) struct MediaInput {
     pub(crate) zip: Option<ZipSource>,
 }
 
+/// Folders that operating systems and other programs keep on every drive.
+/// They are not part of the copy, may not be readable, and may hold deleted
+/// files of someone else.
+fn is_system_folder(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "system volume information",
+        "$recycle.bin",
+        "recycler",
+        "recycled",
+        ".fseventsd",
+        ".spotlight-v100",
+        ".trashes",
+        ".temporaryitems",
+        ".documentrevisions-v100",
+        "lost+found",
+        "@eadir",
+        ".git",
+        ".svn",
+        ".hg",
+    ];
+    let name = name.to_ascii_lowercase();
+    NAMES.contains(&name.as_str()) || name.starts_with(".trash-")
+}
+
+/// Whether a file of an archive is inside one of those folders.
+fn in_system_folder(key: &str) -> bool {
+    key.rsplit_once('/')
+        .is_some_and(|(folders, _)| folders.split('/').any(is_system_folder))
+}
+
 /// Up to `want` first bytes of a file.
 fn read_file_prefix(path: &Path, want: usize) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(want);
@@ -179,6 +209,9 @@ fn walk_folder(
     items.sort_by(|a, b| a.0.cmp(&b.0));
     let mut folders = Vec::new();
     for (name, path) in items {
+        if is_system_folder(&name) {
+            continue;
+        }
         let key = relative_key(prefix, &name);
         // `is_symlink` is also true for Windows junctions, but not for
         // OneDrive placeholders, which are ordinary files for the reader.
@@ -222,6 +255,9 @@ fn open_zip(path: &Path) -> Result<MediaInput, Error> {
     let mut files = Vec::new();
     let mut problems = Vec::new();
     for (index, entry) in zip.entries.iter().enumerate() {
+        if in_system_folder(&entry.name) {
+            continue;
+        }
         match &entry.problem {
             None => files.push(MediaFile {
                 key: entry.name.clone(),

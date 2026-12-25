@@ -417,7 +417,12 @@ by topic rather than by chronology.
 - Findings:
   - What a non-DICOM file should have been is decided from its name, its first
     132 bytes, the `DICOMDIR` and its neighbours (`analyze/files.rs`). With an
-    index, an unlisted odd file away from the images belongs to the viewer.
+    index, an unlisted odd file away from the images belongs to the viewer;
+    without one, so does an odd file in a program folder (`jre`, `lib`…) or
+    with no number in its name when the images have one.
+  - Folders of operating systems and version control (`System Volume
+    Information`, `$RECYCLE.BIN`, `.fseventsd`, `.git`…) are not part of the
+    copy: they are not opened, at any depth, in folders and in ZIP files.
   - Spacing is judged from slice positions with a 5 % tolerance (`mm` values
     are written rounded), not from the stricter warning of the volume engine.
   - `DERIVED` alone also marks originals that were compressed or filtered; only

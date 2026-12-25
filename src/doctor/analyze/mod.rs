@@ -22,7 +22,7 @@ mod scan;
 mod series;
 
 use failures::{FailKind, FailedRecord, failure_issues};
-use files::{Category, categorize, extension, is_dicomdir};
+use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};
 use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
@@ -148,6 +148,7 @@ fn describe_other_files(
         .chain(listed)
         .map(|key| folder_of(key))
         .collect();
+    let numbered = !image_keys.is_empty() && image_keys.iter().all(|key| has_number(key));
     let mut out = OtherFiles {
         entries: Vec::with_capacity(others.len()),
         damaged: 0,
@@ -160,14 +161,15 @@ fn describe_other_files(
         let file = &media.files[*index];
         let expected = listed.contains(&file.key);
         let mut category = categorize(&file.key, prefix, expected, &extensions);
-        // The index says which files are images. One it does not name, away
-        // from the images, is part of the viewer.
-        if category.is_damage()
-            && !expected
-            && !listed.is_empty()
-            && !image_folders.contains(folder_of(&file.key))
-        {
-            category = Category::Other;
+        if category.is_damage() && !expected {
+            let among_images = image_folders.contains(folder_of(&file.key));
+            // The index says which files are images. One it does not name,
+            // away from the images, is part of the viewer.
+            let of_viewer = !listed.is_empty() || in_program_folder(&file.key);
+            let unlike_images = !has_number(&file.key) && (!among_images || numbered);
+            if of_viewer && !among_images || unlike_images {
+                category = Category::Other;
+            }
         }
         if category == Category::Archive && nested < MAX_NESTED_ZIPS {
             nested += 1;
