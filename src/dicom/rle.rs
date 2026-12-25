@@ -8,6 +8,8 @@ const MAX_SEGMENTS: usize = 15;
 pub(crate) struct EncapsulatedFragment {
     /// Byte offset of the item tag from the first fragment item tag.
     pub offset: usize,
+    /// Byte offset of the data in the whole input.
+    pub position: usize,
     pub data: Vec<u8>,
 }
 

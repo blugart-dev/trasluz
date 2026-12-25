@@ -77,6 +77,7 @@ pub(super) fn parse_encapsulated_pixel_data(
                 .ok_or_else(|| parse_error("fragment offset underflow"))?;
             fragments.push(EncapsulatedFragment {
                 offset,
+                position: *pos - item_len,
                 data: value.to_vec(),
             });
         }

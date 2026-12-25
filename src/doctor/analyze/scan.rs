@@ -17,6 +17,7 @@ use crate::error::Error;
 
 use super::failures::{FailKind, FailedRecord, is_no_geometry_error};
 use super::files::has_dicom_extension;
+use super::lost::{Zeros, inspect};
 
 /// Frames of a large multi-frame file are decoded in batches of this size.
 const DECODE_BATCH_BYTES: usize = 256 * 1024 * 1024;
@@ -28,6 +29,7 @@ pub(super) enum Content {
         image: Box<DicomImage>,
         /// Frames where every pixel has the same value.
         blank_frames: Vec<usize>,
+        zeros: Option<Zeros>,
     },
     Failed(Box<FailedRecord>),
     /// Not DICOM; the first bytes say what it is.
@@ -154,6 +156,7 @@ fn scan_file(media: &MediaInput, index: usize, reading: &Gate, decoding: &Gate) 
     });
     match decoded {
         Ok((image, blank_frames)) => Content::Image {
+            zeros: inspect(&bytes, image.transfer_syntax.is_compressed()),
             image: Box::new(image),
             blank_frames,
         },

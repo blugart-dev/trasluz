@@ -10,7 +10,8 @@ use crate::doctor::{Issue, Language, Privacy, SeriesReport, Severity, Status};
 use crate::error::Error;
 use crate::volume::{Volume, assemble_volumes_from_images};
 
-use super::failures::{FailKind, FailedRecord, failure_issues};
+use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
+use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 
 /// Slice positions are written with few decimals and some scanners jitter by
@@ -102,6 +103,7 @@ pub(super) struct ParsedImage {
     pub(super) file_index: usize,
     pub(super) image: DicomImage,
     pub(super) blank_frames: Vec<usize>,
+    pub(super) zeros: Option<Zeros>,
 }
 
 #[derive(Debug, Default)]
@@ -325,7 +327,71 @@ fn assembly_notes(volume: &Volume, lang: Language) -> Vec<Issue> {
     notes
 }
 
-fn blank_issue(lang: Language, slices: &[bool]) -> Option<Issue> {
+/// Positions in `stack.slices` of the images that lost a part of their data.
+fn slices_with_lost_data(draft: &SeriesDraft, stack: &Stack) -> Vec<usize> {
+    let place = |(at, frame): (usize, usize)| -> Option<(&Zeros, usize)> {
+        let parsed = &draft.parsed[at];
+        let zeros = parsed.zeros.as_ref()?;
+        (zeros.stored_frames() == parsed.image.number_of_frames.max(1)).then_some((zeros, frame))
+    };
+    let sequence: Vec<_> = stack.slices.iter().map(|&slice| place(slice)).collect();
+    let mut lost: Vec<usize> = lost_frames(&sequence, stack.volume.is_some())
+        .into_iter()
+        .enumerate()
+        .filter_map(|(position, lost)| lost.then_some(position))
+        .collect();
+    // A mosaic holds many slices in one frame, and what follows it is the
+    // same part of the body a moment later.
+    let mut mosaics: Vec<usize> = (0..draft.parsed.len())
+        .filter(|&at| {
+            let parsed = &draft.parsed[at];
+            parsed
+                .zeros
+                .as_ref()
+                .is_some_and(|zeros| zeros.stored_frames() != parsed.image.number_of_frames.max(1))
+        })
+        .collect();
+    if mosaics.is_empty() {
+        return lost;
+    }
+    mosaics.sort_by_key(|&at| draft.parsed[at].image.instance_number);
+    let sequence: Vec<_> = mosaics
+        .iter()
+        .map(|&at| Some((draft.parsed[at].zeros.as_ref()?, 0)))
+        .collect();
+    for (at, _) in mosaics
+        .iter()
+        .zip(lost_frames(&sequence, true))
+        .filter(|(_, lost)| *lost)
+    {
+        lost.extend(stack.slices.iter().position(|slice| slice.0 == *at));
+    }
+    lost
+}
+
+fn lost_data_issue(lang: Language, lost: usize) -> Option<Issue> {
+    (lost > 0).then(|| {
+        Issue::counted(
+            "lost_data",
+            Severity::Defect,
+            lost,
+            sentence(
+                lang,
+                lost,
+                (
+                    "1 imagen se abre, pero parece que ha perdido una parte: hay un hueco en sus datos.",
+                    "{} imágenes se abren, pero parece que han perdido una parte: hay huecos en sus datos.",
+                ),
+                (
+                    "1 image opens, but seems to have lost a part: there is a gap in its data.",
+                    "{} images open, but seem to have lost a part: there are gaps in their data.",
+                ),
+            ),
+        )
+    })
+}
+
+fn blank_issue(lang: Language, role: Role, slices: &[bool]) -> Option<Issue> {
     let blank = slices.iter().filter(|blank| **blank).count();
     if blank == 0 {
         return None;
@@ -359,6 +425,18 @@ fn blank_issue(lang: Language, slices: &[bool]) -> Option<Issue> {
             (
                 "1 image at the end is blank; this is usually normal.",
                 "{} images at the ends are blank; this is usually normal.",
+            ),
+        )
+    } else if role == Role::Volume {
+        (
+            Severity::Defect,
+            (
+                "1 imagen está vacía (toda de un solo tono) entre otras que no lo están.",
+                "{} imágenes están vacías (de un solo tono) entre otras que no lo están.",
+            ),
+            (
+                "1 image is blank (a single flat tone) between others that are not.",
+                "{} images are blank (a single flat tone) between others that are not.",
             ),
         )
     } else {
@@ -558,6 +636,28 @@ fn three_d_impact(
             .to_string(),
         );
     }
+    if let Some(lost) = has("lost_data").and_then(|issue| issue.count) {
+        reasons.push(sentence(
+            lang,
+            lost,
+            (
+                "1 imagen ha perdido una parte",
+                "{} imágenes han perdido una parte",
+            ),
+            ("1 image lost a part", "{} images lost a part"),
+        ));
+    }
+    if let Some(blank) = has("blank_images")
+        .filter(|issue| issue.severity == Severity::Defect)
+        .and_then(|issue| issue.count)
+    {
+        reasons.push(sentence(
+            lang,
+            blank,
+            ("1 imagen está vacía", "{} imágenes están vacías"),
+            ("1 image is blank", "{} images are blank"),
+        ));
+    }
     if failed > 0 {
         reasons.push(sentence(
             lang,
@@ -650,8 +750,10 @@ fn build_report(
         .map(|&(at, frame)| draft.parsed[at].blank_frames.contains(&frame))
         .collect();
     let blank = blank_slices.iter().filter(|blank| **blank).count();
+    let lost = slices_with_lost_data(draft, &stack);
     let mut issues = failure_issues(failed, lang);
-    issues.extend(blank_issue(lang, &blank_slices));
+    issues.extend(lost_data_issue(lang, lost.len()));
+    issues.extend(blank_issue(lang, stack.role, &blank_slices));
     issues.extend(stack.issues);
     let role = if readable > 0 && blank >= readable {
         Role::Unusable
@@ -688,6 +790,17 @@ fn build_report(
             .and_then(|issue| issue.count)
             .unwrap_or(0)
     };
+    let mut damaged: Vec<usize> = lost.iter().map(|&slice| stack.slices[slice].0).collect();
+    damaged.dedup();
+    let files_with_lost_data = damaged.into_iter().map(|at| {
+        let index = draft.parsed[at].file_index;
+        let message = lang.pick(
+            "Se abre, pero parece que ha perdido una parte.",
+            "It opens, but seems to have lost a part.",
+        );
+        let key = &context.media.files[index].key;
+        file_issue(lang, privacy, index, key, message)
+    });
     let first = files.first().map(|&at| &draft.parsed[at].image);
     let failed_as = |kinds: &[FailKind]| {
         failed
@@ -749,6 +862,7 @@ fn build_report(
                 let key = &context.media.files[record.file_index].key;
                 record.file_issue(lang, privacy, key)
             })
+            .chain(files_with_lost_data)
             .collect(),
         thumbnail_data_uri: None,
     };

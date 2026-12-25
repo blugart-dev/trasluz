@@ -120,7 +120,8 @@ into focused modules.
   - `media.rs`: the files of a folder, disc or ZIP; `zip.rs` reads the archive.
   - `analyze/mod.rs`: from files to report. `scan.rs` reads and decodes in
     parallel, `files.rs` classifies what is not DICOM, `failures.rs` what does
-    not open, `media_checks.rs` the ZIP and the `DICOMDIR`, `identity.rs`
+    not open, `lost.rs` finds parts of images that the copy lost,
+    `media_checks.rs` checks the ZIP and the `DICOMDIR`, `identity.rs`
     compares patients, `series.rs` describes each series.
   - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
     `html.rs`: the page. `text.rs`: plurals and lists.

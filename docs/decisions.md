@@ -427,6 +427,22 @@ by topic rather than by chronology.
   - One differing identity field may be a spelling or a hospital number; two
     are another person. Only names of fields are reported.
   - Findings of the same kind in more than three series are told as one line.
+- Lost data (`analyze/lost.rs`). An image that opens is not an intact image:
+  a copy that was interrupted, or read from a bad disc, has zeros where data
+  should be, and DICOM has no checksum to tell.
+  - Zeros are also what black is made of, so a run of 512 or more zero bytes
+    in plain samples counts only with other evidence: both ends at multiples
+    of 512 bytes of the file in an image with no other black areas, or
+    neighbouring slices on both sides with content exactly there.
+  - In compressed data long runs of zeros do not happen, so ends at sectors
+    are enough. Huffman-coded JPEG can write a flat area as zeros: there the
+    ends must be at multiples of 2048 bytes.
+  - A blank slice between others with content is a defect in a 3D volume.
+  - Not noticed, and the report says so: losses where the image was black
+    anyway, in the first and last slices or in loose images with black areas,
+    in deflated files, and any data replaced by something other than zeros.
+  - `tools/oracle/doctor_damage.py` measures how much is noticed. Any change
+    to the rules must keep `doctor_public.py` free of false alarms.
 - Previews: the middle slice, then others, until one shows contrast; the
   file's window, or percentiles if that shows nothing. No picture is better
   than a black square.

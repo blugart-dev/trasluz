@@ -52,6 +52,25 @@ fn is_truncated_message(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+pub(super) fn file_issue(
+    lang: Language,
+    privacy: &Privacy,
+    index: usize,
+    key: &str,
+    message: &str,
+) -> FileIssue {
+    let number = index + 1;
+    FileIssue {
+        label: match lang {
+            Language::Es => format!("archivo {number}"),
+            Language::En => format!("file {number}"),
+        },
+        file: privacy.file(key),
+        message: message.to_string(),
+        compression: None,
+    }
+}
+
 impl FailedRecord {
     pub(super) fn of_kind(file_index: usize, kind: FailKind) -> Self {
         Self {
@@ -127,15 +146,9 @@ impl FailedRecord {
                 lang.pick("No contiene una imagen.", "It does not hold an image.")
             }
         };
-        let number = self.file_index + 1;
         FileIssue {
-            label: match lang {
-                Language::Es => format!("archivo {number}"),
-                Language::En => format!("file {number}"),
-            },
-            file: privacy.file(key),
-            message: message.to_string(),
             compression: self.compression(lang),
+            ..file_issue(lang, privacy, self.file_index, key, message)
         }
     }
 }

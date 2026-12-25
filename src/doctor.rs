@@ -449,6 +449,8 @@ pub struct Disclaimers {
     pub medical: String,
     pub no_interpretation: String,
     pub completeness: String,
+    /// What an image that opens may still be hiding.
+    pub integrity: String,
     pub privacy: String,
     pub thumbnails: String,
 }

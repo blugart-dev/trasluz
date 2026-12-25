@@ -41,6 +41,10 @@ pub(crate) fn disclaimers(lang: Language, show_free_text: bool) -> Disclaimers {
             "Si faltan imágenes al principio o al final de una serie, no se puede saber: la integridad total no se puede confirmar.",
             "Images missing at the start or end of a series cannot be noticed: full completeness cannot be confirmed.",
         ),
+        integrity: text(
+            "Que una imagen se abra no asegura que esté intacta: DICOM no lleva ninguna suma de comprobación. Busco huecos a cero, que es lo que deja una copia interrumpida o un disco dañado, pero no puedo ver un hueco en una zona que ya era negra, ni datos cambiados por otros.",
+            "An image that opens may still not be intact: DICOM carries no checksum. I look for gaps of zeros, which is what an interrupted copy or a bad disc leaves, but I cannot see a gap in an area that was already black, or data replaced by other data.",
+        ),
         privacy: if show_free_text {
             text(
                 "Se muestran textos y nombres de archivo; los datos de identidad nunca se escriben.",
@@ -89,6 +93,29 @@ pub(crate) fn verdict(findings: &Findings<'_>) -> String {
         ),
         Status::Notice => format!("{opens}."),
         Status::Problem => {
+            let lost: usize = findings
+                .studies
+                .iter()
+                .flat_map(|study| &study.series)
+                .flat_map(|series| &series.issues)
+                .filter(|issue| issue.code == "lost_data")
+                .filter_map(|issue| issue.count)
+                .sum();
+            let lost = match lost {
+                0 => String::new(),
+                _ => sentence(
+                    lang,
+                    lost,
+                    (
+                        ", pero 1 parece haber perdido una parte",
+                        ", pero {} parecen haber perdido una parte",
+                    ),
+                    (
+                        ", but 1 seems to have lost a part",
+                        ", but {} seem to have lost a part",
+                    ),
+                ),
+            };
             let volumes: Vec<&SeriesReport> = findings
                 .studies
                 .iter()
@@ -108,7 +135,7 @@ pub(crate) fn verdict(findings: &Findings<'_>) -> String {
                 ),
                 (false, _) => "",
             };
-            format!("{opens}{three_d}.")
+            format!("{opens}{lost}{three_d}.")
         }
         Status::Unusable => lang
             .pick(
@@ -149,6 +176,10 @@ fn general_message(lang: Language, issue: &Issue) -> String {
         "unreadable_files" => lang.pick(
             "hay archivos que no se pueden leer.",
             "there are files that cannot be read.",
+        ),
+        "lost_data" => lang.pick(
+            "hay imágenes que parecen haber perdido una parte.",
+            "there are images that seem to have lost a part.",
         ),
         "blank_images" => lang.pick("hay imágenes vacías.", "there are blank images."),
         "no_geometry" => lang.pick(

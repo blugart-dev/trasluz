@@ -193,7 +193,7 @@ worst one:
 
 | `severity` | Meaning | Examples |
 | --- | --- | --- |
-| `defect` | the copy is bad | truncated, corrupt or blank images; slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
+| `defect` | the copy is bad | truncated, corrupt or blank images; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
 | `notice` | worth knowing | lossy compression; a format voxel cannot read; images that do not form one ordered series; images missing from the `DICOMDIR` |
 | `info` | normal | identical duplicates; tilted scanner; reports among the images; blank slices at the ends |
 
@@ -206,6 +206,10 @@ worst one:
 | `unchecked` | nothing opens, but the reason may be voxel and not the copy |
 | `no_studies` | nothing here looks like a study; the report says only that |
 
+- An image that opens may still not be intact: DICOM has no checksum. The
+  check looks for the gaps of zeros that interrupted copies and bad discs
+  leave, and the report says next to the verdict what it cannot see: gaps
+  where the image was black anyway, and data replaced by other data.
 - `request_text`, the message to ask for another copy, is empty unless there is
   a defect. It has blanks for the name and date, and no patient data.
 - Files without extension, or listed in the `DICOMDIR`, that are empty, cut,
@@ -434,8 +438,9 @@ no authentication/TLS. It has no write tool.
   skipped with a clear reason. CSA `ASCCONV`/`MrPhoenixProtocol` text and
   rectangular/overlapping tile layouts are not supported.
 - Hostile input is bounded: sequence depth 64, 65,535 frames, 67,108,864
-  samples per frame (8192 x 8192 in grayscale), 2,048 functional-group elements and 256 sequences per
-  item, 16 nested sequence items, 256 dimension indices, and configurable
+  samples per frame (8192 x 8192 in grayscale), 2,048 functional-group
+  elements and 256 sequences per item, 16 nested sequence items, 256
+  dimension indices, and configurable
   decoded-memory budget (default 2 GiB via `VOXEL_DECODE_MEMORY_MB` and
   aliases, also `parse_dicom_with_memory_limit`). Deflate inflation output and
   color RGB channel budgets are bounded by the same memory budget. Compact

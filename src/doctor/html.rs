@@ -30,6 +30,7 @@ p{margin:6px 0}ul{margin:6px 0;padding-left:1.3rem}li{margin:4px 0}
 .verdict-card{border-left:6px solid var(--tone)}
 .level{color:var(--tone);font-size:1.35rem;font-weight:700;line-height:1.3;margin:0}
 .verdict{font-size:1.1rem;margin:4px 0 0}
+.limits{font-size:.9rem;opacity:.8;margin:10px 0 0}
 .muted{color:var(--muted);font-size:.9rem}
 .series-card{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
 .series-card .text{flex:1;min-width:0}
@@ -489,6 +490,9 @@ pub(crate) fn render_html(report: &DoctorReport) -> String {
         &format!("{icon} {}", report.verdict_level),
     );
     page.element("p class=\"verdict\"", &report.verdict);
+    if report.summary.open_image_count > 0 {
+        page.element("p class=\"limits\"", &report.disclaimers.integrity);
+    }
     page.raw("</section>\n");
     page.findings_section(
         report,

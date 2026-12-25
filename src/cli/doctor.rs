@@ -253,8 +253,12 @@ fn tell(text: &str) {
 }
 
 fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
+    let limits = match report.summary.open_image_count {
+        0 => String::new(),
+        _ => format!("\n{}", report.disclaimers.integrity),
+    };
     tell(&format!(
-        "\n{}\n\n{}\n  {}\n{}",
+        "\n{}{limits}\n\n{}\n  {}\n{}",
         report.summary.headline,
         lang.pick("Informe guardado en:", "Report saved in:"),
         path.display(),

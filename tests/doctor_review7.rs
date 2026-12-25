@@ -158,3 +158,172 @@ fn a_damaged_deflated_file_is_not_a_large_one() {
     dir.write("IM0001", &bytes);
     assert_defect(&doctor(dir.path()), "corrupt_files");
 }
+
+// G1: parts of an image lost by the copy are not "no problems", and zeros
+// that belong to the image are not damage.
+
+const SIDE: u16 = 64;
+const PIXEL_BYTES: usize = SIDE as usize * SIDE as usize * 2;
+
+/// `count` slices; `change` may rewrite the file of each one.
+fn write_series(dir: &TempDir, count: usize, change: impl Fn(usize, Vec<u8>) -> Vec<u8>) {
+    for number in 0..count {
+        let bytes = image_bytes(&slice(SIDE, SIDE, number));
+        dir.write(&format!("S/IM{number:04}"), &change(number, bytes));
+    }
+}
+
+fn zero(mut bytes: Vec<u8>, range: std::ops::Range<usize>) -> Vec<u8> {
+    bytes[range].fill(0);
+    bytes
+}
+
+#[track_caller]
+fn assert_lost_data(json: &Value, count: usize) {
+    assert_defect(json, "lost_data");
+    assert_eq!(json["verdict_code"], "problem", "{}", json["verdict"]);
+    let series = &json["studies"][0]["series"][0];
+    let issue = series["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["code"] == "lost_data")
+        .expect("in the series");
+    assert_eq!(issue["count"], count, "{issue}");
+    assert_eq!(series["file_issues"].as_array().unwrap().len(), count);
+    let verdict = json["verdict"].as_str().unwrap();
+    assert!(verdict.contains("perdido una parte"), "{verdict}");
+}
+
+#[test]
+fn an_interrupted_copy_with_the_right_size_is_noticed() {
+    for tenth in [1, 5] {
+        let dir = TempDir::new("doctor-review7-tail");
+        write_series(&dir, 30, |number, bytes| {
+            let end = bytes.len();
+            let start = end - PIXEL_BYTES + PIXEL_BYTES * tenth / 10;
+            if (10..13).contains(&number) {
+                zero(bytes, start..end)
+            } else {
+                bytes
+            }
+        });
+        let json = doctor(dir.path());
+        assert_lost_data(&json, 3);
+        let series = &json["studies"][0]["series"][0];
+        assert_eq!(series["three_d_affected"], true);
+    }
+}
+
+#[test]
+fn a_lost_sector_in_plain_pixels_is_noticed() {
+    let dir = TempDir::new("doctor-review7-sector");
+    write_series(&dir, 25, |number, bytes| {
+        if number == 9 {
+            zero(bytes, 4096..6144)
+        } else {
+            bytes
+        }
+    });
+    assert_lost_data(&doctor(dir.path()), 1);
+}
+
+#[test]
+fn a_lost_sector_in_a_single_radiograph_is_noticed() {
+    let dir = TempDir::new("doctor-review7-single");
+    let mut spec = slice(200, 200, 0);
+    spec.modality = "DX".to_string();
+    dir.write("IM1", &zero(image_bytes(&spec), 20_480..22_528));
+    assert_lost_data(&doctor(dir.path()), 1);
+}
+
+#[test]
+fn a_lost_sector_in_compressed_data_is_noticed() {
+    // Like most compressed data, a comment can lose bytes and still decode.
+    for hole in [false, true] {
+        let mut stream = zero_coefficient_codestream(8, 8, 16);
+        let tiles = stream.windows(2).position(|pair| pair == [0xFF, 0x90]);
+        let mut comment = vec![0xFF, 0x64];
+        comment.extend_from_slice(&9004u16.to_be_bytes());
+        comment.extend_from_slice(&[0, 0]);
+        comment.extend((0..9000u32).map(|byte| (byte % 251) as u8 + 1));
+        let tiles = tiles.expect("start of tile");
+        stream.splice(tiles..tiles, comment);
+        let mut spec = slice(8, 8, 0);
+        spec.modality = "MR".to_string();
+        let mut bytes = j2k_dicom_file(&spec, TS_JPEG2000_LOSSLESS, &stream);
+        if hole {
+            bytes = zero(bytes, 4096..6144);
+        }
+        let dir = TempDir::new("doctor-review7-compressed");
+        dir.write("IM1", &bytes);
+        let found = problems(&doctor(dir.path()));
+        let lost = found.contains(&"defect lost_data".to_string());
+        assert_eq!(lost, hole, "{found:?}");
+    }
+}
+
+#[test]
+fn blank_slices_between_others_are_a_defect() {
+    let dir = TempDir::new("doctor-review7-blank");
+    write_series(&dir, 30, |number, bytes| {
+        let end = bytes.len();
+        if (10..13).contains(&number) {
+            zero(bytes, end - PIXEL_BYTES..end)
+        } else {
+            bytes
+        }
+    });
+    let json = doctor(dir.path());
+    assert_defect(&json, "blank_images");
+    assert_eq!(json["studies"][0]["series"][0]["three_d_affected"], true);
+}
+
+#[test]
+fn zeros_that_belong_to_the_images_are_fine() {
+    let side = usize::from(SIDE);
+    // Black around a round body that changes size, black rows at the bottom
+    // of all slices, and empty slices past the ends.
+    for shape in 0..3usize {
+        let dir = TempDir::new("doctor-review7-zeros");
+        for number in 0..30usize {
+            let mut spec = slice(SIDE, SIDE, number);
+            let radius = 12.0 + 18.0 * (number as f64 / 29.0 * std::f64::consts::PI).sin();
+            for (index, sample) in spec.samples.iter_mut().enumerate() {
+                let y = (index / side) as f64 - 31.5;
+                let x = (index % side) as f64 - 31.5;
+                let black = match shape {
+                    0 => y.hypot(x) > radius,
+                    1 => index / side >= 40 + number % 2,
+                    _ => !(3..27).contains(&number),
+                };
+                if black {
+                    *sample = 0;
+                }
+            }
+            dir.write(&format!("IM{number:04}"), &image_bytes(&spec));
+        }
+        let json = doctor(dir.path());
+        assert_eq!(json["verdict_code"], "ok", "{shape}: {}", json["verdict"]);
+        assert!(!asks_for_another_copy(&json));
+    }
+}
+
+#[test]
+fn a_good_report_says_what_it_cannot_see() {
+    let dir = TempDir::new("doctor-review7-honest");
+    write_series(&dir, 5, |_, bytes| bytes);
+    let json = doctor(dir.path());
+    assert_healthy(&json);
+    let limits = json["disclaimers"]["integrity"].as_str().unwrap_or("");
+    assert!(limits.contains("no asegura"), "{limits}");
+    let report = dir.path().with_extension("review7-honest.html");
+    let args = ["doctor", "--out"].map(str::to_string);
+    let [command, out] = args;
+    let run = voxel(&[command, dir_arg(dir.path()), out, dir_arg(&report)]);
+    assert!(run.status.success());
+    let html = std::fs::read_to_string(&report).unwrap();
+    let _ = std::fs::remove_file(&report);
+    let (note, inside) = (html.find(limits), html.find("Qué hay dentro"));
+    assert!(note.is_some() && note < inside, "next to the verdict");
+}

@@ -121,6 +121,19 @@ impl TransferSyntax {
         }
     }
 
+    /// Whether the samples have to be decoded; deflated files are not
+    /// counted, as they are inflated whole.
+    pub(crate) const fn is_compressed(self) -> bool {
+        !matches!(
+            self,
+            TransferSyntax::ExplicitVrLittleEndian
+                | TransferSyntax::ImplicitVrLittleEndian
+                | TransferSyntax::ExplicitVrBigEndian
+                | TransferSyntax::DeflatedExplicitVrLittleEndian
+                | TransferSyntax::EncapsulatedUncompressedExplicitVrLittleEndian
+        )
+    }
+
     pub(super) const fn is_deflated(self) -> bool {
         matches!(self, TransferSyntax::DeflatedExplicitVrLittleEndian)
     }

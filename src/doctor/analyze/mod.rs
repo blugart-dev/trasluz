@@ -15,6 +15,7 @@ mod compression;
 mod failures;
 mod files;
 mod identity;
+mod lost;
 mod media_checks;
 mod names;
 mod scan;
@@ -492,10 +493,12 @@ pub(crate) fn analyze_media(
             Content::Image {
                 image,
                 blank_frames,
+                zeros,
             } => images.push(ParsedImage {
                 file_index,
                 image: *image,
                 blank_frames,
+                zeros,
             }),
             Content::Failed(record) => failed.push(*record),
             Content::Other(prefix) => others.push((file_index, prefix)),
