@@ -1,5 +1,0 @@
-Checked against dcm2niix and a real Philips export (same rules as TASK.md: test-first, no git, offline, no new crates, headless; small edits).
-
-1. Siemens mosaic patient coordinates are wrong by hundreds of mm. ImagePositionPatient of a mosaic refers to the corner of the whole mosaic as if it were one huge slice; each tile's true origin is shifted by ((mosaic_cols - tile_cols)/2, (mosaic_rows - tile_rows)/2) pixels along the row/column directions. Real example: 896x896 mosaic of 128x128 tiles, pixel 1.71875: positions are off by 660 mm on both in-plane axes. Fix it, and check slice order/normal against the CSA header. Your fixtures must encode positions the way Siemens does.
-2. The Philips classic export (same series) still loads 0 of 544 images: one object with a private SOP class (1.3.46.670589.11.0.0.12.2, no PixelData) under the same SeriesInstanceUID poisons the series. Any object without PixelData that is not an image must be skipped on its own, whatever its SOP class.
-Finish with cargo test and clippy passing; update docs/decisions.md.
