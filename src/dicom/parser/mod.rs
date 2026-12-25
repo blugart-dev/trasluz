@@ -11,6 +11,7 @@ mod metadata;
 mod mosaic;
 mod pixel_data;
 mod primitives;
+mod repair;
 mod sequences;
 mod summary;
 mod tags;
@@ -26,10 +27,11 @@ pub(crate) use charset::is_unknown_character;
 pub(crate) use dicomdir::parse_dicomdir;
 pub(crate) use layout::{StoredPixels, stored_pixels};
 pub(crate) use primitives::{configured_decode_memory_budget, pack_raw_sample};
+pub(crate) use repair::{Irregularity, irregularities, starts_with_data_set, with_file_header};
 pub(crate) use summary::{DicomSummary, scan_dicom_summary};
 pub use tags::DEFAULT_DECODE_MEMORY_BUDGET_BYTES;
 pub use types::{
     DicomImage, DimensionIndexDefinition, Frame, FrameMetadata, PaletteChannel, PaletteColorLut,
     PhotometricInterpretation, TransferSyntax,
 };
-pub(crate) use validate::Geometry;
+pub(crate) use validate::{Geometry, Reading};

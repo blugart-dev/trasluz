@@ -167,6 +167,10 @@ fn general_message(lang: Language, issue: &Issue) -> String {
             "faltan cortes en medio.",
             "slices are missing in the middle.",
         ),
+        "nonstandard_files" => lang.pick(
+            "no siguen la norma DICOM; aquí se abren, pero otros programas pueden rechazarlas.",
+            "they do not follow the DICOM standard; they open here, but other programs may reject them.",
+        ),
         "numbering_gaps" => lang.pick(
             "por la numeración, puede que falten imágenes.",
             "going by the numbers, images may be missing.",

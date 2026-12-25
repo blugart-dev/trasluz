@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::dicom::DicomImage;
+use crate::dicom::{DicomImage, Irregularity};
 use crate::doctor::media::MediaInput;
 use crate::doctor::text::{count, images, join, sentence};
 use crate::doctor::thumbnail::slices_to_try;
@@ -108,6 +108,7 @@ pub(super) struct ParsedImage {
     pub(super) image: DicomImage,
     pub(super) blank_frames: Vec<usize>,
     pub(super) zeros: Option<Zeros>,
+    pub(super) irregularities: Vec<Irregularity>,
 }
 
 #[derive(Debug, Default)]
@@ -459,6 +460,54 @@ fn lost_data_issue(lang: Language, lost: usize) -> Option<Issue> {
                     "{} images open, but seem to have lost a part: there are gaps in their data.",
                 ),
             ),
+        )
+    })
+}
+
+/// Files that open here although they do not follow the standard.
+fn nonstandard_issue(lang: Language, draft: &SeriesDraft, files: &[usize]) -> Option<Issue> {
+    let odd = |at: &&usize| !draft.parsed[**at].irregularities.is_empty();
+    let count = files.iter().filter(odd).count();
+    let kinds: BTreeSet<Irregularity> = files
+        .iter()
+        .flat_map(|&at| draft.parsed[at].irregularities.iter().copied())
+        .collect();
+    let kinds: Vec<String> = kinds
+        .into_iter()
+        .map(|kind| {
+            match kind {
+                Irregularity::NoFileHeader => {
+                    lang.pick("sin la cabecera del archivo", "no file header")
+                }
+                Irregularity::NoModality => lang.pick("sin el tipo de prueba", "no kind of scan"),
+                Irregularity::NoSeries => lang.pick("sin decir su serie", "no series"),
+                Irregularity::WrongHighBit => {
+                    lang.pick("con los bits mal descritos", "wrongly described bits")
+                }
+                Irregularity::ZeroSpacing => lang.pick("con escala cero", "a scale of zero"),
+                Irregularity::ExtraPixelBytes => lang.pick("con datos de sobra", "surplus data"),
+            }
+            .to_string()
+        })
+        .collect();
+    (count > 0).then(|| {
+        Issue::counted(
+            "nonstandard_files",
+            Severity::Notice,
+            count,
+            sentence(
+                lang,
+                count,
+                (
+                    "1 imagen no sigue la norma DICOM ({what}); aquí se abre, pero otros programas pueden rechazarla.",
+                    "{} imágenes no siguen la norma DICOM ({what}); aquí se abren, pero otros programas pueden rechazarlas.",
+                ),
+                (
+                    "1 image does not follow the DICOM standard ({what}); it opens here, but other programs may reject it.",
+                    "{} images do not follow the DICOM standard ({what}); they open here, but other programs may reject them.",
+                ),
+            )
+            .replace("{what}", &join(lang, &kinds)),
         )
     })
 }
@@ -839,6 +888,7 @@ fn build_report(
     let mut issues = failure_issues(failed, lang);
     issues.extend(lost_data_issue(lang, lost.len()));
     issues.extend(blank_issue(lang, stack.role, &blank_slices));
+    issues.extend(nonstandard_issue(lang, draft, &files));
     issues.extend(stack.issues);
     let role = if readable > 0 && blank >= readable {
         Role::Unusable

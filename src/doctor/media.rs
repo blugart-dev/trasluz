@@ -4,10 +4,13 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::dicom::with_file_header;
 use crate::error::Error;
 
 use super::problem::InputProblem;
-use super::zip::{Bytes, ZipEntryProblem, ZipSource, open_zip_bytes, open_zip_file};
+use super::zip::{
+    Bytes, MAX_DICOM_FILE_BYTES, ZipEntryProblem, ZipSource, open_zip_bytes, open_zip_file,
+};
 
 pub(crate) use super::zip::ReadError;
 
@@ -130,6 +133,12 @@ impl MediaInput {
                 zip.read_full(&zip.entries[*index], limit)
             }
         }
+    }
+
+    /// The whole file as DICOM Part 10, even if it is a bare data set.
+    pub(crate) fn read_dicom(&self, file: &MediaFile) -> Result<Vec<u8>, ReadError> {
+        self.read_full(file, MAX_DICOM_FILE_BYTES)
+            .map(with_file_header)
     }
 
     /// Size of the file's content, for memory planning.

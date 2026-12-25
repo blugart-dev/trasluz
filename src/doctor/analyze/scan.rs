@@ -6,12 +6,12 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::dicom::{
-    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, Geometry, configured_decode_memory_budget,
-    parse_metadata_with, parse_selected_frames_with, scan_dicom_summary,
+    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, Geometry, Irregularity, Reading,
+    configured_decode_memory_budget, irregularities, parse_metadata_with,
+    parse_selected_frames_with, scan_dicom_summary, starts_with_data_set,
 };
 use crate::doctor::media::{MediaInput, ReadError};
 use crate::doctor::thumbnail::preview;
-use crate::doctor::zip::MAX_DICOM_FILE_BYTES;
 use crate::doctor::{Language, Progress};
 use crate::error::Error;
 
@@ -30,6 +30,7 @@ pub(super) enum Content {
         /// Frames where every pixel has the same value.
         blank_frames: Vec<usize>,
         zeros: Option<Zeros>,
+        irregularities: Vec<Irregularity>,
     },
     Failed(Box<FailedRecord>),
     /// Not DICOM; the first bytes say what it is.
@@ -95,17 +96,16 @@ fn frame_bytes(image: &DicomImage) -> usize {
 }
 
 /// Decodes every frame and returns the ones that are a single flat value.
-fn decode_all(bytes: &[u8], image: &DicomImage, batch_bytes: usize) -> Result<Vec<usize>, Error> {
-    let geometry = if image.has_geometry {
-        Geometry::Required
-    } else {
-        Geometry::Ignored
-    };
+fn decode_all(
+    bytes: &[u8],
+    image: &DicomImage,
+    reading: Reading,
+    batch_bytes: usize,
+) -> Result<Vec<usize>, Error> {
     let frames: Vec<usize> = (0..image.number_of_frames.max(1)).collect();
     let mut blank = Vec::new();
     for batch in frames.chunks((batch_bytes / frame_bytes(image)).max(1)) {
-        // Colour images without geometry parse the same way in both modes.
-        let (_, decoded) = parse_selected_frames_with(bytes, batch, geometry)?;
+        let (_, decoded) = parse_selected_frames_with(bytes, batch, reading)?;
         blank.extend(
             decoded
                 .iter()
@@ -116,10 +116,21 @@ fn decode_all(bytes: &[u8], image: &DicomImage, batch_bytes: usize) -> Result<Ve
     Ok(blank)
 }
 
-/// Metadata with geometry if the file has it, or of the picture alone.
-fn parse_metadata(bytes: &[u8]) -> Result<DicomImage, Error> {
-    match parse_metadata_with(bytes, Geometry::Required) {
-        Err(error) if is_no_geometry_error(&error) => parse_metadata_with(bytes, Geometry::Ignored),
+/// Metadata in the strictest way that works: with geometry if the file has
+/// it, and as the standard says if it follows it.
+fn parse_metadata(bytes: &[u8]) -> Result<(DicomImage, Reading), Error> {
+    let read = |lenient| {
+        let read = |geometry| {
+            let reading = Reading { geometry, lenient };
+            parse_metadata_with(bytes, reading).map(|image| (image, reading))
+        };
+        match read(Geometry::Required) {
+            Err(error) if is_no_geometry_error(&error) => read(Geometry::Ignored),
+            result => result,
+        }
+    };
+    match read(false) {
+        Err(error @ Error::Parse(_)) if !error.is_over_limit() => read(true).map_err(|_| error),
         result => result,
     }
 }
@@ -131,7 +142,8 @@ fn scan_file(media: &MediaInput, index: usize, reading: &Gate, decoding: &Gate) 
         Ok(prefix) => prefix,
         Err(error) => return failed(FailedRecord::unread(index, error)),
     };
-    if prefix.get(128..132) != Some(b"DICM") {
+    let headerless = prefix.get(128..132) != Some(b"DICM");
+    if headerless && !starts_with_data_set(&prefix) {
         if has_dicom_extension(&file.key) {
             let kind = if prefix.len() < 132 {
                 FailKind::Truncated
@@ -143,25 +155,42 @@ fn scan_file(media: &MediaInput, index: usize, reading: &Gate, decoding: &Gate) 
         return Content::Other(prefix);
     }
     let _file_permit = reading.enter(media.size(file));
-    let bytes = match media.read_full(file, MAX_DICOM_FILE_BYTES) {
+    let bytes = match media.read_dicom(file) {
         Ok(bytes) => bytes,
         Err(ReadError::Damaged) => return failed(FailedRecord::of_kind(index, FailKind::Corrupt)),
         Err(error) => return failed(FailedRecord::unread(index, error)),
     };
-    let decoded = parse_metadata(&bytes).and_then(|image| {
+    let decoded = parse_metadata(&bytes).and_then(|(image, reading)| {
         let total = frame_bytes(&image).saturating_mul(image.number_of_frames.max(1));
         let batch = DECODE_BATCH_BYTES.min(decoding.limit);
         let _pixel_permit = decoding.enter(total.min(batch.max(frame_bytes(&image))));
-        decode_all(&bytes, &image, batch).map(|blank| (image, blank))
+        decode_all(&bytes, &image, reading, batch).map(|blank| (image, reading, blank))
     });
     match decoded {
-        Ok((image, blank_frames)) => Content::Image {
+        Ok((image, reading, blank_frames)) => Content::Image {
+            irregularities: {
+                let mut found = Vec::new();
+                if headerless {
+                    found.push(Irregularity::NoFileHeader);
+                }
+                if reading.lenient {
+                    found.extend(irregularities(&bytes));
+                }
+                found
+            },
             zeros: inspect(&bytes, image.transfer_syntax.is_compressed()),
             image: Box::new(image),
             blank_frames,
         },
         Err(error) => {
             let summary = scan_dicom_summary(&bytes).unwrap_or_default();
+            if headerless
+                && !has_dicom_extension(&file.key)
+                && summary.study_uid.is_none()
+                && summary.series_uid.is_none()
+            {
+                return Content::Other(prefix);
+            }
             failed(FailedRecord::from_error(index, &error, summary))
         }
     }

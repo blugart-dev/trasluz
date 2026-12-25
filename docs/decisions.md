@@ -438,6 +438,17 @@ by topic rather than by chronology.
     multi-byte Asian sets that voxel does not read, are never called different
     from a Latin name; two of them are still compared with each other.
   - Findings of the same kind in more than three series are told as one line.
+- Files that bend the standard (`parser/repair.rs`). A file is not damaged
+  because its writer was careless, and another copy would be the same.
+  - Only the doctor forgives, and only after the strict reading failed: no
+    file header (a bare data set), no `Modality`, no `SeriesInstanceUID`,
+    `HighBit` apart from `BitsStored - 1`, `PixelSpacing` 0, less than a frame
+    and 64 KiB of surplus pixel bytes. It is a notice, as other programs, and
+    the rest of voxel, reject these files.
+  - A file that begins at group 0002 lost its first bytes: that is damage.
+  - A gap of zeros among the data elements is an error everywhere. Implicit VR
+    took it for empty elements, and what was there vanished without a word.
+    Zeros after the pixels are padding.
 - Missing images (`analyze/numbers.rs`). Where slices have positions, the
   distances decide. `InstanceNumber` is for what they cannot see: radiographs,
   whole phases, every other slice.

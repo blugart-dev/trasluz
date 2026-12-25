@@ -521,11 +521,13 @@ pub(crate) fn analyze_media(
                 image,
                 blank_frames,
                 zeros,
+                irregularities,
             } => images.push(ParsedImage {
                 file_index,
                 image: *image,
                 blank_frames,
                 zeros,
+                irregularities,
             }),
             Content::Failed(record) => failed.push(*record),
             Content::Other(prefix) => others.push((file_index, prefix)),
@@ -547,11 +549,16 @@ pub(crate) fn analyze_media(
     let (mut media_issues, zip_report) = listing_issues(media, lang, &privacy);
     let mut other_files =
         describe_other_files(media, &others, &image_keys, &index.listed, lang, &privacy);
+    // Images that lost their first bytes begin at the file header.
+    let beheaded = others.iter().any(|(_, prefix)| {
+        prefix.starts_with(&[2, 0]) && matches!(prefix.get(4..6), Some(b"UL" | b"OB" | b"UI"))
+    });
     // Without any trace of a study, odd files are just files.
     let no_studies = image_keys.is_empty()
         && objects == 0
         && index.report.is_none()
         && other_files.zeroed == 0
+        && !beheaded
         && media_issues.is_empty();
     if no_studies {
         other_files.damaged = 0;

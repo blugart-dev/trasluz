@@ -585,3 +585,164 @@ fn a_damaged_image_is_not_also_missing() {
     let found = problems(&doctor(dir.path()));
     assert_eq!(found, ["defect truncated_files"]);
 }
+
+// M4: files that do not follow the standard but can be read are not damaged.
+
+fn write_with(dir: &TempDir, bytes: impl Fn(&mut ImageSpec) -> Vec<u8>) {
+    for number in 0..25 {
+        let mut spec = slice(16, 16, number);
+        dir.write(&format!("IM{number:04}"), &bytes(&mut spec));
+    }
+}
+
+/// In Implicit VR Little Endian, with a private element at the end.
+fn make_implicit(spec: &mut ImageSpec) {
+    spec.syntax = TestSyntax::Implicit;
+    spec.extra_elements = [
+        (TAG_STUDY_UID, &b"1.2.3.700"[..]),
+        (TAG_PATIENT_NAME, b"DOE^JOHN"),
+        ((0x0029, 0x1010), &[b'x'; 60]),
+    ]
+    .map(|(tag, value)| implicit_elem(tag, value))
+    .to_vec();
+}
+
+fn without(spec: &ImageSpec, tag: Tag) -> Vec<u8> {
+    image_bytes_with_tag_replacements(spec, &[(tag, Vec::new())])
+}
+
+/// The file with `extra` more bytes of pixels.
+fn with_longer_pixels(spec: &ImageSpec, extra: usize) -> Vec<u8> {
+    let mut pixels: Vec<u8> = spec
+        .samples
+        .iter()
+        .flat_map(|sample| (*sample as u16).to_le_bytes())
+        .collect();
+    pixels.resize(pixels.len() + extra, 7);
+    let pixels = explicit_elem(TAG_PIXEL_DATA, "OW", &pixels);
+    image_bytes_with_tag_replacements(spec, &[(TAG_PIXEL_DATA, pixels)])
+}
+
+/// What starts at the data set: no preamble, no file header.
+fn without_header(spec: &ImageSpec) -> Vec<u8> {
+    let first = if spec.syntax == TestSyntax::Implicit {
+        implicit_elem((0x0008, 0x0005), b"ISO_IR 100")
+    } else {
+        explicit_elem((0x0008, 0x0005), "CS", b"ISO_IR 100")
+    };
+    [first, image_dataset_bytes(spec)].concat()
+}
+
+#[test]
+fn files_that_bend_the_standard_are_not_damaged() {
+    type Change = fn(&mut ImageSpec) -> Vec<u8>;
+    let cases: [(&str, Change, &[&str]); 8] = [
+        ("no modality", |spec| without(spec, TAG_MODALITY), &[]),
+        ("no series", |spec| without(spec, TAG_SERIES_UID), &[]),
+        (
+            "high bit",
+            |spec| {
+                spec.bits_stored = Some(12);
+                spec.high_bit = Some(15);
+                image_bytes(spec)
+            },
+            &[],
+        ),
+        (
+            "zero spacing",
+            |spec| {
+                spec.spacing = [0.0, 0.0];
+                image_bytes(spec)
+            },
+            &["notice no_geometry"],
+        ),
+        ("longer pixels", |spec| with_longer_pixels(spec, 40), &[]),
+        ("no header", |spec| without_header(spec), &[]),
+        (
+            "no header, implicit",
+            |spec| {
+                make_implicit(spec);
+                without_header(spec)
+            },
+            &[],
+        ),
+        (
+            "no header nor series",
+            |spec| {
+                let header = file_meta(spec.syntax.transfer_syntax_uid()).len();
+                without(spec, TAG_SERIES_UID).split_off(header)
+            },
+            &[],
+        ),
+    ];
+    for (name, change, others) in cases {
+        let dir = TempDir::new("doctor-review7-odd");
+        write_with(&dir, change);
+        let json = doctor(dir.path());
+        let mut expected = others.to_vec();
+        expected.push("notice nonstandard_files");
+        assert_eq!(problems(&json), expected, "{name}");
+        assert_eq!(json["verdict_code"], "notice", "{name}");
+        assert_eq!(json["summary"]["open_image_count"], 25, "{name}");
+        assert!(!asks_for_another_copy(&json), "{name}");
+        assert_eq!(json["studies"].as_array().unwrap().len(), 1, "{name}");
+        let series = json["studies"][0]["series"].as_array().unwrap();
+        assert_eq!(series.len(), 1, "{name}");
+        assert!(series[0]["thumbnail_data_uri"].is_string(), "{name}");
+    }
+}
+
+#[test]
+fn damage_does_not_pass_for_a_bent_standard() {
+    let dir = TempDir::new("doctor-review7-header-hole");
+    let mut spec = slice(16, 16, 0);
+    make_implicit(&mut spec);
+    let bytes = image_bytes(&spec);
+    dir.write("IM0001", &bytes);
+    assert_healthy(&doctor(dir.path()));
+    let name = bytes.windows(8).position(|part| part == b"DOE^JOHN");
+    // The hole starts at a data element, as if a sector was lost.
+    let hole = name.expect("the name is in the file") - 8;
+    dir.write("IM0001", &zero(bytes, hole..hole + 16));
+    assert_defect(&doctor(dir.path()), "corrupt_files");
+
+    let dir = TempDir::new("doctor-review7-wrong-rows");
+    write_with(&dir, |spec| {
+        let bytes = image_bytes(spec);
+        spec.rows = 8;
+        spec.samples.truncate(8 * 16);
+        let half = image_bytes(spec);
+        // The header of an image half as tall.
+        let mut mixed = half[..half.len() - 8 * 16 * 2 - 4].to_vec();
+        mixed.extend(&bytes[bytes.len() - 16 * 16 * 2 - 4..]);
+        mixed
+    });
+    assert_defect(&doctor(dir.path()), "corrupt_files");
+
+    let dir = TempDir::new("doctor-review7-cut-raw");
+    write_with(&dir, |spec| {
+        let bytes = without_header(spec);
+        bytes[..bytes.len() - 100].to_vec()
+    });
+    assert_defect(&doctor(dir.path()), "truncated_files");
+}
+
+#[test]
+fn images_without_their_first_bytes_are_a_damaged_study() {
+    let dir = TempDir::new("doctor-review7-beheaded");
+    write_with(&dir, |spec| image_bytes(spec).split_off(132));
+    let json = doctor(dir.path());
+    assert_eq!(json["verdict_code"], "unusable", "{}", json["verdict"]);
+    assert_defect(&json, "damaged_files");
+}
+
+#[test]
+fn zeros_after_the_pixels_are_padding() {
+    let dir = TempDir::new("doctor-review7-padding");
+    write_with(&dir, |spec| {
+        let mut bytes = image_bytes(spec);
+        bytes.resize(bytes.len().next_multiple_of(2048), 0);
+        bytes
+    });
+    assert_healthy(&doctor(dir.path()));
+}

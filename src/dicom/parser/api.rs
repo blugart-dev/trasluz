@@ -11,13 +11,14 @@ use super::primitives::{
     configured_decode_memory_budget, decode_text, ensure_decode_memory_budget, is_long_vr,
     is_valid_vr, parse_error, parse_transfer_syntax_uid, read_bytes, read_header,
 };
+use super::repair::repair;
 use super::sequences::{checked_item_len, skip_sequence};
 use super::tags::{
     BYTES_PER_COMPACT_SAMPLE, BYTES_PER_PUBLIC_SAMPLE, TAG_PIXEL_DATA, TAG_SERIES_UID,
     UNDEFINED_LENGTH,
 };
 use super::types::{DicomImage, RawFields, TransferSyntax};
-use super::validate::{Geometry, validate_image_fields};
+use super::validate::{Geometry, Reading, validate_image_fields};
 use crate::dicom::deflate::{InflateLease, inflate_raw_with_progress, lock_inflate};
 
 const DEFLATE_STOP_SENTINEL: &str = "\0voxel-deflate-early-stop";
@@ -364,22 +365,25 @@ pub(crate) fn parse_dicom_selected_frames(
     data: &[u8],
     requested: &[usize],
 ) -> Result<(DicomImage, CompactDecodedFrames), Error> {
-    parse_selected_frames_with(data, requested, Geometry::Required)
+    parse_selected_frames_with(data, requested, Reading::STRICT)
 }
 
 pub(crate) fn parse_selected_frames_with(
     data: &[u8],
     requested: &[usize],
-    geometry: Geometry,
+    reading: Reading,
 ) -> Result<(DicomImage, CompactDecodedFrames), Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
-    let parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    let mut parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    if reading.lenient {
+        repair(&mut parsed.fields, parsed.transfer_syntax);
+    }
     let dataset = parsed.dataset.as_ref();
     let validated = validate_image_fields(
         parsed.transfer_syntax,
         parsed.fields,
         false,
-        geometry,
+        reading.geometry,
         memory_budget_bytes,
         dataset,
     )?;
@@ -430,17 +434,20 @@ pub(crate) fn parse_selected_frames_with(
 /// Parse and validate DICOM metadata and pixel-payload structure without
 /// decoding pixel samples. The returned image has an empty `frames` vector.
 pub(crate) fn parse_dicom_metadata(data: &[u8]) -> Result<DicomImage, Error> {
-    parse_metadata_with(data, Geometry::Required)
+    parse_metadata_with(data, Reading::STRICT)
 }
 
-pub(crate) fn parse_metadata_with(data: &[u8], geometry: Geometry) -> Result<DicomImage, Error> {
+pub(crate) fn parse_metadata_with(data: &[u8], reading: Reading) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
-    let parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    let mut parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    if reading.lenient {
+        repair(&mut parsed.fields, parsed.transfer_syntax);
+    }
     let validated = validate_image_fields(
         parsed.transfer_syntax,
         parsed.fields,
         true,
-        geometry,
+        reading.geometry,
         memory_budget_bytes,
         parsed.dataset.as_ref(),
     )?;

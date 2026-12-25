@@ -98,6 +98,18 @@ pub(super) fn parse_dataset(
     let mut pos = start;
     let mut fields = RawFields::new();
     while pos < data.len() {
+        let rest = &data[pos..];
+        if fields.pixel_data.is_some() && rest.iter().all(|byte| *byte == 0) {
+            // Some copies fill files up to whole sectors.
+            break;
+        }
+        if rest.starts_with(&[0; 8]) {
+            // Implicit VR would take it for empty elements and lose what was
+            // there, which may be the patient's name, without a word.
+            return Err(parse_error(
+                "the dataset has a gap filled with zeros instead of data elements",
+            ));
+        }
         let header = read_header(data, &mut pos, data.len(), !implicit, order)?;
         if header.tag.0 == 0xFFFE {
             return Err(parse_error(format!(

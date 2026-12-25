@@ -92,6 +92,37 @@ pub(crate) enum Geometry {
     Ignored,
 }
 
+/// How much a file may lack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) geometry: Geometry,
+    /// Whether to repair what other programs also forgive.
+    pub(crate) lenient: bool,
+}
+
+impl Reading {
+    pub(crate) const STRICT: Self = Self {
+        geometry: Geometry::Required,
+        lenient: false,
+    };
+    /// From the strictest to the most tolerant.
+    pub(crate) const ALL: [Self; 4] = [
+        Self::STRICT,
+        Self {
+            geometry: Geometry::Ignored,
+            lenient: false,
+        },
+        Self {
+            geometry: Geometry::Required,
+            lenient: true,
+        },
+        Self {
+            geometry: Geometry::Ignored,
+            lenient: true,
+        },
+    ];
+}
+
 pub(super) fn validate_image_fields(
     transfer_syntax: TransferSyntax,
     fields: RawFields,

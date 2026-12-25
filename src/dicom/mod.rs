@@ -17,8 +17,9 @@ pub use parser::{
     parse_dicom_with_memory_limit, read_dicom,
 };
 pub(crate) use parser::{
-    DicomSummary, Geometry, StoredPixels, configured_decode_memory_budget, extract_series_uid,
-    is_unknown_character, pack_raw_sample, parse_dicom_metadata, parse_dicom_selected_frames,
-    parse_dicomdir, parse_metadata_with, parse_selected_frames_with, scan_dicom_summary,
-    stored_pixels,
+    DicomSummary, Geometry, Irregularity, Reading, StoredPixels, configured_decode_memory_budget,
+    extract_series_uid, irregularities, is_unknown_character, pack_raw_sample,
+    parse_dicom_metadata, parse_dicom_selected_frames, parse_dicomdir, parse_metadata_with,
+    parse_selected_frames_with, scan_dicom_summary, starts_with_data_set, stored_pixels,
+    with_file_header,
 };

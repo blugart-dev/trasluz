@@ -1,11 +1,10 @@
 //! One small preview per series: a middle slice, with the window the file
 //! asks for, or one taken from its own values when that shows nothing.
 
-use crate::dicom::{DicomImage, Geometry, parse_selected_frames_with};
+use crate::dicom::{DicomImage, Reading, parse_selected_frames_with};
 use crate::render::{RenderedImage, encode_png};
 
 use super::media::MediaInput;
-use super::zip::MAX_DICOM_FILE_BYTES;
 
 /// A preview needs at least this difference between its dark and light
 /// parts, in grey levels, to show anything.
@@ -186,12 +185,10 @@ pub(crate) fn preview(
     max_side: usize,
 ) -> Option<String> {
     candidates.iter().find_map(|&(file, frame)| {
-        let bytes = media
-            .read_full(&media.files[file], MAX_DICOM_FILE_BYTES)
-            .ok()?;
-        let (image, frames) = parse_selected_frames_with(&bytes, &[frame], Geometry::Required)
-            .or_else(|_| parse_selected_frames_with(&bytes, &[frame], Geometry::Ignored))
-            .ok()?;
+        let bytes = media.read_dicom(&media.files[file]).ok()?;
+        let (image, frames) = Reading::ALL
+            .iter()
+            .find_map(|reading| parse_selected_frames_with(&bytes, &[frame], *reading).ok())?;
         let png = render(&image, frame, &frames.first()?.1, max_side)?;
         Some(format!("data:image/png;base64,{}", base64_encode(&png)))
     })

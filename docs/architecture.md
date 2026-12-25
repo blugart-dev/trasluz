@@ -37,6 +37,8 @@ into focused modules.
     extraction.
   - `charset.rs` reads names and descriptions in the character set that the
     file declares.
+  - `repair.rs` lets the study doctor read files that do not follow the
+    standard but are not damaged.
   - `summary.rs` scans top-level reporting tags best-effort from failed or
     unusable Part 10 files for the study doctor, without exposing identity
     values.
