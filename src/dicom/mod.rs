@@ -4,6 +4,7 @@ mod csa;
 mod deflate;
 mod jpeg2000;
 mod jpeg_dct;
+mod jpeg_frames;
 mod jpeg_lossless;
 mod jpeg_ls;
 mod parser;

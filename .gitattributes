@@ -1,0 +1,5 @@
+# Bytes that a change of line ends would spoil.
+tests/fixtures/**/*.bin binary
+tests/fixtures/**/*.raw binary
+tests/fixtures/**/*.j2k binary
+tests/fixtures/**/*.jp2 binary

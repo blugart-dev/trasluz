@@ -1,6 +1,4 @@
-use crate::dicom::jpeg_dct::{JpegDctInfo, validate_jpeg_dct_frames};
-use crate::dicom::jpeg_lossless::{JpegLosslessInfo, validate_jpeg_lossless_frames};
-use crate::dicom::jpeg_ls::{JpegLsInfo, validate_jpeg_ls_frames};
+use crate::dicom::jpeg_frames::{JpegInfo, JpegProcess};
 use crate::dicom::jpeg2000::{Jpeg2000Info, validate_jpeg2000_frames};
 use crate::dicom::uncompressed_encap::validate_uncompressed_encapsulated_frames;
 use crate::error::Error;
@@ -213,20 +211,15 @@ pub(super) fn validate_image_fields(
             photometric.as_str()
         )));
     }
-    if is_color
+    let jpeg_process = transfer_syntax.jpeg_process();
+    if photometric == PhotometricInterpretation::PaletteColor
         && matches!(
-            transfer_syntax,
-            TransferSyntax::JpegBaseline
-                | TransferSyntax::JpegExtended
-                | TransferSyntax::JpegLsLossless
-                | TransferSyntax::JpegLsNearLossless
-                | TransferSyntax::JpegLosslessProcess14
-                | TransferSyntax::JpegLosslessSv1
+            jpeg_process,
+            Some(JpegProcess::Baseline | JpegProcess::Extended | JpegProcess::LsNear)
         )
     {
         return Err(Error::Unsupported(format!(
-            "color/colour PhotometricInterpretation '{}' with transfer syntax {} is not supported; color images are supported only with uncompressed transfer syntaxes",
-            photometric.as_str(),
+            "PhotometricInterpretation 'PALETTE COLOR' with the lossy transfer syntax {} is not supported: an index into the palette that is not exact is another color",
             transfer_syntax.uid()
         )));
     }
@@ -539,53 +532,27 @@ pub(super) fn validate_image_fields(
             )?;
         }
         (
-            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
+            TransferSyntax::JpegBaseline
+            | TransferSyntax::JpegExtended
+            | TransferSyntax::JpegLosslessProcess14
+            | TransferSyntax::JpegLosslessSv1
+            | TransferSyntax::JpegLsLossless
+            | TransferSyntax::JpegLsNearLossless,
             PixelDataRaw::Encapsulated { bot, fragments },
         ) => {
-            if validate_payload_structure {
-                let info = JpegLosslessInfo {
+            if validate_payload_structure && let Some(process) = jpeg_process {
+                let info = JpegInfo {
+                    process,
                     frames: number_of_frames,
                     rows,
                     cols,
+                    samples_per_pixel,
+                    ybr: photometric.is_ybr(),
                     bits_allocated,
                     bits_stored,
                     signed,
                 };
-                validate_jpeg_lossless_frames(&info, bot, fragments)?;
-            }
-        }
-        (
-            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            if validate_payload_structure {
-                let info = JpegDctInfo {
-                    frames: number_of_frames,
-                    rows,
-                    cols,
-                    bits_allocated,
-                    bits_stored,
-                    signed,
-                    extended: transfer_syntax == TransferSyntax::JpegExtended,
-                };
-                validate_jpeg_dct_frames(&info, bot, fragments)?;
-            }
-        }
-        (
-            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            if validate_payload_structure {
-                let info = JpegLsInfo {
-                    frames: number_of_frames,
-                    rows,
-                    cols,
-                    bits_allocated,
-                    bits_stored,
-                    signed,
-                    near_allowed: transfer_syntax == TransferSyntax::JpegLsNearLossless,
-                };
-                validate_jpeg_ls_frames(&info, bot, fragments)?;
+                info.validate(bot, fragments)?;
             }
         }
         (

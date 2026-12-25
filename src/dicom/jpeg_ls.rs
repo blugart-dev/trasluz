@@ -1,12 +1,13 @@
 //! ITU-T T.87 JPEG-LS decoding for DICOM transfer syntaxes
 //! 1.2.840.10008.1.2.4.80 (lossless) and .81 (near-lossless).
 //!
-//! Supported: single-component grayscale, precision 2..=16 bits, LOCO-I
-//! regular and run modes, default and LSE type-1 coding parameters, NEAR
+//! Supported: grayscale, and three full components in separate scans or
+//! interleaved by line or by sample, precision 2..=16 bits, LOCO-I regular and run modes, default and LSE type-1 coding parameters, NEAR
 //! near-lossless error bounds, and encapsulated frames with or without a
 //! Basic Offset Table.
 
-use crate::dicom::rle::{EncapsulatedFragment, decode_sample};
+use crate::dicom::jpeg_frames::{JpegInfo, JpegProcess};
+use crate::dicom::rle::decode_sample;
 use crate::error::Error;
 
 const MARKER_SOI: u8 = 0xD8;
@@ -27,29 +28,6 @@ fn jls_error(message: impl Into<String>) -> Error {
 
 fn jls_unsupported(message: impl Into<String>) -> Error {
     Error::Unsupported(format!("JPEG-LS: {}", message.into()))
-}
-
-/// Image-level DICOM context needed while decoding JPEG-LS frames.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct JpegLsInfo {
-    pub frames: usize,
-    pub rows: usize,
-    pub cols: usize,
-    pub bits_allocated: u16,
-    pub bits_stored: u16,
-    pub signed: bool,
-    /// True for .81 near-lossless; false for .80 lossless.
-    pub near_allowed: bool,
-}
-
-fn with_frame_context(frame_index: usize, error: Error) -> Error {
-    match error {
-        Error::Parse(message) => Error::Parse(format!("JPEG-LS frame {frame_index}: {message}")),
-        Error::Unsupported(message) => {
-            Error::Unsupported(format!("JPEG-LS frame {frame_index}: {message}"))
-        }
-        other => other,
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -342,36 +320,10 @@ impl<'a> BitReader<'a> {
         Ok(value)
     }
 
-    fn read_marker_at_end(&mut self) -> Result<(u8, usize), Error> {
-        self.buffer = 0;
-        self.bits = 0;
-        if self.data.get(self.pos) != Some(&0xFF) {
-            return Err(jls_error(
-                "expected marker prefix FF after JPEG-LS entropy-coded scan",
-            ));
-        }
-        self.pos += 1;
-        loop {
-            let code = *self
-                .data
-                .get(self.pos)
-                .ok_or_else(|| jls_error("truncated marker after JPEG-LS scan"))?;
-            self.pos += 1;
-            match code {
-                0xFF => continue,
-                0x00 => {
-                    return Err(jls_error(
-                        "invalid FF00 stuffing outside JPEG-LS entropy data",
-                    ));
-                }
-                other if other < 0x80 => {
-                    return Err(jls_error(format!(
-                        "invalid marker FF{other:02X} after JPEG-LS scan"
-                    )));
-                }
-                other => return Ok((other, self.pos)),
-            }
-        }
+    /// Leaves the bits that fill the last byte of a scan and returns where the
+    /// next marker is.
+    fn finish(self) -> usize {
+        self.pos
     }
 }
 
@@ -462,10 +414,10 @@ struct FrameHeader {
     precision: u8,
     width: usize,
     height: usize,
-    component_id: u8,
+    component_ids: Vec<u8>,
 }
 
-fn parse_sof55(payload: &[u8], info: &JpegLsInfo) -> Result<FrameHeader, Error> {
+fn parse_sof55(payload: &[u8], info: &JpegInfo) -> Result<FrameHeader, Error> {
     if payload.len() < 6 {
         return Err(jls_error("truncated SOF55 frame header"));
     }
@@ -501,25 +453,30 @@ fn parse_sof55(payload: &[u8], info: &JpegLsInfo) -> Result<FrameHeader, Error> 
             payload.len()
         )));
     }
-    if components != 1 {
+    if components != info.samples_per_pixel {
         return Err(jls_unsupported(format!(
-            "multi-component/color JPEG-LS streams are not supported (components={components}); only single-component grayscale is supported"
+            "a JPEG-LS stream with {components} color component(s) in an image with SamplesPerPixel={} is not supported",
+            info.samples_per_pixel
         )));
     }
-    let component_id = payload[6];
-    let sampling = payload[7];
-    let horizontal = sampling >> 4;
-    let vertical = sampling & 0x0F;
-    if horizontal != 1 || vertical != 1 {
-        return Err(jls_unsupported(format!(
-            "JPEG-LS component sampling {horizontal}x{vertical} is not supported; only 1x1 sampling for a single component is supported"
-        )));
-    }
-    if payload[8] > 3 {
-        return Err(jls_error(format!(
-            "invalid JPEG-LS component mapping table selector {}",
-            payload[8]
-        )));
+    let mut component_ids: Vec<u8> = Vec::with_capacity(components);
+    for &[id, sampling, table] in payload[6..].as_chunks::<3>().0 {
+        if sampling != 0x11 {
+            return Err(jls_unsupported(format!(
+                "JPEG-LS component sampling {}x{} is not supported; only 1x1 sampling is",
+                sampling >> 4,
+                sampling & 0x0F
+            )));
+        }
+        if table > 3 {
+            return Err(jls_error(format!(
+                "invalid JPEG-LS component mapping table selector {table}"
+            )));
+        }
+        if component_ids.contains(&id) {
+            return Err(jls_error(format!("component {id} is declared twice")));
+        }
+        component_ids.push(id);
     }
     if width != info.cols || height != info.rows {
         return Err(jls_error(format!(
@@ -531,7 +488,7 @@ fn parse_sof55(payload: &[u8], info: &JpegLsInfo) -> Result<FrameHeader, Error> 
         precision,
         width,
         height,
-        component_id,
+        component_ids,
     })
 }
 
@@ -560,7 +517,7 @@ fn parse_lse(payload: &[u8], parameters: &mut LseParameters) -> Result<(), Error
         }
         2 | 3 => {
             return Err(jls_unsupported(
-                "JPEG-LS palette/mapping tables (LSE type 2/3) are not supported for grayscale",
+                "JPEG-LS palette/mapping tables (LSE type 2/3) are not supported",
             ));
         }
         4 => {
@@ -577,56 +534,92 @@ fn parse_lse(payload: &[u8], parameters: &mut LseParameters) -> Result<(), Error
     Ok(())
 }
 
-struct ScanHeader {
-    near: u8,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interleave {
+    /// One component per scan.
+    None,
+    /// A line of each component by turns.
+    Line,
+    /// A sample of each component by turns.
+    Sample,
 }
 
-fn parse_sos(payload: &[u8], frame: &FrameHeader, info: &JpegLsInfo) -> Result<ScanHeader, Error> {
-    if payload.is_empty() {
+struct ScanHeader {
+    /// Positions of the components in the frame header.
+    components: Vec<usize>,
+    near: u8,
+    interleave: Interleave,
+}
+
+fn parse_sos(payload: &[u8], frame: &FrameHeader, info: &JpegInfo) -> Result<ScanHeader, Error> {
+    let Some(&count) = payload.first() else {
         return Err(jls_error("truncated JPEG-LS SOS scan header"));
+    };
+    let count = usize::from(count);
+    let total = frame.component_ids.len();
+    if count == 0 {
+        return Err(jls_error("SOS scan header declares zero components"));
     }
-    if payload[0] != 1 {
-        return Err(jls_unsupported(
-            "multi-component/color JPEG-LS scans are not supported; only one scan component is supported",
-        ));
-    }
-    if payload.len() != 6 {
-        return Err(jls_error(format!(
-            "invalid JPEG-LS SOS segment length {}: expected 6 payload bytes for one grayscale component",
-            payload.len()
+    if count != 1 && count != total {
+        return Err(jls_unsupported(format!(
+            "a JPEG-LS scan of {count} color components in a frame of {total} is not supported"
         )));
     }
-    if payload[1] != frame.component_id {
+    if payload.len() != 4 + 2 * count {
         return Err(jls_error(format!(
-            "SOS component selector {} does not match SOF55 component {}",
-            payload[1], frame.component_id
+            "invalid JPEG-LS SOS segment length {}: expected {} payload bytes for {count} component(s)",
+            payload.len(),
+            4 + 2 * count
         )));
     }
-    if payload[2] != 0 {
-        return Err(jls_unsupported(
-            "JPEG-LS mapping table selectors in SOS are not supported for grayscale",
-        ));
+    let (selectors, parameters) = payload[1..].split_at(2 * count);
+    let mut components: Vec<usize> = Vec::with_capacity(count);
+    for &[id, table] in selectors.as_chunks::<2>().0 {
+        let Some(index) = frame.component_ids.iter().position(|&other| other == id) else {
+            return Err(jls_error(format!(
+                "SOS component selector {id} does not match any SOF55 component"
+            )));
+        };
+        if components.contains(&index) {
+            return Err(jls_error(format!("SOS selects component {id} twice")));
+        }
+        if table != 0 {
+            return Err(jls_unsupported(
+                "JPEG-LS mapping table selectors in SOS are not supported",
+            ));
+        }
+        components.push(index);
     }
-    let near = payload[3];
-    if near != 0 && !info.near_allowed {
+    let near = parameters[0];
+    if near != 0 && info.process != JpegProcess::LsNear {
         return Err(jls_error(format!(
             "JPEG-LS lossless transfer syntax requires NEAR=0, found NEAR={near}"
         )));
     }
-    if payload[4] != 0 {
-        return Err(jls_unsupported(format!(
-            "JPEG-LS interleaving mode ILV={} is not supported; only non-interleaved single-component scans are supported",
-            payload[4]
-        )));
-    }
-    if payload[5] != 0 {
+    let interleave = match (parameters[1], count) {
+        (0, 1) => Interleave::None,
+        (1, 2..) => Interleave::Line,
+        (2, 2..) => Interleave::Sample,
+        (mode, _) => {
+            return Err(jls_unsupported(format!(
+                "JPEG-LS interleaving mode ILV={mode} in a scan of {count} component(s) is not supported"
+            )));
+        }
+    };
+    if parameters[2] != 0 {
         return Err(jls_unsupported(
             "JPEG-LS point transform/successive approximation in SOS is not supported",
         ));
     }
-    Ok(ScanHeader { near })
+    Ok(ScanHeader {
+        components,
+        near,
+        interleave,
+    })
 }
 
+/// Goes over the entropy-coded data of a scan and returns where the marker
+/// after it is.
 fn scan_entropy_markers(data: &[u8], mut pos: usize) -> Result<usize, Error> {
     loop {
         let byte = *data
@@ -652,18 +645,13 @@ fn scan_entropy_markers(data: &[u8], mut pos: usize) -> Result<usize, Error> {
             pos += 1;
         }
         match code {
-            MARKER_EOI => return Ok(pos),
             0xD0..=0xD7 => continue,
             other if other < 0x80 => {
                 return Err(jls_error(format!(
                     "invalid marker FF{other:02X} after JPEG-LS scan fill bytes"
                 )));
             }
-            other => {
-                return Err(jls_error(format!(
-                    "unexpected marker FF{other:02X} in JPEG-LS scan"
-                )));
-            }
+            _ => return Ok(pos - 2),
         }
     }
 }
@@ -750,161 +738,243 @@ fn apply_near_and_level(prediction: i64, state: &JlsState) -> i32 {
     value as i32
 }
 
+/// Samples around the one to be decoded: before it, above, above and before,
+/// above and after. The names are those of the standard.
+#[derive(Clone, Copy)]
+struct Neighbours {
+    ra: i32,
+    rb: i32,
+    rc: i32,
+    rd: i32,
+}
+
+impl Neighbours {
+    /// `corner` is the first sample two rows above.
+    fn at(x: usize, current_row: &[i32], previous_row: &[i32], corner: i32) -> Self {
+        let rb = previous_row[x];
+        let (ra, rc) = if x > 0 {
+            (current_row[x - 1], previous_row[x - 1])
+        } else {
+            (rb, corner)
+        };
+        Self {
+            ra,
+            rb,
+            rc,
+            rd: previous_row.get(x + 1).copied().unwrap_or(rb),
+        }
+    }
+
+    /// Zero if everything around is the same, within the error allowed.
+    fn context(self, state: &JlsState) -> i32 {
+        let quantize = |difference| quantize(state.thresholds, state.near, difference);
+        quantize(self.rd - self.rb) * 81
+            + quantize(self.rb - self.rc) * 9
+            + quantize(self.rc - self.ra)
+    }
+}
+
+fn decode_regular_sample(
+    state: &mut JlsState,
+    bits: &mut BitReader<'_>,
+    around: Neighbours,
+    context: i32,
+) -> Result<i32, Error> {
+    let Neighbours { ra, rb, rc, .. } = around;
+    let base_prediction = mid_pred(ra, ra + rb - rc, rb);
+    let q = context.unsigned_abs() as usize;
+    let sign = if context < 0 { -1 } else { 1 };
+    let prediction = (base_prediction + sign * state.c[q]).clamp(0, state.maxval);
+    let error = decode_regular(bits, state, q)?;
+    Ok(apply_near_and_level(
+        i64::from(prediction) + i64::from(sign) * error,
+        state,
+    ))
+}
+
+/// Pixels of a run that starts with `left` pixels to the end of the line. If
+/// they are fewer than `left`, the run ends with a different pixel.
+fn decode_run(state: &mut JlsState, bits: &mut BitReader<'_>, left: usize) -> Result<usize, Error> {
+    let mut run = 0usize;
+    while bits.get_bit()? == 1 {
+        let chunk = 1usize << LOG2_RUN[state.run_index];
+        if run + chunk > left {
+            return Ok(left);
+        }
+        run += chunk;
+        if state.run_index < 31 {
+            state.run_index += 1;
+        }
+        if run == left {
+            return Ok(left);
+        }
+    }
+    run += bits.get_bits(u32::from(LOG2_RUN[state.run_index]))? as usize;
+    if run >= left {
+        return Err(jls_error(
+            "JPEG-LS run mode aborted run reaches end of line",
+        ));
+    }
+    Ok(run)
+}
+
+/// The sample that ends a run of `ra` below `rb`.
+fn decode_interruption(
+    state: &mut JlsState,
+    bits: &mut BitReader<'_>,
+    ra: i32,
+    rb: i32,
+    ri_type: usize,
+) -> Result<i32, Error> {
+    let limit_add = i32::from(LOG2_RUN[state.run_index]);
+    let error = decode_runterm(bits, state, ri_type, limit_add)?;
+    let prediction = if ri_type == 1 {
+        i64::from(ra) + error
+    } else if rb < ra {
+        i64::from(rb) - error
+    } else {
+        i64::from(rb) + error
+    };
+    Ok(apply_near_and_level(prediction, state))
+}
+
 fn decode_line(
     state: &mut JlsState,
     bits: &mut BitReader<'_>,
     previous_row: &[i32],
     current_row: &mut [i32],
-    last2: i32,
+    corner: i32,
 ) -> Result<(), Error> {
     let width = current_row.len();
     let mut x = 0usize;
     while x < width {
-        let ra = if x > 0 {
-            current_row[x - 1]
-        } else {
-            previous_row[0]
-        };
-        let rb = previous_row[x];
-        let rc = if x > 0 { previous_row[x - 1] } else { last2 };
-        let rd = if x + 1 >= width {
-            previous_row[x]
-        } else {
-            previous_row[x + 1]
-        };
-        let d0 = rd - rb;
-        let d1 = rb - rc;
-        let d2 = rc - ra;
-        if d0.abs() <= state.near && d1.abs() <= state.near && d2.abs() <= state.near {
-            loop {
-                if bits.get_bit()? == 0 {
-                    break;
-                }
-                let chunk = 1usize << LOG2_RUN[state.run_index];
-                let mut run = chunk;
-                if x + run > width {
-                    run = width - x;
-                }
-                for slot in &mut current_row[x..x + run] {
-                    *slot = ra;
-                }
-                x += run;
-                if run != chunk {
-                    return Ok(());
-                }
-                if state.run_index < 31 {
-                    state.run_index += 1;
-                }
-                if x >= width {
-                    return Ok(());
-                }
-            }
-            let run_bits = LOG2_RUN[state.run_index];
-            let mut run = if run_bits > 0 {
-                bits.get_bits(u32::from(run_bits))? as usize
-            } else {
-                0
-            };
-            if x + run > width {
-                run = width - x;
-            }
-            for slot in &mut current_row[x..x + run] {
-                *slot = ra;
-            }
-            x += run;
-            if x >= width {
-                return Err(jls_error(
-                    "JPEG-LS run mode aborted run reaches end of line",
-                ));
-            }
+        let around = Neighbours::at(x, current_row, previous_row, corner);
+        let context = around.context(state);
+        if context != 0 {
+            current_row[x] = decode_regular_sample(state, bits, around, context)?;
+            x += 1;
+            continue;
+        }
+        let ra = around.ra;
+        let run = decode_run(state, bits, width - x)?;
+        current_row[x..x + run].fill(ra);
+        x += run;
+        if x < width {
             let rb = previous_row[x];
             let ri_type = usize::from((ra - rb).abs() <= state.near);
-            let limit_add = i32::from(LOG2_RUN[state.run_index]);
-            let err = decode_runterm(bits, state, ri_type, limit_add)?;
-            if state.run_index > 0 {
-                state.run_index -= 1;
-            }
-            let prediction = if state.near > 0 && ri_type == 1 {
-                i64::from(ra) + err
-            } else if rb < ra {
-                i64::from(rb) - err
-            } else {
-                i64::from(rb) + err
-            };
-            current_row[x] = apply_near_and_level(prediction, state);
-            x += 1;
-        } else {
-            let context = quantize(state.thresholds, state.near, d0) * 81
-                + quantize(state.thresholds, state.near, d1) * 9
-                + quantize(state.thresholds, state.near, d2);
-            let base_prediction = mid_pred(ra, ra + rb - rc, rb);
-            let (q, sign, adjusted_prediction) = if context < 0 {
-                let q = (-context) as usize;
-                let adjusted = (base_prediction - state.c[q]).clamp(0, state.maxval);
-                (q, true, adjusted)
-            } else {
-                let q = context as usize;
-                let adjusted = (base_prediction + state.c[q]).clamp(0, state.maxval);
-                (q, false, adjusted)
-            };
-            let decoded = decode_regular(bits, state, q)?;
-            let delta = if sign { -decoded } else { decoded };
-            let prediction = i64::from(adjusted_prediction) + delta;
-            current_row[x] = apply_near_and_level(prediction, state);
+            current_row[x] = decode_interruption(state, bits, ra, rb, ri_type)?;
+            state.run_index = state.run_index.saturating_sub(1);
             x += 1;
         }
     }
     Ok(())
 }
 
+/// A line of several components whose samples come by turns. They have their
+/// runs together, and share the contexts.
+fn decode_line_by_sample(
+    state: &mut JlsState,
+    bits: &mut BitReader<'_>,
+    rows: &mut [ComponentRows],
+) -> Result<(), Error> {
+    let width = rows[0].current.len();
+    let mut around = Vec::with_capacity(rows.len());
+    let mut x = 0usize;
+    while x < width {
+        around.clear();
+        around.extend(rows.iter().map(|row| {
+            let around = Neighbours::at(x, &row.current, &row.previous, row.corner);
+            (around, around.context(state))
+        }));
+        if around.iter().any(|&(_, context)| context != 0) {
+            for (row, &(around, context)) in rows.iter_mut().zip(&around) {
+                row.current[x] = decode_regular_sample(state, bits, around, context)?;
+            }
+            x += 1;
+            continue;
+        }
+        let run = decode_run(state, bits, width - x)?;
+        for (row, (around, _)) in rows.iter_mut().zip(&around) {
+            row.current[x..x + run].fill(around.ra);
+        }
+        x += run;
+        if x < width {
+            for (row, (around, _)) in rows.iter_mut().zip(&around) {
+                let rb = row.previous[x];
+                row.current[x] = decode_interruption(state, bits, around.ra, rb, 0)?;
+            }
+            state.run_index = state.run_index.saturating_sub(1);
+            x += 1;
+        }
+    }
+    Ok(())
+}
+
+/// What a component keeps from one line to the next.
+struct ComponentRows {
+    previous: Vec<i32>,
+    current: Vec<i32>,
+    corner: i32,
+    run_index: usize,
+}
+
+/// Decodes a scan into its places of `output`, which has the samples of each
+/// pixel together, and returns where the marker after it is.
 fn decode_scan(
     data: &[u8],
     start: usize,
     frame: &FrameHeader,
     scan: &ScanHeader,
     parameters: LseParameters,
-    info: &JpegLsInfo,
-) -> Result<(Vec<i32>, usize), Error> {
+    info: &JpegInfo,
+    output: &mut [i32],
+) -> Result<usize, Error> {
     let mut state = JlsState::new(frame.precision, scan.near, parameters)?;
-    let width = frame.width;
-    let height = frame.height;
-    let sample_count = width
-        .checked_mul(height)
-        .ok_or_else(|| jls_error("JPEG-LS frame sample count overflow"))?;
-    let mut output = vec![0i32; sample_count];
-    let mut previous_row = vec![0i32; width];
-    let mut current_row = vec![0i32; width];
-    let mut last2 = 0i32;
+    let count = frame.component_ids.len();
+    let mut rows: Vec<ComponentRows> = scan
+        .components
+        .iter()
+        .map(|_| ComponentRows {
+            previous: vec![0; frame.width],
+            current: vec![0; frame.width],
+            corner: 0,
+            run_index: 0,
+        })
+        .collect();
     let mut bits = BitReader::new(data, start);
     let output_bits = info.bits_stored.max(u16::from(frame.precision));
-    for y in 0..height {
-        let old_first = previous_row[0];
-        decode_line(
-            &mut state,
-            &mut bits,
-            &previous_row,
-            &mut current_row,
-            last2,
-        )?;
-        for x in 0..width {
-            output[y * width + x] = decode_sample(current_row[x] as u32, output_bits, info.signed);
+    for pixels in output.chunks_exact_mut(frame.width * count) {
+        if scan.interleave == Interleave::Sample {
+            decode_line_by_sample(&mut state, &mut bits, &mut rows)?;
+        } else {
+            for row in &mut rows {
+                state.run_index = row.run_index;
+                decode_line(
+                    &mut state,
+                    &mut bits,
+                    &row.previous,
+                    &mut row.current,
+                    row.corner,
+                )?;
+                row.run_index = state.run_index;
+            }
         }
-        last2 = old_first;
-        std::mem::swap(&mut previous_row, &mut current_row);
+        for (row, &index) in rows.iter_mut().zip(&scan.components) {
+            for (pixel, &value) in pixels.chunks_exact_mut(count).zip(&row.current) {
+                pixel[index] = decode_sample(value as u32, output_bits, info.signed);
+            }
+            row.corner = row.previous[0];
+            std::mem::swap(&mut row.previous, &mut row.current);
+        }
     }
-    let (marker, end) = bits.read_marker_at_end()?;
-    if marker != MARKER_EOI {
-        return Err(jls_error(format!(
-            "expected EOI (FFD9) after JPEG-LS scan, found marker FF{marker:02X}"
-        )));
-    }
-    Ok((output, end))
+    Ok(bits.finish())
 }
 
-fn decode_one_stream(
+/// See `JpegInfo::stream`.
+pub(super) fn decode_stream(
     data: &[u8],
     start: usize,
-    info: &JpegLsInfo,
+    info: &JpegInfo,
     decode_samples: bool,
 ) -> Result<(Vec<i32>, usize), Error> {
     let mut pos = start;
@@ -916,6 +986,8 @@ fn decode_one_stream(
     }
     let mut frame: Option<FrameHeader> = None;
     let mut parameters = LseParameters::default();
+    let mut output: Vec<i32> = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
 
     loop {
         let marker = read_marker(data, &mut pos)?;
@@ -933,14 +1005,28 @@ fn decode_one_stream(
             }
             0x01 => continue,
             0xE0..=0xEF | 0xFE => {
-                let _ = read_segment(data, &mut pos, marker)?;
+                let payload = read_segment(data, &mut pos, marker)?;
+                // Of HP, for RGB images: the samples are not those of the
+                // image but differences between its colours.
+                if marker == 0xE8
+                    && let [b'm', b'r', b'f', b'x', transform, ..] = payload
+                    && *transform != 0
+                {
+                    return Err(jls_unsupported(format!(
+                        "JPEG-LS color transform {transform} is not supported"
+                    )));
+                }
             }
             MARKER_SOF55 => {
                 if frame.is_some() {
                     return Err(jls_error("duplicate SOF55 frame header"));
                 }
                 let payload = read_segment(data, &mut pos, marker)?;
-                frame = Some(parse_sof55(payload, info)?);
+                let header = parse_sof55(payload, info)?;
+                if decode_samples {
+                    output = vec![0; header.width * header.height * header.component_ids.len()];
+                }
+                frame = Some(header);
             }
             MARKER_LSE => {
                 let payload = read_segment(data, &mut pos, marker)?;
@@ -977,11 +1063,35 @@ fn decode_one_stream(
                 let scan = parse_sos(payload, frame_header, info)?;
                 // Validate coding parameters in metadata-only mode too.
                 let _ = JlsState::new(frame_header.precision, scan.near, parameters)?;
-                if decode_samples {
-                    return decode_scan(data, pos, frame_header, &scan, parameters, info);
+                for &index in &scan.components {
+                    if seen.contains(&index) {
+                        return Err(jls_error("a component is in two scans"));
+                    }
+                    seen.push(index);
                 }
-                let end = scan_entropy_markers(data, pos)?;
-                return Ok((Vec::new(), end));
+                pos = if decode_samples {
+                    decode_scan(
+                        data,
+                        pos,
+                        frame_header,
+                        &scan,
+                        parameters,
+                        info,
+                        &mut output,
+                    )?
+                } else {
+                    scan_entropy_markers(data, pos)?
+                };
+                if seen.len() < frame_header.component_ids.len() {
+                    continue;
+                }
+                let marker = read_marker(data, &mut pos)?;
+                if marker != MARKER_EOI {
+                    return Err(jls_error(format!(
+                        "expected EOI (FFD9) after JPEG-LS scan, found marker FF{marker:02X}"
+                    )));
+                }
+                return Ok((output, pos));
             }
             other => {
                 return Err(jls_unsupported(format!(
@@ -990,248 +1100,4 @@ fn decode_one_stream(
             }
         }
     }
-}
-
-fn concat_fragments(fragments: &[EncapsulatedFragment]) -> Result<Vec<u8>, Error> {
-    let total = fragments.iter().try_fold(0usize, |acc, fragment| {
-        acc.checked_add(fragment.data.len())
-            .ok_or_else(|| jls_error("encapsulated JPEG-LS fragment length overflow"))
-    })?;
-    let mut data = Vec::with_capacity(total);
-    for fragment in fragments {
-        data.extend_from_slice(&fragment.data);
-    }
-    Ok(data)
-}
-
-fn trailing_padding_ok(rest: &[u8]) -> bool {
-    let mut index = 0usize;
-    while index < rest.len() {
-        match rest[index] {
-            0x00 => index += 1,
-            0xFF => {
-                if rest.get(index + 1) == Some(&MARKER_SOI) {
-                    return false;
-                }
-                index += 1;
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn bot_frame_starts(
-    info: &JpegLsInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<Vec<usize>, Error> {
-    if !bot.len().is_multiple_of(4) {
-        return Err(jls_error(format!(
-            "JPEG-LS Basic Offset Table length {} is not a multiple of 4",
-            bot.len()
-        )));
-    }
-    if fragments.is_empty() {
-        return Err(jls_error(
-            "encapsulated JPEG-LS Pixel Data contains no fragments",
-        ));
-    }
-    let (chunks, _) = bot.as_chunks::<4>();
-    let entries: Vec<u32> = chunks
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect();
-    if entries.len() != info.frames {
-        return Err(jls_error(format!(
-            "JPEG-LS Basic Offset Table has {} entries, expected {} for NumberOfFrames",
-            entries.len(),
-            info.frames
-        )));
-    }
-    if entries[0] != 0 {
-        return Err(jls_error(format!(
-            "first JPEG-LS Basic Offset Table entry must be 0, found {}",
-            entries[0]
-        )));
-    }
-    let mut starts = Vec::with_capacity(info.frames);
-    for (frame_index, &entry) in entries.iter().enumerate() {
-        let wanted = usize::try_from(entry)
-            .map_err(|_| jls_error("JPEG-LS Basic Offset Table offset overflow"))?;
-        let Some(fragment_index) = fragments
-            .iter()
-            .position(|fragment| fragment.offset == wanted)
-        else {
-            return Err(jls_error(format!(
-                "JPEG-LS Basic Offset Table entry {entry} for frame {frame_index} does not point to a fragment item start"
-            )));
-        };
-        if let Some(&previous) = starts.last()
-            && fragment_index <= previous
-        {
-            return Err(jls_error(
-                "JPEG-LS Basic Offset Table entries must point to strictly increasing fragments",
-            ));
-        }
-        starts.push(fragment_index);
-    }
-    Ok(starts)
-}
-
-fn decode_bot_grouped_stream(
-    data: &[u8],
-    frame_index: usize,
-    info: &JpegLsInfo,
-    decode_samples: bool,
-) -> Result<Vec<i32>, Error> {
-    let (samples, end) = decode_one_stream(data, 0, info, decode_samples)
-        .map_err(|err| with_frame_context(frame_index, err))?;
-    if !trailing_padding_ok(&data[end..]) {
-        return Err(with_frame_context(
-            frame_index,
-            jls_error("trailing data or extra JPEG-LS frame after EOI"),
-        ));
-    }
-    Ok(samples)
-}
-
-fn decode_frames_mode(
-    info: &JpegLsInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    decode_samples: bool,
-) -> Result<Vec<Vec<i32>>, Error> {
-    if bot.is_empty() {
-        if fragments.is_empty() {
-            return Err(jls_error(
-                "encapsulated JPEG-LS Pixel Data contains no fragments",
-            ));
-        }
-        let data = concat_fragments(fragments)?;
-        let mut pos = 0usize;
-        let mut output = Vec::with_capacity(info.frames);
-        for frame_index in 0..info.frames {
-            while data.get(pos) == Some(&0x00) {
-                pos += 1;
-            }
-            let (samples, end) = decode_one_stream(&data, pos, info, decode_samples)
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            output.push(samples);
-            pos = end;
-        }
-        if !trailing_padding_ok(&data[pos..]) {
-            return Err(jls_error(format!(
-                "trailing data or more JPEG-LS frames than NumberOfFrames={}",
-                info.frames
-            )));
-        }
-        Ok(output)
-    } else {
-        let starts = bot_frame_starts(info, bot, fragments)?;
-        let mut output = Vec::with_capacity(info.frames);
-        for frame_index in 0..info.frames {
-            let start = starts[frame_index];
-            let end = starts
-                .get(frame_index + 1)
-                .copied()
-                .unwrap_or(fragments.len());
-            if start >= end {
-                return Err(jls_error(format!(
-                    "JPEG-LS frame {frame_index} has no fragments"
-                )));
-            }
-            let data = concat_fragments(&fragments[start..end])
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            output.push(decode_bot_grouped_stream(
-                &data,
-                frame_index,
-                info,
-                decode_samples,
-            )?);
-        }
-        Ok(output)
-    }
-}
-
-pub(crate) fn decode_jpeg_ls_frames(
-    info: &JpegLsInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<Vec<Vec<i32>>, Error> {
-    decode_frames_mode(info, bot, fragments, true)
-}
-
-pub(crate) fn validate_jpeg_ls_frames(
-    info: &JpegLsInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<(), Error> {
-    decode_frames_mode(info, bot, fragments, false).map(|_| ())
-}
-
-pub(crate) fn decode_jpeg_ls_frames_selected<F>(
-    info: &JpegLsInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    requested: &[usize],
-    mut emit: F,
-) -> Result<(), Error>
-where
-    F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
-{
-    if let Some(&bad) = requested.iter().find(|&&index| index >= info.frames) {
-        return Err(jls_error(format!(
-            "JPEG-LS frame index {bad} is out of range 0..{}",
-            info.frames
-        )));
-    }
-    if bot.is_empty() {
-        if fragments.is_empty() {
-            return Err(jls_error(
-                "encapsulated JPEG-LS Pixel Data contains no fragments",
-            ));
-        }
-        let data = concat_fragments(fragments)?;
-        let mut pos = 0usize;
-        let mut slot = 0usize;
-        for frame_index in 0..info.frames {
-            while data.get(pos) == Some(&0x00) {
-                pos += 1;
-            }
-            let wanted = requested.get(slot) == Some(&frame_index);
-            let (samples, end) = decode_one_stream(&data, pos, info, wanted)
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            if wanted {
-                emit(frame_index, samples)?;
-                slot += 1;
-            }
-            pos = end;
-        }
-        if !trailing_padding_ok(&data[pos..]) {
-            return Err(jls_error(format!(
-                "trailing data or more JPEG-LS frames than NumberOfFrames={}",
-                info.frames
-            )));
-        }
-        return Ok(());
-    }
-    let starts = bot_frame_starts(info, bot, fragments)?;
-    for &frame_index in requested {
-        let start = starts[frame_index];
-        let end = starts
-            .get(frame_index + 1)
-            .copied()
-            .unwrap_or(fragments.len());
-        if start >= end {
-            return Err(jls_error(format!(
-                "JPEG-LS frame {frame_index} has no fragments"
-            )));
-        }
-        let data = concat_fragments(&fragments[start..end])
-            .map_err(|err| with_frame_context(frame_index, err))?;
-        let samples = decode_bot_grouped_stream(&data, frame_index, info, true)?;
-        emit(frame_index, samples)?;
-    }
-    Ok(())
 }

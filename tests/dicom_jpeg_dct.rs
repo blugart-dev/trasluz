@@ -330,7 +330,7 @@ fn dct_rejects_colour_progressive_arithmetic_and_syntax_mismatches() {
     let dht = Some(minimal_dht());
     let sos = [1u8, 1, 0, 0, 63, 0];
 
-    // Multi-component JPEG is colour and must be rejected.
+    // A colour stream in an image that says it is grey.
     let color_sof = sof_payload(8, 8, 8, &[(1, 0x11), (2, 0x11), (3, 0x11)]);
     let color = simple_dct_stream(0xC0, &color_sof, dqt.clone(), dht.clone(), &sos, &[0x00]);
     let err = stream_error("multi-component", &spec, TS_JPEG_BASELINE, &color);
@@ -338,12 +338,6 @@ fn dct_rejects_colour_progressive_arithmetic_and_syntax_mismatches() {
     let message = err.to_string().to_lowercase();
     assert!(message.contains("color") || message.contains("component"));
     assert!(message.contains("not supported"));
-
-    // Sampling other than 1x1 for the single component.
-    let sampled_sof = sof_payload(8, 8, 8, &[(1, 0x22)]);
-    let sampled = simple_dct_stream(0xC0, &sampled_sof, dqt.clone(), dht.clone(), &sos, &[0x00]);
-    let err = stream_error("sampled", &spec, TS_JPEG_BASELINE, &sampled);
-    assert!(matches!(err, Error::Unsupported(_) | Error::Parse(_)));
 
     // Progressive SOF2, arithmetic SOF9, lossless SOF3 under DCT syntax.
     for marker in [0xC2u8, 0xC9, 0xC3, 0xC5] {
@@ -379,6 +373,29 @@ fn dct_rejects_colour_progressive_arithmetic_and_syntax_mismatches() {
     let file = jpeg_dicom_file(&color_dicom, TS_JPEG_BASELINE, &[], &[encoded.stream]);
     let err = parse_dicom(&file).expect_err("color DICOM");
     assert!(matches!(err, Error::Unsupported(_)));
+}
+
+/// The sampling of the only component has nothing to be compared with, and
+/// some encoders write 2x2.
+#[test]
+fn dct_sampling_of_a_single_component_means_nothing() {
+    let samples = patterned(20, 18, 8, 3);
+    let encoded = encode(20, 18, 8, 0, &samples, &flat_quant_table());
+    let spec = dct_image_spec(18, 20, 8, 8, 0, 1);
+    let decode = |stream: Vec<u8>| {
+        let file = jpeg_dicom_file(&spec, TS_JPEG_BASELINE, &[], &[stream]);
+        parse_dicom(&file).expect("it opens").frames[0]
+            .samples
+            .clone()
+    };
+    let mut sampled = encoded.stream.clone();
+    let frame = sampled
+        .windows(2)
+        .position(|pair| pair == [0xFF, 0xC0])
+        .expect("frame header");
+    assert_eq!(sampled[frame + 11], 0x11);
+    sampled[frame + 11] = 0x22;
+    assert_eq!(decode(sampled), decode(encoded.stream));
 }
 
 #[test]

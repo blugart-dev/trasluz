@@ -1,12 +1,6 @@
 use std::borrow::Cow;
 
-use crate::dicom::jpeg_dct::{
-    JpegDctInfo, decode_jpeg_dct_frames, decode_jpeg_dct_frames_selected,
-};
-use crate::dicom::jpeg_lossless::{
-    JpegLosslessInfo, decode_jpeg_lossless_frames, decode_jpeg_lossless_frames_selected,
-};
-use crate::dicom::jpeg_ls::{JpegLsInfo, decode_jpeg_ls_frames, decode_jpeg_ls_frames_selected};
+use crate::dicom::jpeg_frames::{JpegInfo, JpegProcess};
 use crate::dicom::jpeg2000::{
     Jpeg2000Info, decode_jpeg2000_frames, decode_jpeg2000_frames_selected,
 };
@@ -231,6 +225,45 @@ fn rle_info(validated: &ValidatedImage) -> RleInfo {
     }
 }
 
+/// What the JPEG decoders need, if the image has one of their syntaxes.
+fn jpeg_info(validated: &ValidatedImage) -> Option<JpegInfo> {
+    Some(JpegInfo {
+        process: validated.transfer_syntax.jpeg_process()?,
+        frames: validated.number_of_frames,
+        rows: validated.rows,
+        cols: validated.cols,
+        samples_per_pixel: validated.samples_per_pixel,
+        ybr: validated.photometric.is_ybr(),
+        bits_allocated: validated.bits_allocated,
+        bits_stored: validated.bits_stored,
+        signed: validated.pixel_representation == 1,
+    })
+}
+
+/// Decodes the frames of `requested`, in increasing order.
+fn decode_jpeg(
+    validated: &ValidatedImage,
+    info: &JpegInfo,
+    requested: &[usize],
+    mut emit: impl FnMut(usize, Vec<i32>),
+) -> Result<(), Error> {
+    let PixelDataRaw::Encapsulated { bot, fragments } = &validated.pixel_data else {
+        return Err(parse_error(
+            "invalid PixelData / transfer syntax combination",
+        ));
+    };
+    info.decode(bot, fragments, requested, |frame, samples| {
+        // The DCT decoder knows more than the header about its colours, and
+        // has already converted them.
+        let samples = match info.process {
+            JpegProcess::Baseline | JpegProcess::Extended => samples,
+            _ => decoded_to_rgb(validated, samples)?,
+        };
+        emit(frame, samples);
+        Ok(())
+    })
+}
+
 fn decode_frame_bytes(
     frame_bytes: &[u8],
     validated: &ValidatedImage,
@@ -342,6 +375,14 @@ fn decode_frame_bytes_compact(
 }
 
 pub(super) fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<Vec<Frame>, Error> {
+    if let Some(info) = jpeg_info(validated) {
+        let all: Vec<usize> = (0..info.frames).collect();
+        let mut frames = Vec::with_capacity(all.len());
+        decode_jpeg(validated, &info, &all, |_, samples| {
+            frames.push(Frame { samples });
+        })?;
+        return Ok(frames);
+    }
     let signed = validated.pixel_representation == 1;
     let frames: Vec<Frame> = match (validated.transfer_syntax, &validated.pixel_data) {
         (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
@@ -350,62 +391,6 @@ pub(super) fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<V
                 .into_iter()
                 .map(|samples| decoded_to_rgb(validated, samples).map(|samples| Frame { samples }))
                 .collect::<Result<Vec<_>, _>>()?
-        }
-        (
-            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            let info = JpegDctInfo {
-                frames: validated.number_of_frames,
-                rows: validated.rows,
-                cols: validated.cols,
-                bits_allocated: validated.bits_allocated,
-                bits_stored: validated.bits_stored,
-                signed,
-                extended: validated.transfer_syntax == TransferSyntax::JpegExtended,
-            };
-            let decoded = decode_jpeg_dct_frames(&info, bot, fragments)?;
-            decoded
-                .into_iter()
-                .map(|samples| Frame { samples })
-                .collect()
-        }
-        (
-            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            let info = JpegLsInfo {
-                frames: validated.number_of_frames,
-                rows: validated.rows,
-                cols: validated.cols,
-                bits_allocated: validated.bits_allocated,
-                bits_stored: validated.bits_stored,
-                signed,
-                near_allowed: validated.transfer_syntax == TransferSyntax::JpegLsNearLossless,
-            };
-            let decoded = decode_jpeg_ls_frames(&info, bot, fragments)?;
-            decoded
-                .into_iter()
-                .map(|samples| Frame { samples })
-                .collect()
-        }
-        (
-            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            let info = JpegLosslessInfo {
-                frames: validated.number_of_frames,
-                rows: validated.rows,
-                cols: validated.cols,
-                bits_allocated: validated.bits_allocated,
-                bits_stored: validated.bits_stored,
-                signed,
-            };
-            let decoded = decode_jpeg_lossless_frames(&info, bot, fragments)?;
-            decoded
-                .into_iter()
-                .map(|samples| Frame { samples })
-                .collect()
         }
         (
             TransferSyntax::Jpeg2000Lossless | TransferSyntax::Jpeg2000,
@@ -483,6 +468,17 @@ pub(super) fn decode_selected_compact_frames(
     requested: &[usize],
 ) -> Result<CompactDecodedFrames, Error> {
     let signed = validated.pixel_representation == 1;
+    if let Some(info) = jpeg_info(validated) {
+        let mut frames = Vec::with_capacity(requested.len());
+        decode_jpeg(validated, &info, requested, |frame, samples| {
+            let samples = samples
+                .into_iter()
+                .map(|value| pack_raw_sample(value, signed))
+                .collect();
+            frames.push((frame, samples));
+        })?;
+        return Ok(frames);
+    }
     let mut results: Vec<Option<Vec<u16>>> = vec![None; requested.len()];
     match (validated.transfer_syntax, &validated.pixel_data) {
         (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
@@ -497,101 +493,6 @@ pub(super) fn decode_selected_compact_frames(
                     })?;
                     results[position] = Some(
                         decoded_to_rgb(validated, samples)?
-                            .into_iter()
-                            .map(|value| pack_raw_sample(value, signed))
-                            .collect(),
-                    );
-                    Ok(())
-                },
-            )?;
-        }
-        (
-            TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            let info = JpegDctInfo {
-                frames: validated.number_of_frames,
-                rows: validated.rows,
-                cols: validated.cols,
-                bits_allocated: validated.bits_allocated,
-                bits_stored: validated.bits_stored,
-                signed,
-                extended: validated.transfer_syntax == TransferSyntax::JpegExtended,
-            };
-            decode_jpeg_dct_frames_selected(
-                &info,
-                bot,
-                fragments,
-                requested,
-                |frame_index, samples| {
-                    let position = requested.binary_search(&frame_index).map_err(|_| {
-                        parse_error("internal error: decoded JPEG DCT frame was not requested")
-                    })?;
-                    results[position] = Some(
-                        samples
-                            .into_iter()
-                            .map(|value| pack_raw_sample(value, signed))
-                            .collect(),
-                    );
-                    Ok(())
-                },
-            )?;
-        }
-        (
-            TransferSyntax::JpegLsLossless | TransferSyntax::JpegLsNearLossless,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            let info = JpegLsInfo {
-                frames: validated.number_of_frames,
-                rows: validated.rows,
-                cols: validated.cols,
-                bits_allocated: validated.bits_allocated,
-                bits_stored: validated.bits_stored,
-                signed,
-                near_allowed: validated.transfer_syntax == TransferSyntax::JpegLsNearLossless,
-            };
-            decode_jpeg_ls_frames_selected(
-                &info,
-                bot,
-                fragments,
-                requested,
-                |frame_index, samples| {
-                    let position = requested.binary_search(&frame_index).map_err(|_| {
-                        parse_error("internal error: decoded JPEG-LS frame was not requested")
-                    })?;
-                    results[position] = Some(
-                        samples
-                            .into_iter()
-                            .map(|value| pack_raw_sample(value, signed))
-                            .collect(),
-                    );
-                    Ok(())
-                },
-            )?;
-        }
-        (
-            TransferSyntax::JpegLosslessProcess14 | TransferSyntax::JpegLosslessSv1,
-            PixelDataRaw::Encapsulated { bot, fragments },
-        ) => {
-            let info = JpegLosslessInfo {
-                frames: validated.number_of_frames,
-                rows: validated.rows,
-                cols: validated.cols,
-                bits_allocated: validated.bits_allocated,
-                bits_stored: validated.bits_stored,
-                signed,
-            };
-            decode_jpeg_lossless_frames_selected(
-                &info,
-                bot,
-                fragments,
-                requested,
-                |frame_index, samples| {
-                    let position = requested.binary_search(&frame_index).map_err(|_| {
-                        parse_error("internal error: decoded JPEG frame was not requested")
-                    })?;
-                    results[position] = Some(
-                        samples
                             .into_iter()
                             .map(|value| pack_raw_sample(value, signed))
                             .collect(),

@@ -4,6 +4,8 @@ mod common;
 
 use common::color::{ColorSpec, Stored, offsets, palette, picture};
 use common::doctor::*;
+use common::jpeg::*;
+use common::jpeg_ls::*;
 use common::*;
 use voxel::dicom::parse_dicom;
 use voxel::error::Error;
@@ -142,6 +144,215 @@ fn doctor_checks_every_frame_of_a_compressed_cine() {
         }
         spec.stored = Stored::Fragments(offsets(&encoded), encoded);
         dir.write("CINE", &spec.bytes());
-        assert_defect(&doctor(dir.path()), "truncated_files");
+        assert_defect(&doctor(dir.path()), "corrupt_files");
+    }
+}
+
+// JPEG and JPEG-LS: streams of other encoders with the pixels of other
+// decoders (see `tools/oracle/make_color_vectors.py`).
+
+struct Vector {
+    name: String,
+    syntax: String,
+    rows: usize,
+    cols: usize,
+    photometric: String,
+    stream: Vec<u8>,
+    pixels: Vec<i32>,
+}
+
+impl Vector {
+    fn all() -> Vec<Self> {
+        let read = |name: &str| {
+            std::fs::read(format!("tests/fixtures/color/{name}")).expect("read a fixture")
+        };
+        let index = String::from_utf8(read("index.txt")).expect("text");
+        let vectors: Vec<Self> = index
+            .lines()
+            .map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                Self {
+                    name: fields[0].to_string(),
+                    syntax: fields[1].to_string(),
+                    rows: fields[2].parse().expect("rows"),
+                    cols: fields[3].parse().expect("columns"),
+                    photometric: fields[4].to_string(),
+                    stream: read(&format!("{}.bin", fields[0])),
+                    pixels: as_samples(&read(&format!("{}.raw", fields[0]))),
+                }
+            })
+            .collect();
+        assert!(vectors.len() >= 31);
+        vectors
+    }
+
+    fn named(name: &str) -> Self {
+        Self::all()
+            .into_iter()
+            .find(|vector| vector.name == name)
+            .expect("a vector with this name")
+    }
+
+    fn spec(&self, streams: Vec<Vec<u8>>) -> ColorSpec {
+        ColorSpec::encapsulated(self.rows, self.cols, &self.syntax, streams)
+            .photometric(&self.photometric)
+    }
+}
+
+#[test]
+fn colour_jpeg_matches_other_decoders() {
+    let mut wrong = Vec::new();
+    for vector in Vector::all() {
+        let spec = vector.spec(vec![vector.stream.clone()]);
+        match parse_dicom(&spec.bytes()) {
+            Ok(image) if image.frames[0].samples == vector.pixels => {}
+            Ok(image) => {
+                let most = image.frames[0]
+                    .samples
+                    .iter()
+                    .zip(&vector.pixels)
+                    .map(|(a, b)| (a - b).abs())
+                    .max();
+                wrong.push(format!("{}: differs by up to {most:?}", vector.name));
+            }
+            Err(error) => wrong.push(format!("{}: {error}", vector.name)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn lossless_ybr_and_palette_are_converted() {
+    for name in ["lossless_1", "jls_ilv0_near0", "jls_ilv2_near0"] {
+        let mut vector = Vector::named(name);
+        vector.photometric = "YBR_FULL".to_string();
+        let bytes: Vec<u8> = vector.pixels.iter().map(|&value| value as u8).collect();
+        let expected: Vec<i32> = bytes.chunks(3).flat_map(rgb).collect();
+        assert_eq!(
+            frames(&vector.spec(vec![vector.stream.clone()]))[0],
+            expected,
+            "{name}"
+        );
+    }
+    let colors: Vec<[u8; 3]> = (0..=255u8).map(|v| [v, 255 - v, v / 2]).collect();
+    let indices: Vec<i32> = (0..ROWS * COLS).map(|at| (at * 7 % 256) as i32).collect();
+    let raw: Vec<u16> = indices.iter().map(|&index| index as u16).collect();
+    let streams = [
+        (
+            TS_JPEG_LOSSLESS_SV1,
+            encode_lossless_jpeg(&LosslessJpegSpec {
+                width: COLS,
+                height: ROWS,
+                precision: 8,
+                predictor: 1,
+                point_transform: 0,
+                restart_interval: 0,
+                samples: &raw,
+            }),
+        ),
+        (
+            TS_JPEG_LS_LOSSLESS,
+            encode_jpegls_jpeg(&JlsJpegSpec {
+                width: COLS,
+                height: ROWS,
+                precision: 8,
+                near: 0,
+                samples: &raw,
+            }),
+        ),
+    ];
+    for (syntax, stream) in streams {
+        let mut spec =
+            ColorSpec::encapsulated(ROWS, COLS, syntax, vec![stream]).photometric("PALETTE COLOR");
+        spec.samples_per_pixel = 1;
+        spec.extra = palette(&colors);
+        let expected: Vec<i32> = indices
+            .iter()
+            .flat_map(|&index| colors[index as usize].map(i32::from))
+            .collect();
+        assert_eq!(frames(&spec)[0], expected, "{syntax}");
+    }
+}
+
+#[test]
+fn every_truncation_of_colour_jpeg_is_an_error() {
+    for vector in Vector::all() {
+        for keep in (2..vector.stream.len() - 2).step_by(13) {
+            let spec = vector.spec(vec![vector.stream[..keep].to_vec()]);
+            let error = parse_dicom(&spec.bytes()).expect_err("truncated");
+            assert!(
+                matches!(error, Error::Parse(_)),
+                "{} at {keep}: {error}",
+                vector.name
+            );
+        }
+    }
+}
+
+#[test]
+fn any_frame_of_a_compressed_cine_can_be_read() {
+    for group in [
+        &["dct_420_rgb", "dct_444_ybr_full_422", "dct_restarts"][..],
+        &["lossless_1", "lossless_6", "lossless_scans"],
+        &["jls_ilv0_near0", "jls_ilv1_near0", "jls_ilv2_near0_flat"],
+    ] {
+        let vectors: Vec<Vector> = group.iter().map(|name| Vector::named(name)).collect();
+        let order = [0, 1, 2, 1, 0, 2, 2];
+        let streams: Vec<Vec<u8>> = order
+            .iter()
+            .map(|&at| pad_even(vectors[at].stream.clone(), 0))
+            .collect();
+        let whole = vectors[0].spec(streams.clone());
+        // Three fragments per frame, with and without offsets, and one per
+        // frame without them.
+        let pieces: Vec<Vec<u8>> = streams
+            .iter()
+            .flat_map(|stream| {
+                let (a, rest) = stream.split_at(200);
+                let (b, c) = rest.split_at(100);
+                [a.to_vec(), b.to_vec(), c.to_vec()]
+            })
+            .collect();
+        let starts: Vec<u32> = offsets(&pieces).into_iter().step_by(3).collect();
+        let mut specs = vec![whole.clone(); 4];
+        specs[1].stored = Stored::Fragments(Vec::new(), streams.clone());
+        specs[2].stored = Stored::Fragments(starts, pieces.clone());
+        specs[3].stored = Stored::Fragments(Vec::new(), pieces);
+        for spec in &specs {
+            let decoded = frames(spec);
+            assert_eq!(decoded.len(), order.len());
+            for (decoded, &at) in decoded.iter().zip(&order) {
+                assert_eq!(*decoded, vectors[at].pixels, "{}", vectors[at].name);
+            }
+        }
+    }
+}
+
+#[test]
+fn doctor_checks_colour_jpeg() {
+    for name in ["dct_420_rgb", "lossless_1", "jls_ilv2_near0"] {
+        let vector = Vector::named(name);
+        let streams = vec![pad_even(vector.stream.clone(), 0); 6];
+        let mut spec = vector.spec(streams.clone());
+        let dir = TempDir::new("color-jpeg-doctor");
+        dir.write("CINE", &spec.bytes());
+        let json = doctor(dir.path());
+        assert_eq!(json["verdict_code"], "ok", "{name}: {}", json["verdict"]);
+        assert!(!asks_for_another_copy(&json));
+        assert_eq!(json["summary"]["open_image_count"], 6, "{name}");
+        assert!(json["studies"][0]["series"][0]["thumbnail_data_uri"].is_string());
+
+        let mut streams = streams;
+        streams[4].truncate(400);
+        spec.stored = Stored::Fragments(offsets(&streams), streams);
+        dir.write("CINE", &spec.bytes());
+        let json = doctor(dir.path());
+        assert!(
+            problems(&json)
+                .iter()
+                .any(|code| code == "defect truncated_files" || code == "defect corrupt_files"),
+            "{name}: {:?}",
+            problems(&json)
+        );
     }
 }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::dicom::csa::CsaInfo;
+use crate::dicom::jpeg_frames::JpegProcess;
 use crate::dicom::rle::EncapsulatedFragment;
 use crate::error::Error;
 
@@ -45,6 +46,10 @@ impl PhotometricInterpretation {
                 | PhotometricInterpretation::YbrIct
                 | PhotometricInterpretation::PaletteColor
         )
+    }
+
+    pub(super) const fn is_ybr(self) -> bool {
+        matches!(self, Self::YbrFull | Self::YbrFull422)
     }
 }
 
@@ -103,6 +108,17 @@ impl TransferSyntax {
             TransferSyntax::Jpeg2000Lossless => "1.2.840.10008.1.2.4.90",
             TransferSyntax::Jpeg2000 => "1.2.840.10008.1.2.4.91",
         }
+    }
+
+    pub(super) const fn jpeg_process(self) -> Option<JpegProcess> {
+        Some(match self {
+            Self::JpegBaseline => JpegProcess::Baseline,
+            Self::JpegExtended => JpegProcess::Extended,
+            Self::JpegLosslessProcess14 | Self::JpegLosslessSv1 => JpegProcess::Lossless,
+            Self::JpegLsLossless => JpegProcess::Ls,
+            Self::JpegLsNearLossless => JpegProcess::LsNear,
+            _ => return None,
+        })
     }
 
     pub const fn is_lossy(self) -> bool {

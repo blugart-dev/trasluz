@@ -1,13 +1,14 @@
 //! ITU-T T.81 lossless Huffman JPEG (SOF3) decoding for DICOM transfer
 //! syntaxes 1.2.840.10008.1.2.4.57 (Process 14) and .70 (Selection Value 1).
 //!
-//! Supported: single-component grayscale, precision 2..=16, predictors 1..=7,
-//! point transform, restart intervals aligned to MCU rows, byte stuffing,
+//! Supported: grayscale, and three full components in one or several scans,
+//! precision 2..=16, predictors 1..=7, point transform, restart intervals aligned to MCU rows, byte stuffing,
 //! category-16 differences (no extra bits, modulo-2^16 reconstruction), and
 //! frames fragmented across encapsulated Pixel Data items with or without a
 //! Basic Offset Table.
 
-use crate::dicom::rle::{EncapsulatedFragment, decode_sample};
+use crate::dicom::jpeg_frames::JpegInfo;
+use crate::dicom::rle::decode_sample;
 use crate::error::Error;
 
 const MARKER_SOI: u8 = 0xD8;
@@ -23,27 +24,6 @@ fn jpeg_parse_error(message: impl Into<String>) -> Error {
 
 fn jpeg_unsupported(message: impl Into<String>) -> Error {
     Error::Unsupported(format!("JPEG Lossless: {}", message.into()))
-}
-
-/// Image-level DICOM context needed while decoding JPEG Lossless frames.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct JpegLosslessInfo {
-    pub frames: usize,
-    pub rows: usize,
-    pub cols: usize,
-    pub bits_allocated: u16,
-    pub bits_stored: u16,
-    pub signed: bool,
-}
-
-fn with_frame_context(frame_index: usize, error: Error) -> Error {
-    match error {
-        Error::Parse(message) => Error::Parse(format!("JPEG frame {frame_index}: {message}")),
-        Error::Unsupported(message) => {
-            Error::Unsupported(format!("JPEG frame {frame_index}: {message}"))
-        }
-        other => other,
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +217,12 @@ impl<'a> BitReader<'a> {
         Ok(value)
     }
 
+    /// Leaves the bits that fill the last byte of a scan and returns where the
+    /// next marker is.
+    fn finish(self) -> usize {
+        self.pos
+    }
+
     /// Discard remaining padding bits and read the next marker code at a byte
     /// boundary. Returns the marker code without the 0xFF prefix.
     fn read_marker_at_boundary(&mut self) -> Result<u8, Error> {
@@ -324,15 +310,11 @@ struct JpegFrameHeader {
     precision: u8,
     width: usize,
     height: usize,
-    component_id: u8,
+    component_ids: Vec<u8>,
 }
 
-fn parse_sof3(
-    payload: &[u8],
-    rows: usize,
-    cols: usize,
-    bits_allocated: u16,
-) -> Result<JpegFrameHeader, Error> {
+fn parse_sof3(payload: &[u8], info: &JpegInfo) -> Result<JpegFrameHeader, Error> {
+    let (rows, cols, bits_allocated) = (info.rows, info.cols, info.bits_allocated);
     if payload.len() < 6 {
         return Err(jpeg_parse_error("truncated SOF3 frame header"));
     }
@@ -365,19 +347,27 @@ fn parse_sof3(
             payload.len()
         )));
     }
-    if components != 1 {
+    if components != info.samples_per_pixel {
         return Err(jpeg_unsupported(format!(
-            "multi-component/color JPEG Lossless streams are not supported (components={components}); only single-component grayscale is supported"
+            "a JPEG Lossless stream with {components} color component(s) in an image with SamplesPerPixel={} is not supported",
+            info.samples_per_pixel
         )));
     }
-    let component_id = payload[6];
-    let sampling = payload[7];
-    let horizontal = sampling >> 4;
-    let vertical = sampling & 0x0F;
-    if horizontal != 1 || vertical != 1 {
-        return Err(jpeg_unsupported(format!(
-            "JPEG Lossless component sampling {horizontal}x{vertical} is not supported; only 1x1 sampling for a single component is supported"
-        )));
+    let mut component_ids: Vec<u8> = Vec::with_capacity(components);
+    for &[id, sampling, _] in payload[6..].as_chunks::<3>().0 {
+        if sampling != 0x11 {
+            return Err(jpeg_unsupported(format!(
+                "JPEG Lossless component sampling {}x{} is not supported; only 1x1 sampling is",
+                sampling >> 4,
+                sampling & 0x0F
+            )));
+        }
+        if component_ids.contains(&id) {
+            return Err(jpeg_parse_error(format!(
+                "component {id} is declared twice"
+            )));
+        }
+        component_ids.push(id);
     }
     if width != cols || height != rows {
         return Err(jpeg_parse_error(format!(
@@ -388,12 +378,13 @@ fn parse_sof3(
         precision,
         width,
         height,
-        component_id,
+        component_ids,
     })
 }
 
 struct ScanHeader {
-    table_id: u8,
+    /// Position in the frame header and Huffman table of each component.
+    components: Vec<(usize, usize)>,
     predictor: u8,
     point_transform: u8,
 }
@@ -406,10 +397,11 @@ fn parse_sos(payload: &[u8], frame: &JpegFrameHeader) -> Result<ScanHeader, Erro
     if components == 0 {
         return Err(jpeg_parse_error("SOS scan header declares zero components"));
     }
-    if components != 1 {
-        return Err(jpeg_unsupported(
-            "multi-component/color JPEG Lossless scans are not supported; only one scan component is supported",
-        ));
+    if components > frame.component_ids.len() {
+        return Err(jpeg_unsupported(format!(
+            "a scan of {components} color components in a frame of {} is not supported",
+            frame.component_ids.len()
+        )));
     }
     let expected = 4 + 2 * components;
     if payload.len() != expected {
@@ -418,34 +410,41 @@ fn parse_sos(payload: &[u8], frame: &JpegFrameHeader) -> Result<ScanHeader, Erro
             payload.len()
         )));
     }
-    let component_id = payload[1];
-    if component_id != frame.component_id {
-        return Err(jpeg_parse_error(format!(
-            "SOS component selector {component_id} does not match SOF3 component {}",
-            frame.component_id
-        )));
+    let (selectors, parameters) = payload[1..].split_at(2 * components);
+    let mut selected: Vec<(usize, usize)> = Vec::with_capacity(components);
+    for &[id, tables] in selectors.as_chunks::<2>().0 {
+        let Some(index) = frame.component_ids.iter().position(|&other| other == id) else {
+            return Err(jpeg_parse_error(format!(
+                "SOS component selector {id} does not match any SOF3 component"
+            )));
+        };
+        if selected.iter().any(|&(other, _)| other == index) {
+            return Err(jpeg_parse_error(format!(
+                "SOS selects component {id} twice"
+            )));
+        }
+        let table_id = usize::from(tables >> 4);
+        if table_id > 3 {
+            return Err(jpeg_parse_error(format!(
+                "invalid Huffman table selector {table_id} in SOS"
+            )));
+        }
+        selected.push((index, table_id));
     }
-    let table_selector = payload[2];
-    let table_id = table_selector >> 4;
-    if table_id > 3 {
-        return Err(jpeg_parse_error(format!(
-            "invalid Huffman table selector {table_id} in SOS"
-        )));
-    }
-    let predictor = payload[3];
+    let predictor = parameters[0];
     if !(1..=7).contains(&predictor) {
         return Err(jpeg_parse_error(format!(
             "predictor selection value {predictor} is outside the supported range 1..=7"
         )));
     }
-    let spectral_selection = payload[4];
+    let spectral_selection = parameters[1];
     if spectral_selection != 0 {
         return Err(jpeg_parse_error(format!(
             "SOS spectral selection Se={spectral_selection} must be 0 for lossless JPEG"
         )));
     }
-    let ah = payload[5] >> 4;
-    let point_transform = payload[5] & 0x0F;
+    let ah = parameters[2] >> 4;
+    let point_transform = parameters[2] & 0x0F;
     if ah != 0 {
         return Err(jpeg_parse_error(
             "SOS successive approximation Ah must be 0 for lossless JPEG",
@@ -458,7 +457,7 @@ fn parse_sos(payload: &[u8], frame: &JpegFrameHeader) -> Result<ScanHeader, Erro
         )));
     }
     Ok(ScanHeader {
-        table_id,
+        components: selected,
         predictor,
         point_transform,
     })
@@ -567,70 +566,62 @@ fn predictor_value(selection: u8, ra: i32, rb: i32, rc: i32) -> i32 {
     }
 }
 
-fn decode_scan(
-    data: &[u8],
-    start: usize,
+/// A component of a scan while it is decoded.
+struct Channel<'a> {
+    /// Position among the samples of a pixel.
+    index: usize,
+    table: &'a HuffmanTable,
+    previous_row: Vec<u16>,
+    current_row: Vec<u16>,
+}
+
+fn scan_channels<'a>(
     frame: &JpegFrameHeader,
     scan: &ScanHeader,
-    table: &HuffmanTable,
+    tables: &'a [Option<HuffmanTable>; 4],
+) -> Result<Vec<Channel<'a>>, Error> {
+    scan.components
+        .iter()
+        .map(|&(index, table_id)| {
+            Ok(Channel {
+                index,
+                table: tables[table_id].as_ref().ok_or_else(|| {
+                    jpeg_parse_error(format!(
+                        "Huffman table {table_id} is not defined before SOS"
+                    ))
+                })?,
+                previous_row: vec![0; frame.width],
+                current_row: vec![0; frame.width],
+            })
+        })
+        .collect()
+}
+
+/// Decodes a scan into its places of `output`, which has the samples of each
+/// pixel together, and returns where the marker after it is.
+fn decode_scan(
+    mut bits: BitReader<'_>,
+    frame: &JpegFrameHeader,
+    scan: &ScanHeader,
+    mut channels: Vec<Channel<'_>>,
     restart_interval: u16,
-    info: &JpegLosslessInfo,
-) -> Result<(Vec<i32>, usize), Error> {
+    info: &JpegInfo,
+    output: &mut [i32],
+) -> Result<usize, Error> {
     let width = frame.width;
-    let total = width
-        .checked_mul(frame.height)
-        .ok_or_else(|| jpeg_parse_error("JPEG frame sample count overflow"))?;
-    let mut output = Vec::with_capacity(total);
-    let mut previous_row = vec![0u16; width];
-    let mut current_row = vec![0u16; width];
+    let count = frame.component_ids.len();
     let initial_predictor =
         1i32 << (usize::from(frame.precision) - usize::from(scan.point_transform) - 1);
     let output_bits = info.bits_stored.max(u16::from(frame.precision));
-    let mut bits = BitReader::new(data, start);
-    let interval = usize::from(restart_interval);
-    let mut sample_index = 0usize;
+    let interval_rows = usize::from(restart_interval) / width;
     let mut restart_index = 0usize;
-
-    while sample_index < total {
-        let interval_start = sample_index;
-        let interval_end = if interval > 0 {
-            (interval_start + interval).min(total)
+    for (row, pixels) in output.chunks_exact_mut(width * count).enumerate() {
+        let starts_interval = if interval_rows > 0 {
+            row.is_multiple_of(interval_rows)
         } else {
-            total
+            row == 0
         };
-        let mut row_in_interval = 0usize;
-        while sample_index < interval_end {
-            let x = sample_index % width;
-            let predictor = if row_in_interval == 0 {
-                if x == 0 {
-                    initial_predictor
-                } else {
-                    i32::from(current_row[x - 1])
-                }
-            } else if x == 0 {
-                i32::from(previous_row[0])
-            } else {
-                predictor_value(
-                    scan.predictor,
-                    i32::from(current_row[x - 1]),
-                    i32::from(previous_row[x]),
-                    i32::from(previous_row[x - 1]),
-                )
-            };
-            let category = read_huffman_symbol(&mut bits, table)?;
-            let difference = decode_difference(&mut bits, category)?;
-            let reconstructed = (predictor + difference) & 0xFFFF;
-            let transformed = reconstructed as u16;
-            current_row[x] = transformed;
-            let shifted = (u32::from(transformed) << usize::from(scan.point_transform)) & 0xFFFF;
-            output.push(decode_sample(shifted, output_bits, info.signed));
-            sample_index += 1;
-            if x + 1 == width {
-                std::mem::swap(&mut previous_row, &mut current_row);
-                row_in_interval += 1;
-            }
-        }
-        if sample_index < total {
+        if starts_interval && row > 0 {
             let marker = bits.read_marker_at_boundary()?;
             let expected = 0xD0 + (restart_index % 8) as u8;
             if marker != expected {
@@ -640,23 +631,40 @@ fn decode_scan(
                 )));
             }
             restart_index += 1;
-        } else {
-            let marker = bits.read_marker_at_boundary()?;
-            if marker != MARKER_EOI {
-                return Err(jpeg_parse_error(format!(
-                    "expected EOI (FFD9) after lossless scan, found marker FF{marker:02X}"
-                )));
+        }
+        for (x, pixel) in pixels.chunks_exact_mut(count).enumerate() {
+            for channel in &mut channels {
+                let predictor = match (starts_interval, x) {
+                    (true, 0) => initial_predictor,
+                    (true, _) => i32::from(channel.current_row[x - 1]),
+                    (false, 0) => i32::from(channel.previous_row[0]),
+                    (false, _) => predictor_value(
+                        scan.predictor,
+                        i32::from(channel.current_row[x - 1]),
+                        i32::from(channel.previous_row[x]),
+                        i32::from(channel.previous_row[x - 1]),
+                    ),
+                };
+                let category = read_huffman_symbol(&mut bits, channel.table)?;
+                let difference = decode_difference(&mut bits, category)?;
+                let value = ((predictor + difference) & 0xFFFF) as u16;
+                channel.current_row[x] = value;
+                let shifted = (u32::from(value) << scan.point_transform) & 0xFFFF;
+                pixel[channel.index] = decode_sample(shifted, output_bits, info.signed);
             }
-            return Ok((output, bits.pos));
+        }
+        for channel in &mut channels {
+            std::mem::swap(&mut channel.previous_row, &mut channel.current_row);
         }
     }
-    Err(jpeg_parse_error("lossless scan ended without EOI"))
+    Ok(bits.finish())
 }
 
-fn decode_one_stream(
+/// See `JpegInfo::stream`.
+pub(super) fn decode_stream(
     data: &[u8],
     start: usize,
-    info: &JpegLosslessInfo,
+    info: &JpegInfo,
     decode_samples: bool,
 ) -> Result<(Vec<i32>, usize), Error> {
     let mut pos = start;
@@ -669,6 +677,8 @@ fn decode_one_stream(
     let mut tables: [Option<HuffmanTable>; 4] = [None, None, None, None];
     let mut frame: Option<JpegFrameHeader> = None;
     let mut restart_interval = 0u16;
+    let mut output: Vec<i32> = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
 
     loop {
         let marker = read_marker(data, &mut pos)?;
@@ -692,12 +702,11 @@ fn decode_one_stream(
                     return Err(jpeg_parse_error("duplicate SOF3 frame header"));
                 }
                 let payload = read_segment(data, &mut pos, marker)?;
-                frame = Some(parse_sof3(
-                    payload,
-                    info.rows,
-                    info.cols,
-                    info.bits_allocated,
-                )?);
+                let header = parse_sof3(payload, info)?;
+                if decode_samples {
+                    output = vec![0; header.width * header.height * header.component_ids.len()];
+                }
+                frame = Some(header);
             }
             0xC0..=0xCF if marker != MARKER_DHT => {
                 return Err(jpeg_unsupported(format!(
@@ -730,25 +739,36 @@ fn decode_one_stream(
                 }
                 let payload = read_segment(data, &mut pos, marker)?;
                 let scan = parse_sos(payload, frame_header)?;
-                let table = tables[usize::from(scan.table_id)].as_ref().ok_or_else(|| {
-                    jpeg_parse_error(format!(
-                        "Huffman table {} is not defined before SOS",
-                        scan.table_id
-                    ))
-                })?;
-                if decode_samples {
-                    return decode_scan(
-                        data,
-                        pos,
+                for &(index, _) in &scan.components {
+                    if seen.contains(&index) {
+                        return Err(jpeg_parse_error("a component is in two scans"));
+                    }
+                    seen.push(index);
+                }
+                let channels = scan_channels(frame_header, &scan, &tables)?;
+                pos = if decode_samples {
+                    decode_scan(
+                        BitReader::new(data, pos),
                         frame_header,
                         &scan,
-                        table,
+                        channels,
                         restart_interval,
                         info,
-                    );
+                        &mut output,
+                    )?
+                } else {
+                    scan_entropy_markers(data, pos)?
+                };
+                if seen.len() < frame_header.component_ids.len() {
+                    continue;
                 }
-                let end = scan_entropy_markers(data, pos)?;
-                return Ok((Vec::new(), end));
+                let marker = read_marker(data, &mut pos)?;
+                if marker != MARKER_EOI {
+                    return Err(jpeg_parse_error(format!(
+                        "expected EOI (FFD9) after lossless scan, found marker FF{marker:02X}"
+                    )));
+                }
+                return Ok((output, pos));
             }
             _ => {
                 let _ = read_segment(data, &mut pos, marker)?;
@@ -757,7 +777,8 @@ fn decode_one_stream(
     }
 }
 
-/// Structural scan of entropy-coded bytes up to EOI (no Huffman decoding).
+/// Goes over the entropy-coded data of a scan and returns where the marker
+/// after it is.
 fn scan_entropy_markers(data: &[u8], mut pos: usize) -> Result<usize, Error> {
     loop {
         let byte = *data
@@ -787,309 +808,8 @@ fn scan_entropy_markers(data: &[u8], mut pos: usize) -> Result<usize, Error> {
                     "invalid FF00 stuffing outside entropy-coded data",
                 ));
             }
-            MARKER_EOI => return Ok(pos),
             0xD0..=0xD7 => continue,
-            other => {
-                return Err(jpeg_parse_error(format!(
-                    "unexpected marker FF{other:02X} in JPEG lossless scan"
-                )));
-            }
+            _ => return Ok(pos - 2),
         }
     }
-}
-
-fn concat_fragments(fragments: &[EncapsulatedFragment]) -> Result<Vec<u8>, Error> {
-    let total = fragments.iter().try_fold(0usize, |acc, fragment| {
-        acc.checked_add(fragment.data.len())
-            .ok_or_else(|| jpeg_parse_error("encapsulated JPEG fragment length overflow"))
-    })?;
-    let mut data = Vec::with_capacity(total);
-    for fragment in fragments {
-        data.extend_from_slice(&fragment.data);
-    }
-    Ok(data)
-}
-
-fn decode_bot_grouped_stream(
-    data: &[u8],
-    frame_index: usize,
-    info: &JpegLosslessInfo,
-    decode_samples: bool,
-) -> Result<Vec<i32>, Error> {
-    let (samples, end) = decode_one_stream(data, 0, info, decode_samples)
-        .map_err(|err| with_frame_context(frame_index, err))?;
-    if !trailing_padding_ok(&data[end..]) {
-        return Err(with_frame_context(
-            frame_index,
-            jpeg_parse_error("trailing data or extra JPEG frame after EOI"),
-        ));
-    }
-    Ok(samples)
-}
-
-fn trailing_padding_ok(rest: &[u8]) -> bool {
-    let mut index = 0usize;
-    while index < rest.len() {
-        match rest[index] {
-            0x00 => index += 1,
-            0xFF => {
-                if rest.get(index + 1) == Some(&MARKER_SOI) {
-                    return false;
-                }
-                index += 1;
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn decode_bot_frames(
-    info: &JpegLosslessInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    decode_samples: bool,
-) -> Result<Vec<Vec<i32>>, Error> {
-    if !bot.len().is_multiple_of(4) {
-        return Err(jpeg_parse_error(format!(
-            "JPEG Basic Offset Table length {} is not a multiple of 4",
-            bot.len()
-        )));
-    }
-    if fragments.is_empty() {
-        return Err(jpeg_parse_error(
-            "encapsulated JPEG Pixel Data contains no fragments",
-        ));
-    }
-    let (chunks, _) = bot.as_chunks::<4>();
-    let entries: Vec<u32> = chunks
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect();
-    if entries.len() != info.frames {
-        return Err(jpeg_parse_error(format!(
-            "JPEG Basic Offset Table has {} entries, expected {} for NumberOfFrames",
-            entries.len(),
-            info.frames
-        )));
-    }
-    if entries[0] != 0 {
-        return Err(jpeg_parse_error(format!(
-            "first JPEG Basic Offset Table entry must be 0, found {}",
-            entries[0]
-        )));
-    }
-    let mut starts = Vec::with_capacity(info.frames);
-    for (frame_index, &entry) in entries.iter().enumerate() {
-        let wanted = usize::try_from(entry)
-            .map_err(|_| jpeg_parse_error("JPEG Basic Offset Table offset overflow"))?;
-        let Some(fragment_index) = fragments
-            .iter()
-            .position(|fragment| fragment.offset == wanted)
-        else {
-            return Err(jpeg_parse_error(format!(
-                "JPEG Basic Offset Table entry {entry} for frame {frame_index} does not point to a fragment item start"
-            )));
-        };
-        if let Some(&previous) = starts.last()
-            && fragment_index <= previous
-        {
-            return Err(jpeg_parse_error(
-                "JPEG Basic Offset Table entries must point to strictly increasing fragments",
-            ));
-        }
-        starts.push(fragment_index);
-    }
-    let mut output = Vec::with_capacity(info.frames);
-    for frame_index in 0..info.frames {
-        let start = starts[frame_index];
-        let end = starts
-            .get(frame_index + 1)
-            .copied()
-            .unwrap_or(fragments.len());
-        if start >= end {
-            return Err(jpeg_parse_error(format!(
-                "JPEG frame {frame_index} has no fragments"
-            )));
-        }
-        let data = concat_fragments(&fragments[start..end])
-            .map_err(|err| with_frame_context(frame_index, err))?;
-        output.push(decode_bot_grouped_stream(
-            &data,
-            frame_index,
-            info,
-            decode_samples,
-        )?);
-    }
-    Ok(output)
-}
-
-pub(crate) fn decode_jpeg_lossless_frames(
-    info: &JpegLosslessInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<Vec<Vec<i32>>, Error> {
-    decode_jpeg_lossless_frames_mode(info, bot, fragments, true)
-}
-
-/// Validate JPEG Lossless headers, Huffman tables, dimensions, colour
-/// constraints, fragment/BOT mapping, and scan termination (through EOI)
-/// without reconstructing samples. Used for fast directory listing.
-pub(crate) fn validate_jpeg_lossless_frames(
-    info: &JpegLosslessInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<(), Error> {
-    decode_jpeg_lossless_frames_mode(info, bot, fragments, false).map(|_| ())
-}
-
-fn decode_jpeg_lossless_frames_mode(
-    info: &JpegLosslessInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    decode_samples: bool,
-) -> Result<Vec<Vec<i32>>, Error> {
-    if bot.is_empty() {
-        if fragments.is_empty() {
-            return Err(jpeg_parse_error(
-                "encapsulated JPEG Pixel Data contains no fragments",
-            ));
-        }
-        let data = concat_fragments(fragments)?;
-        let mut pos = 0usize;
-        let mut output = Vec::with_capacity(info.frames);
-        for frame_index in 0..info.frames {
-            while data.get(pos) == Some(&0x00) {
-                pos += 1;
-            }
-            let (samples, end) = decode_one_stream(&data, pos, info, decode_samples)
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            output.push(samples);
-            pos = end;
-        }
-        if !trailing_padding_ok(&data[pos..]) {
-            return Err(jpeg_parse_error(format!(
-                "trailing data or more JPEG frames than NumberOfFrames={}",
-                info.frames
-            )));
-        }
-        Ok(output)
-    } else {
-        decode_bot_frames(info, bot, fragments, decode_samples)
-    }
-}
-
-pub(crate) fn decode_jpeg_lossless_frames_selected<F>(
-    info: &JpegLosslessInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    requested: &[usize],
-    mut emit: F,
-) -> Result<(), Error>
-where
-    F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
-{
-    if let Some(&bad) = requested.iter().find(|&&index| index >= info.frames) {
-        return Err(jpeg_parse_error(format!(
-            "JPEG frame index {bad} is out of range 0..{}",
-            info.frames
-        )));
-    }
-    if bot.is_empty() {
-        if fragments.is_empty() {
-            return Err(jpeg_parse_error(
-                "encapsulated JPEG Pixel Data contains no fragments",
-            ));
-        }
-        let data = concat_fragments(fragments)?;
-        let mut pos = 0usize;
-        let mut slot = 0usize;
-        for frame_index in 0..info.frames {
-            while data.get(pos) == Some(&0x00) {
-                pos += 1;
-            }
-            let wanted = requested.get(slot) == Some(&frame_index);
-            let (samples, end) = decode_one_stream(&data, pos, info, wanted)
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            if wanted {
-                emit(frame_index, samples)?;
-                slot += 1;
-            }
-            pos = end;
-        }
-        if !trailing_padding_ok(&data[pos..]) {
-            return Err(jpeg_parse_error(format!(
-                "trailing data or more JPEG frames than NumberOfFrames={}",
-                info.frames
-            )));
-        }
-        return Ok(());
-    }
-    if !bot.len().is_multiple_of(4) {
-        return Err(jpeg_parse_error(format!(
-            "JPEG Basic Offset Table length {} is not a multiple of 4",
-            bot.len()
-        )));
-    }
-    if fragments.is_empty() {
-        return Err(jpeg_parse_error(
-            "encapsulated JPEG Pixel Data contains no fragments",
-        ));
-    }
-    let (chunks, _) = bot.as_chunks::<4>();
-    let entries: Vec<u32> = chunks
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect();
-    if entries.len() != info.frames {
-        return Err(jpeg_parse_error(format!(
-            "JPEG Basic Offset Table has {} entries, expected {} for NumberOfFrames",
-            entries.len(),
-            info.frames
-        )));
-    }
-    if entries[0] != 0 {
-        return Err(jpeg_parse_error(format!(
-            "first JPEG Basic Offset Table entry must be 0, found {}",
-            entries[0]
-        )));
-    }
-    let mut starts = Vec::with_capacity(info.frames);
-    for (frame_index, &entry) in entries.iter().enumerate() {
-        let wanted = usize::try_from(entry)
-            .map_err(|_| jpeg_parse_error("JPEG Basic Offset Table offset overflow"))?;
-        let Some(fragment_index) = fragments
-            .iter()
-            .position(|fragment| fragment.offset == wanted)
-        else {
-            return Err(jpeg_parse_error(format!(
-                "JPEG Basic Offset Table entry {entry} for frame {frame_index} does not point to a fragment item start"
-            )));
-        };
-        if let Some(&previous) = starts.last()
-            && fragment_index <= previous
-        {
-            return Err(jpeg_parse_error(
-                "JPEG Basic Offset Table entries must point to strictly increasing fragments",
-            ));
-        }
-        starts.push(fragment_index);
-    }
-    for &frame_index in requested {
-        let start = starts[frame_index];
-        let end = starts
-            .get(frame_index + 1)
-            .copied()
-            .unwrap_or(fragments.len());
-        if start >= end {
-            return Err(jpeg_parse_error(format!(
-                "JPEG frame {frame_index} has no fragments"
-            )));
-        }
-        let data = concat_fragments(&fragments[start..end])
-            .map_err(|err| with_frame_context(frame_index, err))?;
-        let samples = decode_bot_grouped_stream(&data, frame_index, info, true)?;
-        emit(frame_index, samples)?;
-    }
-    Ok(())
 }

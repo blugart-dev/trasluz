@@ -1,11 +1,16 @@
 //! ITU-T T.81 sequential DCT Huffman JPEG decoding for DICOM transfer
 //! syntaxes 1.2.840.10008.1.2.4.50 (baseline) and .51 (extended sequential).
 //!
-//! Supported: single-component grayscale, 8-bit baseline / 8 or 12-bit
-//! extended, Huffman coding, restart intervals, arbitrary dimensions cropped
-//! from 8x8 MCUs, and encapsulated frames with or without a Basic Offset Table.
+//! Supported: grayscale, 8-bit baseline / 8 or 12-bit extended, and 8-bit
+//! colour with any whole subsampling, in one or several scans; Huffman coding,
+//! restart intervals, arbitrary dimensions cropped from 8x8 MCUs, and
+//! encapsulated frames with or without a Basic Offset Table.
+//!
+//! Colour comes out as RGB. Subsampled channels are enlarged and converted as
+//! libjpeg does by default, so that both give the same pixels.
 
-use crate::dicom::rle::{EncapsulatedFragment, decode_sample};
+use crate::dicom::jpeg_frames::{JpegInfo, JpegProcess};
+use crate::dicom::rle::decode_sample;
 use crate::error::Error;
 
 const MARKER_SOI: u8 = 0xD8;
@@ -29,29 +34,6 @@ fn jpeg_error(message: impl Into<String>) -> Error {
 
 fn jpeg_unsupported(message: impl Into<String>) -> Error {
     Error::Unsupported(format!("JPEG DCT: {}", message.into()))
-}
-
-/// Image-level DICOM context needed while decoding sequential DCT frames.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct JpegDctInfo {
-    pub frames: usize,
-    pub rows: usize,
-    pub cols: usize,
-    pub bits_allocated: u16,
-    pub bits_stored: u16,
-    pub signed: bool,
-    /// True for DICOM .51 extended sequential; false for .50 baseline.
-    pub extended: bool,
-}
-
-fn with_frame_context(frame_index: usize, error: Error) -> Error {
-    match error {
-        Error::Parse(message) => Error::Parse(format!("JPEG DCT frame {frame_index}: {message}")),
-        Error::Unsupported(message) => {
-            Error::Unsupported(format!("JPEG DCT frame {frame_index}: {message}"))
-        }
-        other => other,
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -250,6 +232,12 @@ impl<'a> BitReader<'a> {
         Ok(value)
     }
 
+    /// Leaves the bits that fill the last byte of a scan and returns where the
+    /// next marker is.
+    fn finish(self) -> usize {
+        self.pos
+    }
+
     fn read_marker_at_boundary(&mut self) -> Result<u8, Error> {
         self.buffer = 0;
         self.bits = 0;
@@ -435,53 +423,62 @@ fn idct_islow(coef: &[i64; 64], precision: u8) -> [i32; 64] {
     pixels
 }
 
+struct Component {
+    id: u8,
+    /// Blocks per MCU, across and down.
+    sampling: (usize, usize),
+    quant_id: usize,
+}
+
 struct FrameHeader {
     precision: u8,
     width: usize,
     height: usize,
-    component_id: u8,
-    quant_id: u8,
+    components: Vec<Component>,
+    /// The largest sampling of all components.
+    max_sampling: (usize, usize),
 }
 
-struct ScanHeader {
-    dc_table: u8,
-    ac_table: u8,
-}
-
-fn parse_sof(payload: &[u8], marker: u8, info: &JpegDctInfo) -> Result<FrameHeader, Error> {
-    if info.extended {
-        if marker != MARKER_SOF1 {
-            return Err(jpeg_unsupported(format!(
-                "extended sequential JPEG transfer syntax requires SOF1 (FFC1), found marker FF{marker:02X}"
-            )));
-        }
-    } else if marker != MARKER_SOF0 {
-        return Err(jpeg_unsupported(format!(
-            "baseline JPEG transfer syntax requires SOF0 (FFC0), found marker FF{marker:02X}"
-        )));
+impl FrameHeader {
+    /// Samples of a component, across and down.
+    fn size(&self, component: &Component) -> (usize, usize) {
+        let (h_max, v_max) = self.max_sampling;
+        let (h, v) = component.sampling;
+        (
+            (self.width * h).div_ceil(h_max),
+            (self.height * v).div_ceil(v_max),
+        )
     }
+
+    /// MCUs of the frame, across and down, if all components are together.
+    fn mcus(&self) -> (usize, usize) {
+        let (h_max, v_max) = self.max_sampling;
+        (
+            self.width.div_ceil(8 * h_max),
+            self.height.div_ceil(8 * v_max),
+        )
+    }
+}
+
+struct ScanComponent {
+    /// Position in the frame header.
+    index: usize,
+    dc_table: usize,
+    ac_table: usize,
+}
+
+fn parse_sof(payload: &[u8], marker: u8, info: &JpegInfo) -> Result<FrameHeader, Error> {
     if payload.len() < 6 {
         return Err(jpeg_error("truncated SOF frame header"));
     }
     let precision = payload[0];
-    let valid_precision = if info.extended {
-        matches!(precision, 8 | 12)
-    } else {
-        precision == 8
-    };
-    if !valid_precision {
+    // Either syntax may bring either marker, but only the extended process
+    // has 12 bits.
+    let deep = info.process == JpegProcess::Extended && marker == MARKER_SOF1;
+    if precision != 8 && !(deep && precision == 12) {
         return Err(jpeg_unsupported(format!(
-            "JPEG precision {precision} is not supported for {} sequential DCT; only {} are supported",
-            if info.extended {
-                "extended"
-            } else {
-                "baseline"
-            },
-            if info.extended {
-                "8 or 12 bits"
-            } else {
-                "8 bits"
-            }
+            "precision {precision} is not supported in a frame of marker FF{marker:02X} with this transfer syntax; only {} are",
+            if deep { "8 and 12 bits" } else { "8 bits" }
         )));
     }
     if u16::from(precision) > info.bits_allocated {
@@ -508,23 +505,53 @@ fn parse_sof(payload: &[u8], marker: u8, info: &JpegDctInfo) -> Result<FrameHead
             payload.len()
         )));
     }
-    if components != 1 {
+    if components != info.samples_per_pixel {
         return Err(jpeg_unsupported(format!(
-            "multi-component/color JPEG DCT streams are not supported (components={components}); only single-component grayscale is supported"
+            "a JPEG DCT stream with {components} color component(s) in an image with SamplesPerPixel={} is not supported",
+            info.samples_per_pixel
         )));
     }
-    let component_id = payload[6];
-    let sampling = payload[7];
-    let horizontal = sampling >> 4;
-    let vertical = sampling & 0x0F;
-    if horizontal != 1 || vertical != 1 {
+    if components == 3 && precision != 8 {
         return Err(jpeg_unsupported(format!(
-            "JPEG DCT component sampling {horizontal}x{vertical} is not supported; only 1x1 sampling for a single component is supported"
+            "color JPEG DCT with {precision} bits is not supported; only 8 bits are"
         )));
     }
-    let quant_id = payload[8];
-    if quant_id > 3 {
-        return Err(jpeg_error("invalid quantization table selector"));
+    let (entries, _) = payload[6..].as_chunks::<3>();
+    let mut parsed: Vec<Component> = Vec::with_capacity(components);
+    for &[id, sampling, quant_id] in entries {
+        let sampling = (usize::from(sampling >> 4), usize::from(sampling & 0x0F));
+        if !(1..=4).contains(&sampling.0) || !(1..=4).contains(&sampling.1) {
+            return Err(jpeg_error(format!(
+                "invalid component sampling {}x{}",
+                sampling.0, sampling.1
+            )));
+        }
+        if quant_id > 3 {
+            return Err(jpeg_error("invalid quantization table selector"));
+        }
+        if parsed.iter().any(|other| other.id == id) {
+            return Err(jpeg_error(format!("component {id} is declared twice")));
+        }
+        parsed.push(Component {
+            id,
+            // With nothing to be compared with, it means nothing.
+            sampling: if components == 1 { (1, 1) } else { sampling },
+            quant_id: usize::from(quant_id),
+        });
+    }
+    let max_sampling = parsed.iter().fold((1, 1), |max, component| {
+        (
+            max.0.max(component.sampling.0),
+            max.1.max(component.sampling.1),
+        )
+    });
+    if parsed.iter().any(|component| {
+        !max_sampling.0.is_multiple_of(component.sampling.0)
+            || !max_sampling.1.is_multiple_of(component.sampling.1)
+    }) {
+        return Err(jpeg_unsupported(
+            "color components whose sampling is not a whole part of the largest one are not supported",
+        ));
     }
     if width != info.cols || height != info.rows {
         return Err(jpeg_error(format!(
@@ -536,49 +563,82 @@ fn parse_sof(payload: &[u8], marker: u8, info: &JpegDctInfo) -> Result<FrameHead
         precision,
         width,
         height,
-        component_id,
-        quant_id,
+        components: parsed,
+        max_sampling,
     })
 }
 
-fn parse_sos(payload: &[u8], frame: &FrameHeader) -> Result<ScanHeader, Error> {
-    if payload.len() != 6 {
+fn parse_sos(payload: &[u8], frame: &FrameHeader) -> Result<Vec<ScanComponent>, Error> {
+    let count = usize::from(
+        *payload
+            .first()
+            .ok_or_else(|| jpeg_error("empty SOS segment"))?,
+    );
+    if count == 0 || count > frame.components.len() {
         return Err(jpeg_error(format!(
-            "invalid SOS segment length {}: expected 6 payload bytes for one grayscale component",
-            payload.len()
+            "SOS declares {count} component(s) of {}",
+            frame.components.len()
         )));
     }
-    if payload[0] != 1 {
-        return Err(jpeg_unsupported(
-            "multi-component/color JPEG DCT scans are not supported; only one scan component is supported",
-        ));
-    }
-    if payload[1] != frame.component_id {
+    if payload.len() != 4 + 2 * count {
         return Err(jpeg_error(format!(
-            "SOS component selector {} does not match SOF component {}",
-            payload[1], frame.component_id
+            "invalid SOS segment length {}: expected {} payload bytes for {count} component(s)",
+            payload.len(),
+            4 + 2 * count
         )));
     }
-    let dc_table = payload[2] >> 4;
-    let ac_table = payload[2] & 0x0F;
-    if dc_table > 3 || ac_table > 3 {
-        return Err(jpeg_error(format!(
-            "invalid Huffman table selector DC={dc_table} AC={ac_table} in SOS"
-        )));
+    let (selectors, rest) = payload[1..].split_at(2 * count);
+    let mut scan: Vec<ScanComponent> = Vec::with_capacity(count);
+    for &[id, tables] in selectors.as_chunks::<2>().0 {
+        let index = frame
+            .components
+            .iter()
+            .position(|component| component.id == id)
+            .ok_or_else(|| {
+                jpeg_error(format!(
+                    "SOS component selector {id} is not in the SOF header"
+                ))
+            })?;
+        if scan.iter().any(|other| other.index == index) {
+            return Err(jpeg_error(format!("SOS selects component {id} twice")));
+        }
+        let (dc_table, ac_table) = (usize::from(tables >> 4), usize::from(tables & 0x0F));
+        if dc_table > 3 || ac_table > 3 {
+            return Err(jpeg_error(format!(
+                "invalid Huffman table selector DC={dc_table} AC={ac_table} in SOS"
+            )));
+        }
+        scan.push(ScanComponent {
+            index,
+            dc_table,
+            ac_table,
+        });
     }
-    if payload[3] != 0 || payload[4] != 63 {
+    if rest[0] != 0 || rest[1] != 63 {
         return Err(jpeg_error(format!(
             "SOS spectral selection Ss={} Se={} is not a sequential DCT scan (expected 0 and 63)",
-            payload[3], payload[4]
+            rest[0], rest[1]
         )));
     }
-    if payload[5] != 0 {
+    if rest[2] != 0 {
         return Err(jpeg_error(format!(
             "SOS successive approximation/point transform byte 0x{:02X} must be 0 for sequential DCT",
-            payload[5]
+            rest[2]
         )));
     }
-    Ok(ScanHeader { dc_table, ac_table })
+    let blocks: usize = scan
+        .iter()
+        .map(|component| {
+            let (h, v) = frame.components[component.index].sampling;
+            h * v
+        })
+        .sum();
+    if count > 1 && blocks > 10 {
+        return Err(jpeg_error(format!(
+            "an MCU of {blocks} blocks is larger than the 10 that JPEG allows"
+        )));
+    }
+    Ok(scan)
 }
 
 fn parse_dqt(
@@ -774,91 +834,308 @@ fn decode_block(
     Ok(coefficients)
 }
 
-struct ScanContext<'a> {
-    frame: &'a FrameHeader,
+/// The samples of one component as they are decoded, in whole blocks.
+#[derive(Default)]
+struct Plane {
+    /// Samples per row, a multiple of 8.
+    stride: usize,
+    samples: Vec<u16>,
+}
+
+struct Tables {
+    quant: [[u16; 64]; 4],
+    quant_defined: [bool; 4],
+    dc: [Option<HuffmanTable>; 4],
+    ac: [Option<HuffmanTable>; 4],
+}
+
+/// What a component of a scan is decoded with.
+struct Decoder<'a> {
     quant: &'a [u16; 64],
     dc_table: &'a HuffmanTable,
     ac_table: &'a HuffmanTable,
-    restart_interval: u16,
-    info: &'a JpegDctInfo,
 }
 
+impl Tables {
+    fn decoder(&self, component: &Component, scan: &ScanComponent) -> Result<Decoder<'_>, Error> {
+        if !self.quant_defined[component.quant_id] {
+            return Err(jpeg_error(format!(
+                "quantization table {} is not defined before SOS",
+                component.quant_id
+            )));
+        }
+        let table = |id: usize, kind: &str| {
+            jpeg_error(format!(
+                "{kind} Huffman table {id} is not defined before SOS"
+            ))
+        };
+        Ok(Decoder {
+            quant: &self.quant[component.quant_id],
+            dc_table: self.dc[scan.dc_table]
+                .as_ref()
+                .ok_or_else(|| table(scan.dc_table, "DC"))?,
+            ac_table: self.ac[scan.ac_table]
+                .as_ref()
+                .ok_or_else(|| table(scan.ac_table, "AC"))?,
+        })
+    }
+}
+
+impl Decoder<'_> {
+    /// Decodes a block into its place, given in blocks.
+    fn block(
+        &self,
+        bits: &mut BitReader<'_>,
+        previous_dc: &mut i32,
+        precision: u8,
+        plane: &mut Plane,
+        (x, y): (usize, usize),
+    ) -> Result<(), Error> {
+        let coefficients = decode_block(bits, self.dc_table, self.ac_table, previous_dc)?;
+        let mut dequantized = [0i64; 64];
+        for index in 0..64 {
+            let value = i64::from(coefficients[index]) * i64::from(self.quant[index]);
+            dequantized[index] = value.clamp(-1_000_000, 1_000_000);
+        }
+        let pixels = idct_islow(&dequantized, precision);
+        let start = y * 8 * plane.stride + x * 8;
+        for (row, values) in pixels.as_chunks::<8>().0.iter().enumerate() {
+            let at = start + row * plane.stride;
+            for (sample, value) in plane.samples[at..at + 8].iter_mut().zip(values) {
+                *sample = *value as u16;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Decodes a scan into the planes of its components and returns where the
+/// marker after it is.
 fn decode_scan(
     data: &[u8],
     start: usize,
-    context: &ScanContext<'_>,
-) -> Result<(Vec<i32>, usize), Error> {
-    let frame = context.frame;
-    let quant = context.quant;
-    let dc_table = context.dc_table;
-    let ac_table = context.ac_table;
-    let restart_interval = context.restart_interval;
-    let info = context.info;
-    let width = frame.width;
-    let height = frame.height;
-    let sample_count = width
-        .checked_mul(height)
-        .ok_or_else(|| jpeg_error("JPEG frame sample count overflow"))?;
-    let blocks_x = width.div_ceil(8);
-    let blocks_y = height.div_ceil(8);
-    let _total_blocks = blocks_x
-        .checked_mul(blocks_y)
-        .ok_or_else(|| jpeg_error("JPEG MCU count overflow"))?;
-    let mut output = vec![0i32; sample_count];
+    frame: &FrameHeader,
+    scan: &[ScanComponent],
+    tables: &Tables,
+    restart_interval: usize,
+    planes: &mut [Plane],
+) -> Result<usize, Error> {
+    let mcus = frame.mcus();
+    let mut decoders = Vec::with_capacity(scan.len());
+    for part in scan {
+        let component = &frame.components[part.index];
+        let decoder = tables.decoder(component, part)?;
+        let (h, v) = component.sampling;
+        let stride = mcus.0 * h * 8;
+        planes[part.index] = Plane {
+            stride,
+            samples: vec![0; stride * mcus.1 * v * 8],
+        };
+        // Alone in a scan, a component goes block by block up to its own end.
+        let blocks = if scan.len() == 1 { (1, 1) } else { (h, v) };
+        decoders.push((part.index, decoder, blocks));
+    }
+    let (across, down) = if let [part] = scan {
+        let (width, height) = frame.size(&frame.components[part.index]);
+        (width.div_ceil(8), height.div_ceil(8))
+    } else {
+        mcus
+    };
     let mut bits = BitReader::new(data, start);
-    let mut previous_dc = 0i32;
-    let interval = usize::from(restart_interval);
-    let mut block_index = 0usize;
-    let mut restart_index = 0usize;
-
-    for block_y in 0..blocks_y {
-        for block_x in 0..blocks_x {
-            if interval > 0 && block_index > 0 && block_index.is_multiple_of(interval) {
+    let mut previous_dc = [0i32; 3];
+    let mut done = 0usize;
+    let mut restarts = 0usize;
+    for mcu_y in 0..down {
+        for mcu_x in 0..across {
+            if restart_interval > 0 && done > 0 && done.is_multiple_of(restart_interval) {
                 let marker = bits.read_marker_at_boundary()?;
-                let expected = 0xD0 + (restart_index % 8) as u8;
+                let expected = 0xD0 + (restarts % 8) as u8;
                 if marker != expected {
                     return Err(jpeg_error(format!(
                         "expected restart marker RST{} (FF{expected:02X}) after restart interval, found FF{marker:02X}",
-                        restart_index % 8
+                        restarts % 8
                     )));
                 }
-                restart_index += 1;
-                previous_dc = 0;
+                restarts += 1;
+                previous_dc = [0; 3];
             }
-            let coefficients = decode_block(&mut bits, dc_table, ac_table, &mut previous_dc)?;
-            let mut dequantized = [0i64; 64];
-            for index in 0..64 {
-                let value = i64::from(coefficients[index]) * i64::from(quant[index]);
-                dequantized[index] = value.clamp(-1_000_000, 1_000_000);
-            }
-            let pixels = idct_islow(&dequantized, frame.precision);
-            for y in 0..8usize {
-                let py = block_y * 8 + y;
-                if py >= height {
-                    break;
-                }
-                for x in 0..8usize {
-                    let px = block_x * 8 + x;
-                    if px >= width {
-                        break;
+            for (index, decoder, (h, v)) in &decoders {
+                for y in 0..*v {
+                    for x in 0..*h {
+                        decoder.block(
+                            &mut bits,
+                            &mut previous_dc[*index],
+                            frame.precision,
+                            &mut planes[*index],
+                            (mcu_x * h + x, mcu_y * v + y),
+                        )?;
                     }
-                    let sample =
-                        decode_sample(pixels[y * 8 + x] as u32, info.bits_stored, info.signed);
-                    output[py * width + px] = sample;
                 }
             }
-            block_index += 1;
+            done += 1;
         }
     }
-    let marker = bits.read_marker_at_boundary()?;
-    if marker != MARKER_EOI {
-        return Err(jpeg_error(format!(
-            "expected EOI (FFD9) after sequential DCT scan, found marker FF{marker:02X}"
-        )));
-    }
-    Ok((output, bits.pos))
+    Ok(bits.finish())
 }
 
+/// A row of a component at twice its width: each new sample is three parts of
+/// the nearest one and one part of the next nearest. The values of `row` are
+/// `scale / 4` times the samples, and `round` is what is added before dividing
+/// in the left and in the right half of each.
+fn double_row(row: &[u32], scale: u32, round: [u32; 2], out: &mut Vec<u8>) {
+    let last = row.len() - 1;
+    for (x, &here) in row.iter().enumerate() {
+        let before = if x == 0 { here } else { row[x - 1] };
+        let after = if x == last { here } else { row[x + 1] };
+        out.push(((here * 3 + before + round[0]) / scale) as u8);
+        out.push(((here * 3 + after + round[1]) / scale) as u8);
+    }
+}
+
+/// A component in the size of the image.
+fn enlarge(plane: &Plane, frame: &FrameHeader, component: &Component) -> Vec<u8> {
+    let (width, height) = frame.size(component);
+    let across = frame.max_sampling.0 / component.sampling.0;
+    let down = frame.max_sampling.1 / component.sampling.1;
+    let row = |y: usize| &plane.samples[y * plane.stride..][..width];
+    // The row that has a part in row `y` of the image besides the nearest.
+    let nearest = |y: usize| {
+        let here = y / 2;
+        let other = if y.is_multiple_of(2) {
+            here.saturating_sub(1)
+        } else {
+            (here + 1).min(height - 1)
+        };
+        (here, other)
+    };
+    let mut out = Vec::with_capacity(frame.width * frame.height);
+    let mut line: Vec<u8> = Vec::new();
+    let mut sums: Vec<u32> = Vec::new();
+    for y in 0..frame.height {
+        line.clear();
+        sums.clear();
+        match (across, down) {
+            (1, 1) => line.extend(row(y).iter().map(|&value| value as u8)),
+            // libjpeg does not smooth components this narrow.
+            (2, 1) if width > 2 => {
+                sums.extend(row(y).iter().map(|&value| u32::from(value)));
+                double_row(&sums, 4, [1, 2], &mut line);
+            }
+            (2, 2) if width > 2 => {
+                let (here, other) = nearest(y);
+                sums.extend(
+                    row(here)
+                        .iter()
+                        .zip(row(other))
+                        .map(|(&here, &other)| u32::from(here) * 3 + u32::from(other)),
+                );
+                double_row(&sums, 16, [8, 7], &mut line);
+            }
+            (1, 2) => {
+                let (here, other) = nearest(y);
+                let round = if y.is_multiple_of(2) { 1 } else { 2 };
+                line.extend(row(here).iter().zip(row(other)).map(|(&here, &other)| {
+                    ((u32::from(here) * 3 + u32::from(other) + round) / 4) as u8
+                }));
+            }
+            _ => {
+                for &value in row(y / down) {
+                    line.extend(std::iter::repeat_n(value as u8, across));
+                }
+            }
+        }
+        out.extend_from_slice(&line[..frame.width]);
+    }
+    out
+}
+
+/// YCbCr to RGB with the fixed-point constants of libjpeg.
+fn ycc_to_rgb([y, cb, cr]: [u8; 3]) -> [u8; 3] {
+    const HALF: i32 = 1 << 15;
+    let y = i32::from(y);
+    let (cb, cr) = (i32::from(cb) - 128, i32::from(cr) - 128);
+    [
+        y + ((91_881 * cr + HALF) >> 16),
+        y + ((-22_554 * cb - 46_802 * cr + HALF) >> 16),
+        y + ((116_130 * cb + HALF) >> 16),
+    ]
+    .map(|value| value.clamp(0, 255) as u8)
+}
+
+/// What the markers of a stream say of its colours.
+#[derive(Default)]
+struct ColorMarkers {
+    jfif: bool,
+    /// The transform of the Adobe marker.
+    adobe: Option<u8>,
+}
+
+impl ColorMarkers {
+    fn read(&mut self, marker: u8, payload: &[u8]) {
+        if marker == 0xE0 && payload.starts_with(b"JFIF\0") {
+            self.jfif = true;
+        } else if marker == 0xEE && payload.len() >= 12 && payload.starts_with(b"Adobe") {
+            self.adobe = Some(payload[11]);
+        }
+    }
+
+    /// Whether the components are YCbCr. Many files are wrong about it, or
+    /// were compressed by a program that changed the colours and not the
+    /// header, so the stream comes first.
+    fn is_ycc(&self, frame: &FrameHeader, header_says: bool) -> bool {
+        if self.jfif {
+            return true;
+        }
+        match self.adobe {
+            Some(0) => return false,
+            Some(1) => return true,
+            _ => {}
+        }
+        let ids: Vec<u8> = frame.components.iter().map(|part| part.id).collect();
+        if ids == *b"RGB" {
+            return false;
+        }
+        // Nobody takes detail away from red, green or blue.
+        header_says
+            || frame
+                .components
+                .iter()
+                .any(|part| part.sampling != frame.max_sampling)
+    }
+}
+
+fn finish_frame(
+    frame: &FrameHeader,
+    planes: &[Plane],
+    colors: &ColorMarkers,
+    info: &JpegInfo,
+) -> Vec<i32> {
+    if let ([_], [plane]) = (&frame.components[..], planes) {
+        return plane
+            .samples
+            .chunks_exact(plane.stride)
+            .take(frame.height)
+            .flat_map(|row| &row[..frame.width])
+            .map(|&value| decode_sample(u32::from(value), info.bits_stored, info.signed))
+            .collect();
+    }
+    let channels: Vec<Vec<u8>> = planes
+        .iter()
+        .zip(&frame.components)
+        .map(|(plane, component)| enlarge(plane, frame, component))
+        .collect();
+    let is_ycc = colors.is_ycc(frame, info.ybr);
+    let mut out = Vec::with_capacity(frame.width * frame.height * 3);
+    for ((&a, &b), &c) in channels[0].iter().zip(&channels[1]).zip(&channels[2]) {
+        let pixel = [a, b, c];
+        let pixel = if is_ycc { ycc_to_rgb(pixel) } else { pixel };
+        out.extend(pixel.map(i32::from));
+    }
+    out
+}
+
+/// Goes over the entropy-coded data of a scan and returns where the marker
+/// after it is.
 fn scan_entropy_markers(data: &[u8], mut pos: usize) -> Result<usize, Error> {
     loop {
         let byte = *data
@@ -888,21 +1165,17 @@ fn scan_entropy_markers(data: &[u8], mut pos: usize) -> Result<usize, Error> {
                     "invalid FF00 stuffing outside entropy-coded data",
                 ));
             }
-            MARKER_EOI => return Ok(pos),
             0xD0..=0xD7 => continue,
-            other => {
-                return Err(jpeg_error(format!(
-                    "unexpected marker FF{other:02X} in JPEG DCT scan"
-                )));
-            }
+            _ => return Ok(pos - 2),
         }
     }
 }
 
-fn decode_one_stream(
+/// See `JpegInfo::stream`.
+pub(super) fn decode_stream(
     data: &[u8],
     start: usize,
-    info: &JpegDctInfo,
+    info: &JpegInfo,
     decode_samples: bool,
 ) -> Result<(Vec<i32>, usize), Error> {
     let mut pos = start;
@@ -912,12 +1185,17 @@ fn decode_one_stream(
             "expected SOI (FFD8) at start of JPEG frame, found marker FF{first_marker:02X}"
         )));
     }
-    let mut quant = [[0u16; 64]; 4];
-    let mut quant_defined = [false; 4];
-    let mut dc_tables: [Option<HuffmanTable>; 4] = [None, None, None, None];
-    let mut ac_tables: [Option<HuffmanTable>; 4] = [None, None, None, None];
+    let mut tables = Tables {
+        quant: [[0; 64]; 4],
+        quant_defined: [false; 4],
+        dc: [None, None, None, None],
+        ac: [None, None, None, None],
+    };
     let mut frame: Option<FrameHeader> = None;
     let mut restart_interval = 0u16;
+    let mut colors = ColorMarkers::default();
+    let mut planes: Vec<Plane> = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
 
     loop {
         let marker = read_marker(data, &mut pos)?;
@@ -935,15 +1213,16 @@ fn decode_one_stream(
             }
             0x01 => continue,
             0xE0..=0xEF | 0xFE => {
-                let _ = read_segment(data, &mut pos, marker)?;
+                let payload = read_segment(data, &mut pos, marker)?;
+                colors.read(marker, payload);
             }
             MARKER_DQT => {
                 let payload = read_segment(data, &mut pos, marker)?;
-                parse_dqt(payload, &mut quant, &mut quant_defined)?;
+                parse_dqt(payload, &mut tables.quant, &mut tables.quant_defined)?;
             }
             MARKER_DHT => {
                 let payload = read_segment(data, &mut pos, marker)?;
-                parse_dht(payload, &mut dc_tables, &mut ac_tables)?;
+                parse_dht(payload, &mut tables.dc, &mut tables.ac)?;
             }
             MARKER_DRI => {
                 let payload = read_segment(data, &mut pos, marker)?;
@@ -960,7 +1239,9 @@ fn decode_one_stream(
                     return Err(jpeg_error("duplicate SOF frame header"));
                 }
                 let payload = read_segment(data, &mut pos, marker)?;
-                frame = Some(parse_sof(payload, marker, info)?);
+                let header = parse_sof(payload, marker, info)?;
+                planes.resize_with(header.components.len(), Plane::default);
+                frame = Some(header);
             }
             0xCC => {
                 return Err(jpeg_unsupported(
@@ -993,41 +1274,43 @@ fn decode_one_stream(
                     .ok_or_else(|| jpeg_error("SOS appears before SOF frame header"))?;
                 let payload = read_segment(data, &mut pos, marker)?;
                 let scan = parse_sos(payload, frame_header)?;
-                let quant_id = usize::from(frame_header.quant_id);
-                if !quant_defined[quant_id] {
+                for part in &scan {
+                    if seen.contains(&part.index) {
+                        return Err(jpeg_error("a component is in two sequential scans"));
+                    }
+                    seen.push(part.index);
+                }
+                pos = if decode_samples {
+                    decode_scan(
+                        data,
+                        pos,
+                        frame_header,
+                        &scan,
+                        &tables,
+                        usize::from(restart_interval),
+                        &mut planes,
+                    )?
+                } else {
+                    for part in &scan {
+                        tables.decoder(&frame_header.components[part.index], part)?;
+                    }
+                    scan_entropy_markers(data, pos)?
+                };
+                if seen.len() < frame_header.components.len() {
+                    continue;
+                }
+                let marker = read_marker(data, &mut pos)?;
+                if marker != MARKER_EOI {
                     return Err(jpeg_error(format!(
-                        "quantization table {quant_id} is not defined before SOS"
+                        "expected EOI (FFD9) after sequential DCT scan, found marker FF{marker:02X}"
                     )));
                 }
-                let dc_table = dc_tables[usize::from(scan.dc_table)]
-                    .as_ref()
-                    .ok_or_else(|| {
-                        jpeg_error(format!(
-                            "DC Huffman table {} is not defined before SOS",
-                            scan.dc_table
-                        ))
-                    })?;
-                let ac_table = ac_tables[usize::from(scan.ac_table)]
-                    .as_ref()
-                    .ok_or_else(|| {
-                        jpeg_error(format!(
-                            "AC Huffman table {} is not defined before SOS",
-                            scan.ac_table
-                        ))
-                    })?;
-                if decode_samples {
-                    let context = ScanContext {
-                        frame: frame_header,
-                        quant: &quant[quant_id],
-                        dc_table,
-                        ac_table,
-                        restart_interval,
-                        info,
-                    };
-                    return decode_scan(data, pos, &context);
-                }
-                let end = scan_entropy_markers(data, pos)?;
-                return Ok((Vec::new(), end));
+                let samples = if decode_samples {
+                    finish_frame(frame_header, &planes, &colors, info)
+                } else {
+                    Vec::new()
+                };
+                return Ok((samples, pos));
             }
             other => {
                 return Err(jpeg_unsupported(format!(
@@ -1036,248 +1319,4 @@ fn decode_one_stream(
             }
         }
     }
-}
-
-fn concat_fragments(fragments: &[EncapsulatedFragment]) -> Result<Vec<u8>, Error> {
-    let total = fragments.iter().try_fold(0usize, |acc, fragment| {
-        acc.checked_add(fragment.data.len())
-            .ok_or_else(|| jpeg_error("encapsulated JPEG fragment length overflow"))
-    })?;
-    let mut data = Vec::with_capacity(total);
-    for fragment in fragments {
-        data.extend_from_slice(&fragment.data);
-    }
-    Ok(data)
-}
-
-fn trailing_padding_ok(rest: &[u8]) -> bool {
-    let mut index = 0usize;
-    while index < rest.len() {
-        match rest[index] {
-            0x00 => index += 1,
-            0xFF => {
-                if rest.get(index + 1) == Some(&MARKER_SOI) {
-                    return false;
-                }
-                index += 1;
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn bot_frame_starts(
-    info: &JpegDctInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<Vec<usize>, Error> {
-    if !bot.len().is_multiple_of(4) {
-        return Err(jpeg_error(format!(
-            "JPEG Basic Offset Table length {} is not a multiple of 4",
-            bot.len()
-        )));
-    }
-    if fragments.is_empty() {
-        return Err(jpeg_error(
-            "encapsulated JPEG Pixel Data contains no fragments",
-        ));
-    }
-    let (chunks, _) = bot.as_chunks::<4>();
-    let entries: Vec<u32> = chunks
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect();
-    if entries.len() != info.frames {
-        return Err(jpeg_error(format!(
-            "JPEG Basic Offset Table has {} entries, expected {} for NumberOfFrames",
-            entries.len(),
-            info.frames
-        )));
-    }
-    if entries[0] != 0 {
-        return Err(jpeg_error(format!(
-            "first JPEG Basic Offset Table entry must be 0, found {}",
-            entries[0]
-        )));
-    }
-    let mut starts = Vec::with_capacity(info.frames);
-    for (frame_index, &entry) in entries.iter().enumerate() {
-        let wanted = usize::try_from(entry)
-            .map_err(|_| jpeg_error("JPEG Basic Offset Table offset overflow"))?;
-        let Some(fragment_index) = fragments
-            .iter()
-            .position(|fragment| fragment.offset == wanted)
-        else {
-            return Err(jpeg_error(format!(
-                "JPEG Basic Offset Table entry {entry} for frame {frame_index} does not point to a fragment item start"
-            )));
-        };
-        if let Some(&previous) = starts.last()
-            && fragment_index <= previous
-        {
-            return Err(jpeg_error(
-                "JPEG Basic Offset Table entries must point to strictly increasing fragments",
-            ));
-        }
-        starts.push(fragment_index);
-    }
-    Ok(starts)
-}
-
-fn decode_bot_grouped_stream(
-    data: &[u8],
-    frame_index: usize,
-    info: &JpegDctInfo,
-    decode_samples: bool,
-) -> Result<Vec<i32>, Error> {
-    let (samples, end) = decode_one_stream(data, 0, info, decode_samples)
-        .map_err(|err| with_frame_context(frame_index, err))?;
-    if !trailing_padding_ok(&data[end..]) {
-        return Err(with_frame_context(
-            frame_index,
-            jpeg_error("trailing data or extra JPEG frame after EOI"),
-        ));
-    }
-    Ok(samples)
-}
-
-fn decode_frames_mode(
-    info: &JpegDctInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    decode_samples: bool,
-) -> Result<Vec<Vec<i32>>, Error> {
-    if bot.is_empty() {
-        if fragments.is_empty() {
-            return Err(jpeg_error(
-                "encapsulated JPEG Pixel Data contains no fragments",
-            ));
-        }
-        let data = concat_fragments(fragments)?;
-        let mut pos = 0usize;
-        let mut output = Vec::with_capacity(info.frames);
-        for frame_index in 0..info.frames {
-            while data.get(pos) == Some(&0x00) {
-                pos += 1;
-            }
-            let (samples, end) = decode_one_stream(&data, pos, info, decode_samples)
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            output.push(samples);
-            pos = end;
-        }
-        if !trailing_padding_ok(&data[pos..]) {
-            return Err(jpeg_error(format!(
-                "trailing data or more JPEG frames than NumberOfFrames={}",
-                info.frames
-            )));
-        }
-        Ok(output)
-    } else {
-        let starts = bot_frame_starts(info, bot, fragments)?;
-        let mut output = Vec::with_capacity(info.frames);
-        for frame_index in 0..info.frames {
-            let start = starts[frame_index];
-            let end = starts
-                .get(frame_index + 1)
-                .copied()
-                .unwrap_or(fragments.len());
-            if start >= end {
-                return Err(jpeg_error(format!(
-                    "JPEG frame {frame_index} has no fragments"
-                )));
-            }
-            let data = concat_fragments(&fragments[start..end])
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            output.push(decode_bot_grouped_stream(
-                &data,
-                frame_index,
-                info,
-                decode_samples,
-            )?);
-        }
-        Ok(output)
-    }
-}
-
-pub(crate) fn decode_jpeg_dct_frames(
-    info: &JpegDctInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<Vec<Vec<i32>>, Error> {
-    decode_frames_mode(info, bot, fragments, true)
-}
-
-pub(crate) fn validate_jpeg_dct_frames(
-    info: &JpegDctInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-) -> Result<(), Error> {
-    decode_frames_mode(info, bot, fragments, false).map(|_| ())
-}
-
-pub(crate) fn decode_jpeg_dct_frames_selected<F>(
-    info: &JpegDctInfo,
-    bot: &[u8],
-    fragments: &[EncapsulatedFragment],
-    requested: &[usize],
-    mut emit: F,
-) -> Result<(), Error>
-where
-    F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
-{
-    if let Some(&bad) = requested.iter().find(|&&index| index >= info.frames) {
-        return Err(jpeg_error(format!(
-            "JPEG frame index {bad} is out of range 0..{}",
-            info.frames
-        )));
-    }
-    if bot.is_empty() {
-        if fragments.is_empty() {
-            return Err(jpeg_error(
-                "encapsulated JPEG Pixel Data contains no fragments",
-            ));
-        }
-        let data = concat_fragments(fragments)?;
-        let mut pos = 0usize;
-        let mut slot = 0usize;
-        for frame_index in 0..info.frames {
-            while data.get(pos) == Some(&0x00) {
-                pos += 1;
-            }
-            let wanted = requested.get(slot) == Some(&frame_index);
-            let (samples, end) = decode_one_stream(&data, pos, info, wanted)
-                .map_err(|err| with_frame_context(frame_index, err))?;
-            if wanted {
-                emit(frame_index, samples)?;
-                slot += 1;
-            }
-            pos = end;
-        }
-        if !trailing_padding_ok(&data[pos..]) {
-            return Err(jpeg_error(format!(
-                "trailing data or more JPEG frames than NumberOfFrames={}",
-                info.frames
-            )));
-        }
-        return Ok(());
-    }
-    let starts = bot_frame_starts(info, bot, fragments)?;
-    for &frame_index in requested {
-        let start = starts[frame_index];
-        let end = starts
-            .get(frame_index + 1)
-            .copied()
-            .unwrap_or(fragments.len());
-        if start >= end {
-            return Err(jpeg_error(format!(
-                "JPEG frame {frame_index} has no fragments"
-            )));
-        }
-        let data = concat_fragments(&fragments[start..end])
-            .map_err(|err| with_frame_context(frame_index, err))?;
-        let samples = decode_bot_grouped_stream(&data, frame_index, info, true)?;
-        emit(frame_index, samples)?;
-    }
-    Ok(())
 }
