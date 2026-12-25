@@ -15,6 +15,8 @@ pub enum PhotometricInterpretation {
     Rgb,
     YbrFull,
     YbrFull422,
+    YbrRct,
+    YbrIct,
     PaletteColor,
 }
 
@@ -26,6 +28,8 @@ impl PhotometricInterpretation {
             PhotometricInterpretation::Rgb => "RGB",
             PhotometricInterpretation::YbrFull => "YBR_FULL",
             PhotometricInterpretation::YbrFull422 => "YBR_FULL_422",
+            PhotometricInterpretation::YbrRct => "YBR_RCT",
+            PhotometricInterpretation::YbrIct => "YBR_ICT",
             PhotometricInterpretation::PaletteColor => "PALETTE COLOR",
         }
     }
@@ -36,6 +40,8 @@ impl PhotometricInterpretation {
             PhotometricInterpretation::Rgb
                 | PhotometricInterpretation::YbrFull
                 | PhotometricInterpretation::YbrFull422
+                | PhotometricInterpretation::YbrRct
+                | PhotometricInterpretation::YbrIct
                 | PhotometricInterpretation::PaletteColor
         )
     }
@@ -72,6 +78,8 @@ pub enum TransferSyntax {
     JpegLsNearLossless,
     JpegLosslessProcess14,
     JpegLosslessSv1,
+    Jpeg2000Lossless,
+    Jpeg2000,
 }
 
 impl TransferSyntax {
@@ -91,6 +99,8 @@ impl TransferSyntax {
             TransferSyntax::JpegLsNearLossless => "1.2.840.10008.1.2.4.81",
             TransferSyntax::JpegLosslessProcess14 => "1.2.840.10008.1.2.4.57",
             TransferSyntax::JpegLosslessSv1 => "1.2.840.10008.1.2.4.70",
+            TransferSyntax::Jpeg2000Lossless => "1.2.840.10008.1.2.4.90",
+            TransferSyntax::Jpeg2000 => "1.2.840.10008.1.2.4.91",
         }
     }
 
@@ -100,6 +110,7 @@ impl TransferSyntax {
             TransferSyntax::JpegBaseline
                 | TransferSyntax::JpegExtended
                 | TransferSyntax::JpegLsNearLossless
+                | TransferSyntax::Jpeg2000
         )
     }
 
@@ -130,6 +141,8 @@ impl TransferSyntax {
             "1.2.840.10008.1.2.4.81" => Ok(TransferSyntax::JpegLsNearLossless),
             "1.2.840.10008.1.2.4.57" => Ok(TransferSyntax::JpegLosslessProcess14),
             "1.2.840.10008.1.2.4.70" => Ok(TransferSyntax::JpegLosslessSv1),
+            "1.2.840.10008.1.2.4.90" => Ok(TransferSyntax::Jpeg2000Lossless),
+            "1.2.840.10008.1.2.4.91" => Ok(TransferSyntax::Jpeg2000),
             other => Err(Error::Unsupported(format!(
                 "unsupported transfer syntax UID {other}; supported transfer syntaxes are \
                  Explicit VR Little Endian (1.2.840.10008.1.2.1), Implicit VR Little Endian \
@@ -140,7 +153,9 @@ impl TransferSyntax {
                  (1.2.840.10008.1.2.4.50), JPEG Extended Sequential \
                  (1.2.840.10008.1.2.4.51), JPEG-LS Lossless (1.2.840.10008.1.2.4.80), \
                  JPEG-LS Near-Lossless (1.2.840.10008.1.2.4.81), JPEG Lossless Process 14 \
-                 (1.2.840.10008.1.2.4.57), and JPEG Lossless SV1 (1.2.840.10008.1.2.4.70)"
+                 (1.2.840.10008.1.2.4.57), JPEG Lossless SV1 (1.2.840.10008.1.2.4.70), \
+                 JPEG 2000 Lossless (1.2.840.10008.1.2.4.90), and JPEG 2000 \
+                 (1.2.840.10008.1.2.4.91)"
             ))),
         }
     }

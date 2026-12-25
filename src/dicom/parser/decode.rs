@@ -5,6 +5,9 @@ use crate::dicom::jpeg_lossless::{
     JpegLosslessInfo, decode_jpeg_lossless_frames, decode_jpeg_lossless_frames_selected,
 };
 use crate::dicom::jpeg_ls::{JpegLsInfo, decode_jpeg_ls_frames, decode_jpeg_ls_frames_selected};
+use crate::dicom::jpeg2000::{
+    Jpeg2000Info, decode_jpeg2000_frames, decode_jpeg2000_frames_selected,
+};
 use crate::dicom::rle::{decode_rle_frames, decode_rle_frames_selected, decode_sample};
 use crate::dicom::uncompressed_encap::{
     decode_uncompressed_encapsulated_frames, decode_uncompressed_encapsulated_selected,
@@ -175,6 +178,12 @@ fn decode_color_rgb(frame: &[u8], validated: &ValidatedImage) -> Result<Vec<u8>,
                 "internal error: grayscale frame requested as color",
             ));
         }
+        PhotometricInterpretation::YbrRct | PhotometricInterpretation::YbrIct => {
+            return Err(Error::Unsupported(format!(
+                "PhotometricInterpretation '{}' is only supported with JPEG 2000",
+                validated.photometric.as_str()
+            )));
+        }
     }
     Ok(rgb)
 }
@@ -325,6 +334,26 @@ pub(super) fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<V
                 signed,
             };
             let decoded = decode_jpeg_lossless_frames(&info, bot, fragments)?;
+            decoded
+                .into_iter()
+                .map(|samples| Frame { samples })
+                .collect()
+        }
+        (
+            TransferSyntax::Jpeg2000Lossless | TransferSyntax::Jpeg2000,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = Jpeg2000Info {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                samples_per_pixel: validated.samples_per_pixel,
+                bits_allocated: validated.bits_allocated,
+                signed,
+                lossless_syntax: validated.transfer_syntax == TransferSyntax::Jpeg2000Lossless,
+                ybr_full: validated.photometric == PhotometricInterpretation::YbrFull,
+            };
+            let decoded = decode_jpeg2000_frames(&info, bot, fragments)?;
             decoded
                 .into_iter()
                 .map(|samples| Frame { samples })
@@ -523,6 +552,39 @@ pub(super) fn decode_selected_compact_frames(
                 |frame_index, samples| {
                     let position = requested.binary_search(&frame_index).map_err(|_| {
                         parse_error("internal error: decoded JPEG frame was not requested")
+                    })?;
+                    results[position] = Some(
+                        samples
+                            .into_iter()
+                            .map(|value| pack_raw_sample(value, signed))
+                            .collect(),
+                    );
+                    Ok(())
+                },
+            )?;
+        }
+        (
+            TransferSyntax::Jpeg2000Lossless | TransferSyntax::Jpeg2000,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            let info = Jpeg2000Info {
+                frames: validated.number_of_frames,
+                rows: validated.rows,
+                cols: validated.cols,
+                samples_per_pixel: validated.samples_per_pixel,
+                bits_allocated: validated.bits_allocated,
+                signed,
+                lossless_syntax: validated.transfer_syntax == TransferSyntax::Jpeg2000Lossless,
+                ybr_full: validated.photometric == PhotometricInterpretation::YbrFull,
+            };
+            decode_jpeg2000_frames_selected(
+                &info,
+                bot,
+                fragments,
+                requested,
+                |frame_index, samples| {
+                    let position = requested.binary_search(&frame_index).map_err(|_| {
+                        parse_error("internal error: decoded JPEG 2000 frame was not requested")
                     })?;
                     results[position] = Some(
                         samples

@@ -16,8 +16,10 @@ pub const TS_JPEG_LOSSLESS_SV1: &str = "1.2.840.10008.1.2.4.70";
 pub const TS_JPEG_LS_LOSSLESS: &str = "1.2.840.10008.1.2.4.80";
 pub const TS_JPEG_LS_NEAR: &str = "1.2.840.10008.1.2.4.81";
 pub const TS_JPEG2000_LOSSLESS: &str = "1.2.840.10008.1.2.4.90";
+pub const TS_JPEG2000_LOSSY: &str = "1.2.840.10008.1.2.4.91";
 
 pub mod cli;
+pub mod j2k;
 pub mod jpeg;
 pub mod jpeg_dct;
 pub mod jpeg_ls;

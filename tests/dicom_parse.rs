@@ -56,7 +56,8 @@ fn rejects_missing_dicm_magic() {
 
 #[test]
 fn rejects_unsupported_transfer_syntax() {
-    let mut bytes = file_meta(TS_JPEG2000_LOSSLESS);
+    let unsupported_uid = "1.2.840.10008.1.2.4.92";
+    let mut bytes = file_meta(unsupported_uid);
     bytes.extend_from_slice(&image_dataset_bytes(&ImageSpec::new(
         "1.2.3",
         1,
@@ -67,7 +68,7 @@ fn rejects_unsupported_transfer_syntax() {
     let err = parse_dicom(&bytes).expect_err("must reject unsupported transfer syntax");
     assert!(matches!(err, Error::Unsupported(_)));
     let message = err.to_string();
-    assert!(message.contains(TS_JPEG2000_LOSSLESS), "message: {message}");
+    assert!(message.contains(unsupported_uid), "message: {message}");
     assert!(
         message.to_lowercase().contains("transfer syntax"),
         "message: {message}"

@@ -62,7 +62,7 @@ Writes compact JSON (one line, trailing newline):
   - File-level entries `{"file":"name","reason":"..."}` cover non-DICOM files,
     unreadable files, malformed/truncated DICOM, non-image DICOM objects
     (`DICOMDIR`, structured reports, etc.), invalid palette LUTs, unsupported
-    transfer syntaxes, invalid JPEG/JPEG-LS/JPEG Lossless streams, unsupported
+ transfer syntaxes, invalid JPEG/JPEG-LS/JPEG Lossless/JPEG 2000 streams, unsupported
     photometric interpretations, Modality LUT Sequence, oversized files,
     deflate bombs exceeding the memory budget, and subdirectories (scanning is
     flat).
@@ -368,6 +368,13 @@ no authentication/TLS. It has no write tool.
   BOT/no-BOT, and an ISLOW IDCT matching libjpeg closely. JPEG-LS supports
   single-component LOCO-I lossless/near-lossless, precision 2-16, MED and run
   modes, Golomb-Rice coding, LSE type-1 overrides, multi-frame/fragments/BOT.
+  JPEG 2000 (`.90` lossless, `.91` lossy) supports raw codestreams and JP2
+  wrappers, tiles/tile-parts, all five progression orders, precincts,
+  code-block style flags, reversible 5/3 and irreversible 9/7 wavelets,
+  RCT/ICT, 1 and 3 components at 8-16 bits signed/unsigned, multiple layers,
+  and fragmented/multi-frame BOT assembly. Code-blocks decode in parallel with
+  `std::thread::scope`; unsupported Part 1 features (ROI, POC, packed packet
+  headers, Part 2 MCT) are refused clearly.
   Colour/multi-component, unsupported modes, malformed tables/markers,
   truncation, dimension mismatches, and trailing junk are rejected clearly;
   lossy syntaxes and `LossyImageCompression=01` add a warning.
@@ -379,8 +386,9 @@ no authentication/TLS. It has no write tool.
   Endian (`.98`), Deflated Explicit VR Little Endian (`.99`, local RFC 1951
   inflater with bounded output), RLE Lossless, JPEG Baseline (`.50`), JPEG
   Extended Sequential (`.51`), JPEG-LS Lossless (`.80`), JPEG-LS Near-Lossless
-  (`.81`), JPEG Lossless Process 14 (`.57`), and JPEG Lossless SV1 (`.70`). Any
-  other syntax is rejected with its UID.
+  (`.81`), JPEG Lossless Process 14 (`.57`), JPEG Lossless SV1 (`.70`), and
+  JPEG 2000 lossless (`.90`) / JPEG 2000 (`.91`). Any other syntax is rejected
+  with its UID.
 - **Parser:** bounds-checked Part 10 preamble/meta handling, defined and
   undefined-length explicit/implicit sequences, legal `UN` known tags decoded
   by tag, explicit-private undefined `UN` parsed as implicit sequence,
@@ -392,10 +400,11 @@ no authentication/TLS. It has no write tool.
 - **Pixels:** single-sample grayscale, 8/16-bit allocated, stored/high-bit
   validation, signed/unsigned, per-slice rescale, `MONOCHROME1`/`MONOCHROME2`;
   color `RGB`, `YBR_FULL`, `YBR_FULL_422`, and `PALETTE COLOR` (8-bit unsigned
-  RGB/YBR, planar configuration 0/1; palette LUT descriptors/data with 8- or
+  RGB/YBR, planar configuration 0/1; JPEG 2000 color additionally accepts
+  `YBR_RCT`/`YBR_ICT` and 8-16-bit signed/unsigned; palette LUT descriptors/data with 8- or
   16-bit entries; single and multi-frame; color frames normalized to RGB)
   with a burned-in-text warning; other photometrics, palette LUTs missing
-  data, signed/16-bit RGB/YBR, color-in-RLE/JPEG, and Modality LUT Sequence
+  data, uncompressed signed/16-bit RGB/YBR, color-in-RLE/JPEG, and Modality LUT Sequence
   are refused with clear reasons. Color series without DICOM geometry are
   viewable slice by slice and marked non-measurable; gray-only operations
   (MIP, region/extrema/line statistics, scalar probe/value) refuse color.
@@ -445,8 +454,9 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   generated synthetic files. Lossy compressed values are approximations and
   must not be treated as quantitative measurements; compression method/ratio
   metadata beyond the warning is not surfaced.
-- **Unsupported encodings/formats:** JPEG 2000, other compressed syntaxes,
-  color inside RLE/JPEG/JPEG-LS/JPEG Lossless, 16-bit RGB/YBR, signed color,
+- **Unsupported encodings/formats:** other compressed syntaxes,
+  color inside RLE/JPEG/JPEG-LS/JPEG Lossless, uncompressed 16-bit RGB/YBR,
+  signed uncompressed color,
   segmented palette LUTs, 1-bit/32-bit/float pixels, Modality LUT Sequence,
   pixel padding, VOI LUT data (per-frame window center/width is metadata only),
   and presentation LUTs. JPEG DCT arithmetic/progressive/hierarchical/
@@ -483,7 +493,7 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   never shear-resampled. `voxel_affine_exact` is false for shear-corrected
   views; use the documented per-slice drift fallback.
 - **Robustness/privacy:** tests cover every-prefix truncation, random bytes,
-  deep nesting, oversized declarations, malformed RLE/JPEG/JPEG-LS, hostile
+  deep nesting, oversized declarations, malformed RLE/JPEG/JPEG-LS/JPEG 2000, hostile
   functional groups, and memory limits, but there is no exhaustive fuzzing,
   formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
   Memory limits are caps, not streaming. Default MCP mode avoids file-content

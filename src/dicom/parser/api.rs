@@ -8,8 +8,8 @@ use super::decode::{decode_frames, decode_selected_compact_frames};
 use super::mosaic::{expand_mosaic_frames, extract_mosaic_tile};
 use super::pixel_data::parse_dataset;
 use super::primitives::{
-    configured_decode_memory_budget, decode_text, ensure_decode_memory_budget, parse_error,
-    parse_transfer_syntax_uid, read_bytes, read_header,
+    configured_decode_memory_budget, decode_text, ensure_decode_memory_budget, is_long_vr,
+    is_valid_vr, parse_error, parse_transfer_syntax_uid, read_bytes, read_header,
 };
 use super::sequences::{checked_item_len, skip_sequence};
 use super::tags::{
@@ -18,12 +18,246 @@ use super::tags::{
 };
 use super::types::{DicomImage, RawFields, TransferSyntax};
 use super::validate::validate_image_fields;
-use crate::dicom::deflate::inflate_raw;
+use crate::dicom::deflate::{InflateLease, inflate_raw_with_progress, lock_inflate};
+
+const DEFLATE_STOP_SENTINEL: &str = "\0voxel-deflate-early-stop";
 
 struct ParsedPart10<'a> {
     transfer_syntax: TransferSyntax,
     fields: RawFields,
     dataset: Cow<'a, [u8]>,
+    _inflate_lease: Option<InflateLease>,
+}
+
+struct DeflatedHeaderScanner {
+    pos: usize,
+    skip_until: Option<usize>,
+    max_output: usize,
+    disabled: bool,
+}
+
+impl DeflatedHeaderScanner {
+    fn new(max_output: usize) -> Self {
+        Self {
+            pos: 0,
+            skip_until: None,
+            max_output,
+            disabled: false,
+        }
+    }
+
+    fn header_error(&self, pos: usize, detail: impl Into<String>) -> Error {
+        parse_error(format!(
+            "invalid Deflated Explicit VR Little Endian data: dataset header at byte {pos} is unusable ({}); stopped early within the configured memory budget limit of {} bytes",
+            detail.into(),
+            self.max_output
+        ))
+    }
+
+    /// Validate complete explicit-VR element headers as inflation proceeds so
+    /// malformed or impossible datasets stop before the whole bomb is inflated.
+    fn inspect(&mut self, output: &[u8]) -> Result<(), Error> {
+        if self.disabled {
+            return Ok(());
+        }
+        loop {
+            if let Some(end) = self.skip_until {
+                if output.len() < end {
+                    return Ok(());
+                }
+                self.pos = end;
+                self.skip_until = None;
+            }
+            let pos = self.pos;
+            let Some(header_prefix) = output.get(pos..pos.saturating_add(8)) else {
+                return Ok(());
+            };
+            let tag = (
+                u16::from_le_bytes([header_prefix[0], header_prefix[1]]),
+                u16::from_le_bytes([header_prefix[2], header_prefix[3]]),
+            );
+            if tag.0 == 0xFFFE {
+                return Err(self.header_error(
+                    pos,
+                    format!(
+                        "unexpected delimiter/item tag ({:04X},{:04X}) at top level",
+                        tag.0, tag.1
+                    ),
+                ));
+            }
+            let vr = [header_prefix[4], header_prefix[5]];
+            if !is_valid_vr(&vr) {
+                return Err(self.header_error(
+                    pos,
+                    format!(
+                        "invalid explicit VR bytes {vr:?} for tag ({:04X},{:04X})",
+                        tag.0, tag.1
+                    ),
+                ));
+            }
+            let long = is_long_vr(&vr);
+            let header_len = if long { 12usize } else { 8usize };
+            let Some(header) = output.get(pos..pos.saturating_add(header_len)) else {
+                return Ok(());
+            };
+            let length = if long {
+                u32::from_le_bytes([header[8], header[9], header[10], header[11]])
+            } else {
+                u32::from(u16::from_le_bytes([header[6], header[7]]))
+            };
+            if length == UNDEFINED_LENGTH {
+                if tag == TAG_PIXEL_DATA {
+                    return Err(self.header_error(
+                        pos,
+                        "PixelData has undefined length under Deflated Explicit VR Little Endian",
+                    ));
+                }
+                let sequence_like = !long || vr == *b"SQ" || vr == *b"UN";
+                if sequence_like {
+                    // Let the full parser handle sequence contents once the
+                    // bounded inflation completes.
+                    self.disabled = true;
+                    return Ok(());
+                }
+                return Err(self.header_error(
+                    pos,
+                    format!(
+                        "undefined length is not allowed for non-sequence element ({:04X},{:04X})",
+                        tag.0, tag.1
+                    ),
+                ));
+            }
+            let value_len = usize::try_from(length).map_err(|_| {
+                self.header_error(pos, "dataset element length does not fit in memory")
+            })?;
+            let next = pos
+                .checked_add(header_len)
+                .and_then(|value| value.checked_add(value_len))
+                .ok_or_else(|| self.header_error(pos, "dataset element length overflow"))?;
+            if next > self.max_output {
+                return Err(self.header_error(
+                    pos,
+                    format!(
+                        "element ({:04X},{:04X}) declares {value_len} bytes, so the inflated dataset would need at least {next} bytes",
+                        tag.0, tag.1
+                    ),
+                ));
+            }
+            self.pos = next;
+            if output.len() < next {
+                self.skip_until = Some(next);
+                return Ok(());
+            }
+        }
+    }
+}
+
+struct DeflatedUidScanner {
+    pos: usize,
+    pending_uid: Option<(usize, usize)>,
+    skip_until: Option<usize>,
+    max_output: usize,
+    found: Option<String>,
+}
+
+fn deflate_stop() -> Error {
+    Error::Parse(DEFLATE_STOP_SENTINEL.to_string())
+}
+
+impl DeflatedUidScanner {
+    fn new(max_output: usize) -> Self {
+        Self {
+            pos: 0,
+            pending_uid: None,
+            skip_until: None,
+            max_output,
+            found: None,
+        }
+    }
+
+    fn inspect(&mut self, output: &[u8]) -> Result<(), Error> {
+        loop {
+            if let Some((start, end)) = self.pending_uid {
+                if output.len() < end {
+                    return Ok(());
+                }
+                if let Some(value) = output.get(start..end)
+                    && let Ok(uid) = decode_text(value)
+                    && !uid.is_empty()
+                {
+                    self.found = Some(uid);
+                }
+                self.pending_uid = None;
+                self.pos = end;
+                return Err(deflate_stop());
+            }
+            if let Some(end) = self.skip_until {
+                if output.len() < end {
+                    return Ok(());
+                }
+                self.pos = end;
+                self.skip_until = None;
+            }
+            let pos = self.pos;
+            let Some(prefix) = output.get(pos..pos.saturating_add(8)) else {
+                return Ok(());
+            };
+            let tag = (
+                u16::from_le_bytes([prefix[0], prefix[1]]),
+                u16::from_le_bytes([prefix[2], prefix[3]]),
+            );
+            if tag.0 == 0xFFFE || tag == TAG_PIXEL_DATA {
+                return Err(deflate_stop());
+            }
+            let vr = [prefix[4], prefix[5]];
+            if !is_valid_vr(&vr) {
+                return Err(deflate_stop());
+            }
+            let long = is_long_vr(&vr);
+            let header_len = if long { 12usize } else { 8usize };
+            let Some(header) = output.get(pos..pos.saturating_add(header_len)) else {
+                return Ok(());
+            };
+            let length = if long {
+                u32::from_le_bytes([header[8], header[9], header[10], header[11]])
+            } else {
+                u32::from(u16::from_le_bytes([header[6], header[7]]))
+            };
+            if length == UNDEFINED_LENGTH {
+                return Err(deflate_stop());
+            }
+            let value_len = usize::try_from(length).map_err(|_| deflate_stop())?;
+            let next = pos
+                .checked_add(header_len)
+                .and_then(|value| value.checked_add(value_len))
+                .ok_or_else(deflate_stop)?;
+            if next > self.max_output {
+                return Err(deflate_stop());
+            }
+            if tag == TAG_SERIES_UID {
+                self.pending_uid = Some((pos + header_len, next));
+                self.pos = next;
+                if output.len() < next {
+                    self.skip_until = Some(next);
+                }
+                continue;
+            }
+            self.pos = next;
+            if output.len() < next {
+                self.skip_until = Some(next);
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn scan_deflated_series_uid(input: &[u8], max_output: usize) -> Option<String> {
+    let mut scanner = DeflatedUidScanner::new(max_output);
+    match inflate_raw_with_progress(input, max_output, &mut |output| scanner.inspect(output)) {
+        Ok(_) => None,
+        Err(Error::Parse(message)) if message == DEFLATE_STOP_SENTINEL => scanner.found,
+        Err(_) => None,
+    }
 }
 
 fn parse_part10_fields<'a>(
@@ -49,12 +283,18 @@ fn parse_part10_fields<'a>(
     let implicit = transfer_syntax == TransferSyntax::ImplicitVrLittleEndian;
     let order = transfer_syntax.byte_order();
     if transfer_syntax.is_deflated() {
-        let inflated = inflate_raw(&data[pos..], memory_budget_bytes)?;
+        let lease = lock_inflate();
+        let mut scanner = DeflatedHeaderScanner::new(memory_budget_bytes);
+        let inflated =
+            inflate_raw_with_progress(&data[pos..], memory_budget_bytes, &mut |output| {
+                scanner.inspect(output)
+            })?;
         let fields = parse_dataset(&inflated, 0, false, order)?;
         return Ok(ParsedPart10 {
             transfer_syntax,
             fields,
             dataset: Cow::Owned(inflated),
+            _inflate_lease: Some(lease),
         });
     }
     let fields = parse_dataset(data, pos, implicit, order)?;
@@ -62,6 +302,7 @@ fn parse_part10_fields<'a>(
         transfer_syntax,
         fields,
         dataset: Cow::Borrowed(data),
+        _inflate_lease: None,
     })
 }
 /// Parse a DICOM Part 10 file from memory using an explicit decoded-sample
@@ -201,15 +442,13 @@ pub(crate) fn extract_series_uid(data: &[u8]) -> Option<String> {
     };
     let implicit = syntax == TransferSyntax::ImplicitVrLittleEndian;
     let order = syntax.byte_order();
-    let inflated;
-    let scan_data = if syntax.is_deflated() {
+    if syntax.is_deflated() {
         let budget = configured_decode_memory_budget().ok()?;
-        inflated = inflate_raw(&data[pos..], budget).ok()?;
-        &inflated[..]
-    } else {
-        data
-    };
-    let mut scan_pos = if syntax.is_deflated() { 0 } else { pos };
+        let _lease = lock_inflate();
+        return scan_deflated_series_uid(&data[pos..], budget);
+    }
+    let scan_data = data;
+    let mut scan_pos = pos;
     while scan_pos < scan_data.len() {
         let header =
             read_header(scan_data, &mut scan_pos, scan_data.len(), !implicit, order).ok()?;

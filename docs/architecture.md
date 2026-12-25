@@ -42,6 +42,12 @@ into focused modules.
 - `src/dicom/jpeg_lossless.rs` decodes JPEG Lossless Process 14/SV1 streams.
 - `src/dicom/jpeg_dct.rs` decodes JPEG Baseline and Extended Sequential streams.
 - `src/dicom/jpeg_ls.rs` decodes JPEG-LS lossless and near-lossless streams.
+- `src/dicom/jpeg2000/` implements the ITU-T T.800 Part 1 decoder: marker/JP2
+  parsing (`markers.rs`, `jp2.rs`, `codestream.rs`), packet/tag-tree parsing
+  (`packet.rs`, `packet_bits.rs`), MQ/raw tier-1 code-block decoding (`tier1.rs`,
+  `mq.rs`), inverse 5/3 and 9/7 DWT (`dwt.rs`), quantization/component geometry
+  (`geometry.rs`), and tile/component/RCT/ICT assembly with parallel code-block
+  workers (`decoder.rs`).
 - `src/dicom/csa.rs` reads the Siemens CSA header fields used for mosaic
   geometry and diffusion metadata.
 

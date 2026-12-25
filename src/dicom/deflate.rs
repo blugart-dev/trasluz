@@ -1,6 +1,8 @@
 //! Bounded raw DEFLATE (RFC 1951) decompressor for Deflated Explicit VR
 //! Little Endian datasets. No zlib/gzip wrapper is used.
 
+use std::sync::{Mutex, MutexGuard};
+
 use crate::error::Error;
 
 const MAX_BITS: usize = 15;
@@ -22,6 +24,24 @@ const DISTANCE_EXTRA: [u8; 30] = [
 const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
+
+static INFLATE_INFLIGHT: Mutex<()> = Mutex::new(());
+
+/// RAII guard that allows only one inflated dataset to be live at a time.
+/// The guard is held by the parser for as long as the inflated dataset is
+/// alive, so parallel directory/thread loading cannot multiply the inflate
+/// memory budget.
+pub(crate) struct InflateLease {
+    _guard: MutexGuard<'static, ()>,
+}
+
+pub(crate) fn lock_inflate() -> InflateLease {
+    InflateLease {
+        _guard: INFLATE_INFLIGHT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    }
+}
 
 fn deflate_error(message: impl Into<String>) -> Error {
     Error::Parse(format!(
@@ -258,6 +278,8 @@ fn copy_match(
     distance: usize,
     length: usize,
     limit: usize,
+    next_check: &mut usize,
+    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     if distance == 0 || distance > output.len() {
         return Err(deflate_error("invalid match distance"));
@@ -274,6 +296,25 @@ fn copy_match(
     for _ in 0..length {
         let index = output.len() - distance;
         output.push(output[index]);
+        if output.len() >= *next_check {
+            progress(output)?;
+            *next_check = output.len().saturating_add(64);
+        }
+    }
+    Ok(())
+}
+
+fn push_checked(
+    output: &mut Vec<u8>,
+    byte: u8,
+    limit: usize,
+    next_check: &mut usize,
+    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    push_bounded(output, byte, limit)?;
+    if output.len() >= *next_check {
+        progress(output)?;
+        *next_check = output.len().saturating_add(64);
     }
     Ok(())
 }
@@ -284,11 +325,13 @@ fn decode_huffman_block(
     limit: usize,
     literal_tree: &Huffman,
     distance_tree: &Huffman,
+    next_check: &mut usize,
+    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     loop {
         let symbol = literal_tree.decode(reader)?;
         match symbol {
-            0..=255 => push_bounded(output, symbol as u8, limit)?,
+            0..=255 => push_checked(output, symbol as u8, limit, next_check, progress)?,
             256 => return Ok(()),
             257..=285 => {
                 let length_index = usize::from(symbol - 257);
@@ -301,7 +344,7 @@ fn decode_huffman_block(
                 let distance_index = usize::from(distance_symbol);
                 let extra = reader.read_bits(u32::from(DISTANCE_EXTRA[distance_index]))?;
                 let distance = usize::from(DISTANCE_BASE[distance_index]) + extra as usize;
-                copy_match(output, distance, length, limit)?;
+                copy_match(output, distance, length, limit, next_check, progress)?;
             }
             _ => return Err(deflate_error("reserved literal/length symbol")),
         }
@@ -312,6 +355,8 @@ fn stored_block(
     reader: &mut BitReader<'_>,
     output: &mut Vec<u8>,
     limit: usize,
+    next_check: &mut usize,
+    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     reader.align_to_byte();
     let length = reader.read_bits(16)? as usize;
@@ -330,21 +375,43 @@ fn stored_block(
     }
     for _ in 0..length {
         let byte = reader.read_bits(8)? as u8;
-        output.push(byte);
+        push_checked(output, byte, limit, next_check, progress)?;
     }
     Ok(())
 }
 
 /// Inflate a raw RFC 1951 DEFLATE stream, failing before output exceeds
 /// `max_output` bytes.
+#[cfg(test)]
 pub(crate) fn inflate_raw(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
+    inflate_raw_with_progress(input, max_output, &mut |_| Ok(()))
+}
+
+/// Inflate a raw RFC 1951 DEFLATE stream while periodically invoking
+/// `progress` with the output produced so far. If `progress` returns an
+/// error, inflation stops immediately and that error is returned.
+pub(crate) fn inflate_raw_with_progress<F>(
+    input: &[u8],
+    max_output: usize,
+    progress: &mut F,
+) -> Result<Vec<u8>, Error>
+where
+    F: FnMut(&[u8]) -> Result<(), Error>,
+{
     let mut reader = BitReader::new(input);
     let mut output = Vec::new();
+    let mut next_check = 1usize;
     loop {
         let final_block = reader.read_bits(1)?;
         let block_type = reader.read_bits(2)?;
         match block_type {
-            0 => stored_block(&mut reader, &mut output, max_output)?,
+            0 => stored_block(
+                &mut reader,
+                &mut output,
+                max_output,
+                &mut next_check,
+                progress,
+            )?,
             1 => {
                 let (literal_tree, distance_tree) = fixed_trees()?;
                 decode_huffman_block(
@@ -353,6 +420,8 @@ pub(crate) fn inflate_raw(input: &[u8], max_output: usize) -> Result<Vec<u8>, Er
                     max_output,
                     &literal_tree,
                     &distance_tree,
+                    &mut next_check,
+                    progress,
                 )?;
             }
             2 => {
@@ -363,6 +432,8 @@ pub(crate) fn inflate_raw(input: &[u8], max_output: usize) -> Result<Vec<u8>, Er
                     max_output,
                     &literal_tree,
                     &distance_tree,
+                    &mut next_check,
+                    progress,
                 )?;
             }
             _ => return Err(deflate_error("reserved block type 3")),
@@ -383,7 +454,10 @@ pub(crate) fn inflate_raw(input: &[u8], max_output: usize) -> Result<Vec<u8>, Er
 
 #[cfg(test)]
 mod tests {
-    use super::inflate_raw;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{inflate_raw, inflate_raw_with_progress, lock_inflate};
 
     struct BitWriter {
         out: Vec<u8>,
@@ -481,5 +555,51 @@ mod tests {
         let mut trailing = vec![0x01, 0x00, 0x00, 0xFF, 0xFF];
         trailing.extend_from_slice(&[0xAA]);
         assert!(inflate_raw(&trailing, 1024).is_err());
+    }
+
+    #[test]
+    fn progress_callback_can_stop_inflation_early() {
+        let len = 65_000usize;
+        let mut compressed = vec![0x01];
+        compressed.extend_from_slice(&(len as u16).to_le_bytes());
+        compressed.extend_from_slice(&(!(len as u16)).to_le_bytes());
+        compressed.extend_from_slice(&vec![0u8; len]);
+        let mut max_seen = 0usize;
+        let err = inflate_raw_with_progress(&compressed, 200_000, &mut |output| {
+            max_seen = max_seen.max(output.len());
+            if output.len() >= 1024 {
+                Err(crate::error::Error::Parse("stop".to_string()))
+            } else {
+                Ok(())
+            }
+        })
+        .expect_err("callback should stop inflation");
+        assert!(err.to_string().contains("stop"));
+        assert!(
+            max_seen < 4096,
+            "inflater kept producing past the callback stop: {max_seen}"
+        );
+    }
+
+    #[test]
+    fn inflate_lock_bounds_concurrent_inflight_work() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            handles.push(std::thread::spawn(move || {
+                let _guard = lock_inflate();
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                active.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker");
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 }

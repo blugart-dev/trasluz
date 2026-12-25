@@ -78,6 +78,7 @@ pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Er
                 "1.2.840.10008.1.2.4.50" => "JPEG Baseline",
                 "1.2.840.10008.1.2.4.51" => "JPEG Extended Sequential",
                 "1.2.840.10008.1.2.4.81" => "JPEG-LS Near-Lossless",
+                "1.2.840.10008.1.2.4.91" => "JPEG 2000",
                 _ => "lossy transfer syntax",
             };
             reasons.push(format!("{description} transfer syntax {uid}"));

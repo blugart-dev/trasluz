@@ -2,6 +2,7 @@
 
 mod csa;
 mod deflate;
+mod jpeg2000;
 mod jpeg_dct;
 mod jpeg_lossless;
 mod jpeg_ls;

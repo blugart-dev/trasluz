@@ -38,7 +38,9 @@ by topic rather than by chronology.
   - `1.2.840.10008.1.2.4.70` — JPEG Lossless Selection Value 1
   - `1.2.840.10008.1.2.4.80` — JPEG-LS Lossless
   - `1.2.840.10008.1.2.4.81` — JPEG-LS Near-Lossless
-- Other syntaxes (for example JPEG 2000) fail with an
+  - `1.2.840.10008.1.2.4.90` — JPEG 2000 Lossless
+  - `1.2.840.10008.1.2.4.91` — JPEG 2000 (lossy)
+- Other syntaxes fail with an
   unsupported-transfer-syntax error naming the UID.
 - Explicit VR Big Endian keeps File Meta Information Explicit VR Little Endian
   while tags, lengths, and numeric values in the dataset use big-endian byte
@@ -102,7 +104,11 @@ by topic rather than by chronology.
     palette indices). Missing/incomplete palette LUTs are refused clearly.
   - RGB/YBR color requires `SamplesPerPixel=3`, 8-bit unsigned samples, and
     `PlanarConfiguration` 0/1; `PALETTE COLOR` requires `SamplesPerPixel=1`.
-    JPEG/RLE/JPEG-LS/JPEG Lossless color streams remain unsupported.
+    JPEG/RLE/JPEG-LS/JPEG Lossless color streams remain unsupported. JPEG 2000
+    color accepts `RGB`, `YBR_FULL`, `YBR_RCT`, and `YBR_ICT` with three
+    full-resolution components and 8–16-bit signed or unsigned samples; inverse
+    RCT/ICT produces RGB, and non-MCT `YBR_FULL` applies DICOM YCbCr-to-RGB
+    conversion after level-shift/clamping.
   - Color data may lack patient geometry. Missing `PixelSpacing`,
     `ImagePositionPatient`, or `ImageOrientationPatient` is accepted for color
     and yields a slice-only series (axial/native frames) that is marked
@@ -153,7 +159,19 @@ by topic rather than by chronology.
   streams, and BOT/no-BOT assembly. Unsupported interleaving, mapping/palette
   tables, point transforms, DNL zero-height frames, and nonzero restart
   intervals are rejected.
-- Lossy transfer syntaxes (`.50`, `.51`, `.81`) and `LossyImageCompression`
+- JPEG 2000 supports raw codestreams and JP2 wrappers, tiles and tile-parts,
+  all five progression orders, precincts, multiple layers, code-block style
+  flags (including selective bypass, termination, context reset, vertical
+  causal context, predictable termination, and segmentation symbols),
+  reversible 5/3 and irreversible 9/7 wavelets, RCT/ICT, 1 and 3 components,
+  8–16-bit signed/unsigned samples, and fragmented/multi-frame BOT assembly.
+  Code-blocks are decoded in parallel with `std::thread::scope` bounded by
+  available parallelism; malformed marker/packet/bitplane counts,
+  unsupported ROI/POC/packed-packet/Part 2 MCT markers, and excessive
+  coordinate/tile/code-block counts fail with clear errors. Lossy 9/7
+  reconstruction uses the standard midpoint truncation behavior; `.91`
+  streams and `LossyImageCompression=01` add a volume warning.
+- Lossy transfer syntaxes (`.50`, `.51`, `.81`, `.91`) and `LossyImageCompression`
   tag value `01` add a volume warning that reconstructed values are
   approximate. Lossless syntaxes warn only when tagged `01`; invalid non-empty
   tag values are parse errors.
@@ -434,7 +452,7 @@ by topic rather than by chronology.
 
 - Not a medical device; no clinical validation or fuzzing campaign is included.
 - No DICOM networking, DICOMDIR traversal, or transfer syntaxes beyond those
-  listed above. JPEG 2000 and color streams inside RLE/JPEG/JPEG-LS/JPEG
+  listed above. Color streams inside RLE/JPEG/JPEG-LS/JPEG
   Lossless remain unsupported.
 - Color support covers uncompressed `.2`/`.98`/`.99`/Explicit/Implicit syntaxes
   and 8-bit RGB/YBR plus 8/16-bit PALETTE COLOR indices; 16-bit RGB/YBR,

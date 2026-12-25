@@ -1,6 +1,7 @@
 use crate::dicom::jpeg_dct::{JpegDctInfo, validate_jpeg_dct_frames};
 use crate::dicom::jpeg_lossless::{JpegLosslessInfo, validate_jpeg_lossless_frames};
 use crate::dicom::jpeg_ls::{JpegLsInfo, validate_jpeg_ls_frames};
+use crate::dicom::jpeg2000::{Jpeg2000Info, validate_jpeg2000_frames};
 use crate::dicom::uncompressed_encap::validate_uncompressed_encapsulated_frames;
 use crate::error::Error;
 
@@ -133,14 +134,43 @@ pub(super) fn validate_image_fields(
         "RGB" => PhotometricInterpretation::Rgb,
         "YBR_FULL" => PhotometricInterpretation::YbrFull,
         "YBR_FULL_422" => PhotometricInterpretation::YbrFull422,
+        "YBR_RCT" => PhotometricInterpretation::YbrRct,
+        "YBR_ICT" => PhotometricInterpretation::YbrIct,
         "PALETTE COLOR" => PhotometricInterpretation::PaletteColor,
         other => {
             return Err(Error::Unsupported(format!(
-                "PhotometricInterpretation '{other}' is not supported; supported photometric interpretations are MONOCHROME1, MONOCHROME2, RGB, YBR_FULL, YBR_FULL_422, and PALETTE COLOR"
+                "PhotometricInterpretation '{other}' is not supported; supported photometric interpretations are MONOCHROME1, MONOCHROME2, RGB, YBR_FULL, YBR_FULL_422, YBR_RCT, YBR_ICT, and PALETTE COLOR"
             )));
         }
     };
     let is_color = photometric.is_color();
+    let is_jpeg2000 = matches!(
+        transfer_syntax,
+        TransferSyntax::Jpeg2000Lossless | TransferSyntax::Jpeg2000
+    );
+    if is_jpeg2000
+        && is_color
+        && matches!(
+            photometric,
+            PhotometricInterpretation::YbrFull422 | PhotometricInterpretation::PaletteColor
+        )
+    {
+        return Err(Error::Unsupported(format!(
+            "color/colour PhotometricInterpretation '{}' with JPEG 2000 is not supported; JPEG 2000 color supports RGB and YBR_FULL with three full-resolution components",
+            photometric.as_str()
+        )));
+    }
+    if !is_jpeg2000
+        && matches!(
+            photometric,
+            PhotometricInterpretation::YbrRct | PhotometricInterpretation::YbrIct
+        )
+    {
+        return Err(Error::Unsupported(format!(
+            "PhotometricInterpretation '{}' is only supported with JPEG 2000",
+            photometric.as_str()
+        )));
+    }
     if is_color
         && matches!(
             transfer_syntax,
@@ -220,7 +250,9 @@ pub(super) fn validate_image_fields(
         }
         PhotometricInterpretation::Rgb
         | PhotometricInterpretation::YbrFull
-        | PhotometricInterpretation::YbrFull422 => {
+        | PhotometricInterpretation::YbrFull422
+        | PhotometricInterpretation::YbrRct
+        | PhotometricInterpretation::YbrIct => {
             if samples_per_pixel != 3 {
                 return Err(Error::Unsupported(format!(
                     "SamplesPerPixel={samples_per_pixel} is not supported for PhotometricInterpretation '{}'; RGB/YBR color requires 3 samples per pixel",
@@ -243,7 +275,7 @@ pub(super) fn validate_image_fields(
             "PixelRepresentation must be 0 or 1, found {pixel_representation}"
         )));
     }
-    if is_color && pixel_representation != 0 {
+    if is_color && pixel_representation != 0 && !is_jpeg2000 {
         return Err(Error::Unsupported(
             "signed color/colour pixel data (PixelRepresentation=1) is not supported; color channels must be unsigned"
                 .to_string(),
@@ -254,7 +286,10 @@ pub(super) fn validate_image_fields(
         PhotometricInterpretation::Rgb
             | PhotometricInterpretation::YbrFull
             | PhotometricInterpretation::YbrFull422
+            | PhotometricInterpretation::YbrRct
+            | PhotometricInterpretation::YbrIct
     ) && bits_allocated != 8
+        && !is_jpeg2000
     {
         return Err(Error::Unsupported(format!(
             "BitsAllocated={bits_allocated} color/colour pixel data is not supported; RGB/YBR color requires 8-bit samples"
@@ -394,6 +429,14 @@ pub(super) fn validate_image_fields(
             ));
         }
         (
+            TransferSyntax::Jpeg2000Lossless | TransferSyntax::Jpeg2000,
+            PixelDataRaw::Defined { .. },
+        ) => {
+            return Err(parse_error(
+                "JPEG 2000 requires encapsulated Pixel Data with undefined length",
+            ));
+        }
+        (
             TransferSyntax::ExplicitVrLittleEndian
             | TransferSyntax::ImplicitVrLittleEndian
             | TransferSyntax::ExplicitVrBigEndian
@@ -495,6 +538,24 @@ pub(super) fn validate_image_fields(
                     near_allowed: transfer_syntax == TransferSyntax::JpegLsNearLossless,
                 };
                 validate_jpeg_ls_frames(&info, bot, fragments)?;
+            }
+        }
+        (
+            TransferSyntax::Jpeg2000Lossless | TransferSyntax::Jpeg2000,
+            PixelDataRaw::Encapsulated { bot, fragments },
+        ) => {
+            if validate_payload_structure {
+                let info = Jpeg2000Info {
+                    frames: number_of_frames,
+                    rows,
+                    cols,
+                    samples_per_pixel,
+                    bits_allocated,
+                    signed,
+                    lossless_syntax: transfer_syntax == TransferSyntax::Jpeg2000Lossless,
+                    ybr_full: photometric == PhotometricInterpretation::YbrFull,
+                };
+                validate_jpeg2000_frames(&info, bot, fragments)?;
             }
         }
     }

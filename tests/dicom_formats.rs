@@ -15,6 +15,61 @@ fn even(mut value: Vec<u8>, pad: u8) -> Vec<u8> {
     value
 }
 
+struct DeflateBits {
+    out: Vec<u8>,
+    current: u8,
+    bits: u8,
+}
+
+impl DeflateBits {
+    fn new() -> Self {
+        Self {
+            out: Vec::new(),
+            current: 0,
+            bits: 0,
+        }
+    }
+
+    fn bit(&mut self, value: u8) {
+        self.current |= (value & 1) << self.bits;
+        self.bits += 1;
+        if self.bits == 8 {
+            self.out.push(self.current);
+            self.current = 0;
+            self.bits = 0;
+        }
+    }
+
+    fn msb(&mut self, value: u32, count: u8) {
+        for shift in (0..count).rev() {
+            self.bit(((value >> shift) & 1) as u8);
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.bits != 0 {
+            self.out.push(self.current);
+        }
+        self.out
+    }
+}
+
+/// A fixed-Huffman raw DEFLATE stream producing `repeats * 258` zero bytes
+/// from a tiny literal followed by overlapping back-references.
+fn deflate_zero_bomb(repeats: usize) -> Vec<u8> {
+    let mut writer = DeflateBits::new();
+    writer.bit(1); // BFINAL
+    writer.bit(1); // BTYPE = fixed Huffman (low bit)
+    writer.bit(0);
+    writer.msb(0x30, 8); // literal 0
+    for _ in 0..repeats {
+        writer.msb(0xC5, 8); // length symbol 285 = 258 bytes
+        writer.msb(0, 5); // distance symbol 0 = distance 1
+    }
+    writer.msb(0, 7); // end of block (symbol 256)
+    writer.finish()
+}
+
 fn be_elem(tag: Tag, vr: &str, value: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&tag.0.to_be_bytes());
@@ -104,6 +159,31 @@ fn deflated_output_is_bounded_by_memory_budget() {
     let err = parse_dicom_with_memory_limit(&file, 1024).expect_err("must bound output");
     assert!(matches!(err, Error::Parse(_)));
     assert!(err.to_string().to_lowercase().contains("memory"));
+}
+
+#[test]
+fn deflated_inflation_stops_early_on_unusable_dataset_header() {
+    // The inflated dataset begins with an invalid explicit-VR header. Even
+    // though the stream is tiny compressed, decompressing all of it would
+    // produce hundreds of MiB; the parser must reject the header early.
+    let repeats = 300_000usize; // 77,400,000 inflated zero bytes
+    let compressed = deflate_zero_bomb(repeats);
+    let mut file = file_meta(TS_DEFLATED_EXPLICIT_LE);
+    file.extend_from_slice(&even(compressed, 0));
+    let started = std::time::Instant::now();
+    let err = parse_dicom_with_memory_limit(&file, 128 * 1024 * 1024)
+        .expect_err("invalid deflated header must be rejected");
+    let elapsed = started.elapsed();
+    assert!(matches!(err, Error::Parse(_)), "{err:?}");
+    let message = err.to_string().to_lowercase();
+    assert!(
+        message.contains("header") && message.contains("stopped early"),
+        "error should identify the early header rejection: {message}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "inflater did not stop early: {elapsed:?}"
+    );
 }
 
 #[test]
