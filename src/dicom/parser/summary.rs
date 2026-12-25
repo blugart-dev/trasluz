@@ -1,4 +1,4 @@
-use crate::dicom::deflate::{inflate_raw_with_progress, lock_inflate};
+use crate::dicom::deflate::{inflate_raw, lock_inflate};
 
 use super::primitives::*;
 use super::sequences::skip_value_after_header;
@@ -111,7 +111,7 @@ pub(crate) fn scan_dicom_summary(data: &[u8]) -> Option<DicomSummary> {
             return Some(summary);
         };
         let _lease = lock_inflate();
-        let Ok(inflated) = inflate_raw_with_progress(&data[pos..], budget, &mut |_| Ok(())) else {
+        let Ok(inflated) = inflate_raw(&data[pos..], budget) else {
             return Some(summary);
         };
         scan_dataset(&inflated, 0, false, ByteOrder::Little, &mut summary);

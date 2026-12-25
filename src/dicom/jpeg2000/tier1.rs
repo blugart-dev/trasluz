@@ -1081,11 +1081,12 @@ mod tests {
             2 => enc_cleanup(target, coder, bp),
             _ => unreachable!(),
         }
-        if segsym && pass_kind == 2 {
-            if let EncCoder::Mq(encoder) = coder {
-                for bit in [1u8, 0, 1, 0] {
-                    encoder.encode(CTX_UNI, bit);
-                }
+        if segsym
+            && pass_kind == 2
+            && let EncCoder::Mq(encoder) = coder
+        {
+            for bit in [1u8, 0, 1, 0] {
+                encoder.encode(CTX_UNI, bit);
             }
         }
     }
@@ -1156,10 +1157,8 @@ mod tests {
             } else {
                 let mut coder = EncCoder::Mq(MqEncoder::new(contexts));
                 for _ in 0..passes {
-                    if reset {
-                        if let EncCoder::Mq(encoder) = &mut coder {
-                            encoder.reset_contexts();
-                        }
+                    if reset && let EncCoder::Mq(encoder) = &mut coder {
+                        encoder.reset_contexts();
                     }
                     encode_pass(&mut target, &mut coder, false, pass_kind, bp, segsym);
                     pass_index += 1;
@@ -1244,7 +1243,7 @@ mod tests {
         for y in 0..height {
             for x in 0..width {
                 let raw = ((x * 13 + y * 7 + seed as usize * 11) as i32) & mask;
-                let signed = if (x + y + seed as usize) % 3 == 0 {
+                let signed = if (x + y + seed as usize).is_multiple_of(3) {
                     -raw
                 } else {
                     raw

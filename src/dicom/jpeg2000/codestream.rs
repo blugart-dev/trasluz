@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::Jpeg2000Info;
 use super::jp2::parse_jp2;
 use super::markers::{
@@ -236,6 +238,7 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
         return Err(j2k_error("main header has no COD marker"));
     }
     apply_updates(&mut base_coding, &main_updates)?;
+    let base_coding = Arc::new(base_coding);
     let mut tiles: Vec<Tile> = (0..num_tiles)
         .map(|index| {
             let tx = index % num_tiles_x;
@@ -254,7 +257,7 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
                 y0: y0 as u32,
                 x1: x1 as u32,
                 y1: y1 as u32,
-                coding: base_coding.clone(),
+                coding: Arc::clone(&base_coding),
                 parts: Vec::new(),
             }
         })
@@ -351,15 +354,15 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
                 )));
             }
         }
-        let mut coding = base_coding.clone();
-        // coding was cloned from base before updates below; collect updates in
-        // tile-part order and apply them.
-        let mut all_updates = Vec::new();
-        for part in &tile.parts {
-            all_updates.extend(part.updates.iter().cloned());
+        let updates: Vec<HeaderUpdate> = tile
+            .parts
+            .iter_mut()
+            .flat_map(|part| std::mem::take(&mut part.updates))
+            .collect();
+        if !updates.is_empty() {
+            apply_updates(Arc::make_mut(&mut tile.coding), &updates)?;
         }
-        apply_updates(&mut coding, &all_updates)?;
-        for component in &coding.components {
+        for component in &tile.coding.components {
             // E.1: the reversible transform has no quantization step to apply.
             if component.transform == 1 && component.quant.style != QUANT_NONE {
                 return Err(j2k_error(
@@ -367,7 +370,6 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
                 ));
             }
         }
-        tile.coding = coding;
     }
     Ok(Codestream {
         siz,

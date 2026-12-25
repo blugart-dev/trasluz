@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::jp2::Jp2Header;
 use super::{j2k_error, j2k_unsupported};
 use crate::error::Error;
@@ -22,6 +24,8 @@ pub(crate) const SOD: u8 = 0x93;
 pub(crate) const EOC: u8 = 0xD9;
 
 pub(crate) const QUANT_NONE: u8 = 0;
+/// One LL band plus three detail bands for each of at most 32 decompositions.
+const MAX_QUANT_STEPS: usize = 1 + 3 * 32;
 const QUANT_DERIVED: u8 = 1;
 const QUANT_EXPOUNDED: u8 = 2;
 
@@ -137,7 +141,8 @@ pub(crate) struct Tile {
     pub y0: u32,
     pub x1: u32,
     pub y1: u32,
-    pub coding: TileCoding,
+    /// Shared with the main header unless the tile restates something.
+    pub coding: Arc<TileCoding>,
     pub parts: Vec<TilePart>,
 }
 
@@ -463,8 +468,11 @@ fn parse_quant_payload(payload: &[u8]) -> Result<Quant, Error> {
             )));
         }
     };
-    if steps.is_empty() {
-        return Err(j2k_error("quantization marker has no step sizes"));
+    if steps.is_empty() || steps.len() > MAX_QUANT_STEPS {
+        return Err(j2k_error(format!(
+            "quantization marker has {} step sizes, expected 1 to {MAX_QUANT_STEPS}",
+            steps.len()
+        )));
     }
     Ok(Quant {
         guard_bits,

@@ -228,19 +228,37 @@ fn decode_frame_bytes(
     Ok(samples)
 }
 
-fn uncompressed_pixel_bytes<'a>(
+/// Bytes of one uncompressed native frame. Big Endian 8-bit OW data is stored
+/// as swapped 16-bit words, and a frame may start or end inside a word, so the
+/// swap covers whole words around the frame.
+fn uncompressed_frame_bytes<'a>(
     validated: &ValidatedImage,
     data: &'a [u8],
+    frame_index: usize,
 ) -> Result<Cow<'a, [u8]>, Error> {
     let bytes = defined_pixel_bytes(&validated.pixel_data, data)?;
+    let frame_bytes = validated.expected_frame_bytes;
+    let base = frame_index
+        .checked_mul(frame_bytes)
+        .ok_or_else(|| parse_error("frame byte offset overflow"))?;
+    let end = base
+        .checked_add(frame_bytes)
+        .ok_or_else(|| parse_error("frame byte end overflow"))?;
+    let frame = bytes.get(base..end).ok_or_else(|| {
+        parse_error(format!(
+            "uncompressed frame {frame_index} is outside PixelData bounds"
+        ))
+    })?;
     if !validated.swap_8bit_ow {
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(Cow::Borrowed(frame));
     }
-    let mut swapped = bytes.to_vec();
-    for pair in swapped.chunks_exact_mut(2) {
+    let first_word = base & !1;
+    let mut words = bytes[first_word..end.next_multiple_of(2).min(bytes.len())].to_vec();
+    for pair in words.as_chunks_mut::<2>().0 {
         pair.swap(0, 1);
     }
-    Ok(Cow::Owned(swapped))
+    let lead = base - first_word;
+    Ok(Cow::Owned(words[lead..lead + frame_bytes].to_vec()))
 }
 
 fn decode_frame_bytes_compact(
@@ -382,27 +400,12 @@ pub(super) fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<V
             | TransferSyntax::ExplicitVrBigEndian
             | TransferSyntax::DeflatedExplicitVrLittleEndian,
             PixelDataRaw::Defined { .. },
-        ) => {
-            let bytes = uncompressed_pixel_bytes(validated, data)?;
-            let mut frames = Vec::with_capacity(validated.number_of_frames);
-            for frame_index in 0..validated.number_of_frames {
-                let frame_bytes = validated.expected_frame_bytes;
-                let base = frame_index
-                    .checked_mul(frame_bytes)
-                    .ok_or_else(|| parse_error("frame byte offset overflow"))?;
-                let end = base
-                    .checked_add(frame_bytes)
-                    .ok_or_else(|| parse_error("frame byte end overflow"))?;
-                let frame = bytes.get(base..end).ok_or_else(|| {
-                    parse_error(format!(
-                        "uncompressed frame {frame_index} is outside PixelData bounds"
-                    ))
-                })?;
-                let samples = decode_frame_bytes(frame, validated, frame_index)?;
-                frames.push(Frame { samples });
-            }
-            frames
-        }
+        ) => (0..validated.number_of_frames)
+            .map(|frame_index| {
+                let frame = uncompressed_frame_bytes(validated, data, frame_index)?;
+                decode_frame_bytes(&frame, validated, frame_index).map(|samples| Frame { samples })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
         (
             TransferSyntax::EncapsulatedUncompressedExplicitVrLittleEndian,
             PixelDataRaw::Encapsulated { bot, fragments },
@@ -437,20 +440,8 @@ pub(super) fn decode_uncompressed_frame_compact(
     data: &[u8],
     frame_index: usize,
 ) -> Result<Vec<u16>, Error> {
-    let bytes = uncompressed_pixel_bytes(validated, data)?;
-    let frame_bytes = validated.expected_frame_bytes;
-    let base = frame_index
-        .checked_mul(frame_bytes)
-        .ok_or_else(|| parse_error("frame byte offset overflow"))?;
-    let end = base
-        .checked_add(frame_bytes)
-        .ok_or_else(|| parse_error("frame byte end overflow"))?;
-    let frame = bytes.get(base..end).ok_or_else(|| {
-        parse_error(format!(
-            "uncompressed frame {frame_index} is outside PixelData bounds"
-        ))
-    })?;
-    decode_frame_bytes_compact(frame, validated, frame_index)
+    let frame = uncompressed_frame_bytes(validated, data, frame_index)?;
+    decode_frame_bytes_compact(&frame, validated, frame_index)
 }
 
 pub(super) fn decode_selected_compact_frames(

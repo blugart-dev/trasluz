@@ -10,7 +10,9 @@ mod parser;
 mod rle;
 mod uncompressed_encap;
 
-pub(crate) use deflate::{inflate_raw_with_progress, lock_inflate};
+pub(crate) use deflate::{
+    inflate_raw, inflate_raw_prefix, inflate_raw_with_progress, lock_inflate,
+};
 pub use parser::{
     DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DimensionIndexDefinition, Frame, FrameMetadata,
     PaletteChannel, PaletteColorLut, PhotometricInterpretation, TransferSyntax, parse_dicom,

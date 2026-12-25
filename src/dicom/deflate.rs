@@ -67,7 +67,21 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[inline]
     fn refill(&mut self) {
+        if let Some(chunk) = self
+            .data
+            .get(self.next_byte..)
+            .and_then(|rest| rest.first_chunk::<8>())
+        {
+            // Take as many whole bytes as fit; keep unused high bits clear.
+            let take = (63 - self.count) / 8;
+            self.bits |= u64::from_le_bytes(*chunk) << self.count;
+            self.next_byte += take as usize;
+            self.count += take * 8;
+            self.bits &= u64::MAX >> (64 - self.count);
+            return;
+        }
         while self.count <= 56 && self.next_byte < self.data.len() {
             self.bits |= u64::from(self.data[self.next_byte]) << self.count;
             self.next_byte += 1;
@@ -113,9 +127,15 @@ impl<'a> BitReader<'a> {
     }
 }
 
+/// Codes up to this length are decoded with one table lookup.
+const FAST_BITS: u32 = 10;
+
 struct Huffman {
     count: [u16; MAX_BITS + 1],
     symbols: Vec<u16>,
+    /// Indexed by the next `FAST_BITS` stream bits: `symbol << 4 | length`,
+    /// or 0 when the code is longer (or invalid).
+    fast: Vec<u16>,
 }
 
 impl Huffman {
@@ -141,6 +161,7 @@ impl Huffman {
             return Ok(Self {
                 count,
                 symbols: Vec::new(),
+                fast: vec![0; 1 << FAST_BITS],
             });
         }
         let total: usize = count.iter().map(|&amount| usize::from(amount)).sum();
@@ -162,10 +183,45 @@ impl Huffman {
                 next[usize::from(length)] += 1;
             }
         }
-        Ok(Self { count, symbols })
+        let mut fast = vec![0u16; 1 << FAST_BITS];
+        let mut code = 0u32;
+        let mut index = 0usize;
+        for length in 1..=FAST_BITS {
+            for _ in 0..count[length as usize] {
+                // Codes are sent most significant bit first.
+                let reversed = code.reverse_bits() >> (32 - length);
+                let entry = symbols[index] << 4 | length as u16;
+                for slot in (reversed as usize..1 << FAST_BITS).step_by(1 << length) {
+                    fast[slot] = entry;
+                }
+                code += 1;
+                index += 1;
+            }
+            code <<= 1;
+        }
+        Ok(Self {
+            count,
+            symbols,
+            fast,
+        })
     }
 
+    #[inline]
     fn decode(&self, reader: &mut BitReader<'_>) -> Result<u16, Error> {
+        if reader.count < MAX_BITS as u32 {
+            reader.refill();
+        }
+        let entry = self.fast[(reader.bits & ((1 << FAST_BITS) - 1)) as usize];
+        let length = u32::from(entry & 15);
+        if length != 0 && length <= reader.count {
+            reader.bits >>= length;
+            reader.count -= length;
+            return Ok(entry >> 4);
+        }
+        self.decode_slow(reader)
+    }
+
+    fn decode_slow(&self, reader: &mut BitReader<'_>) -> Result<u16, Error> {
         let mut code = 0u32;
         let mut first = 0u32;
         let mut index = 0usize;
@@ -293,13 +349,17 @@ fn copy_match(
             "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
         )));
     }
-    for _ in 0..length {
-        let index = output.len() - distance;
-        output.push(output[index]);
-        if output.len() >= *next_check {
-            progress(output)?;
-            *next_check = output.len().saturating_add(64);
+    let start = output.len() - distance;
+    if distance >= length {
+        output.extend_from_within(start..start + length);
+    } else {
+        for index in start..start + length {
+            output.push(output[index]);
         }
+    }
+    if output.len() >= *next_check {
+        progress(output)?;
+        *next_check = output.len().saturating_add(64);
     }
     Ok(())
 }
@@ -382,9 +442,31 @@ fn stored_block(
 
 /// Inflate a raw RFC 1951 DEFLATE stream, failing before output exceeds
 /// `max_output` bytes.
-#[cfg(test)]
 pub(crate) fn inflate_raw(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
-    inflate_raw_with_progress(input, max_output, &mut |_| Ok(()))
+    let mut output = Vec::with_capacity(max_output.min(input.len().saturating_mul(4)));
+    inflate_into(
+        input,
+        max_output,
+        &mut output,
+        usize::MAX,
+        &mut |_: &[u8]| Ok(()),
+    )?;
+    Ok(output)
+}
+
+/// At least the first `want` bytes of a raw DEFLATE stream, or everything it
+/// holds if shorter. `input` may be cut anywhere after the bytes needed.
+pub(crate) fn inflate_raw_prefix(input: &[u8], want: usize) -> Result<Vec<u8>, Error> {
+    let mut output = Vec::new();
+    let limit = want.saturating_add(1 << 16);
+    let result = inflate_into(input, limit, &mut output, want, &mut |_: &[u8]| {
+        Err(deflate_error("prefix complete"))
+    });
+    if output.len() < want {
+        result?;
+    }
+    output.truncate(want);
+    Ok(output)
 }
 
 /// Inflate a raw RFC 1951 DEFLATE stream while periodically invoking
@@ -398,25 +480,30 @@ pub(crate) fn inflate_raw_with_progress<F>(
 where
     F: FnMut(&[u8]) -> Result<(), Error>,
 {
-    let mut reader = BitReader::new(input);
     let mut output = Vec::new();
-    let mut next_check = 1usize;
+    inflate_into(input, max_output, &mut output, 1, progress)?;
+    Ok(output)
+}
+
+/// `progress` is first called once the output holds `next_check` bytes.
+fn inflate_into(
+    input: &[u8],
+    max_output: usize,
+    output: &mut Vec<u8>,
+    mut next_check: usize,
+    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut reader = BitReader::new(input);
     loop {
         let final_block = reader.read_bits(1)?;
         let block_type = reader.read_bits(2)?;
         match block_type {
-            0 => stored_block(
-                &mut reader,
-                &mut output,
-                max_output,
-                &mut next_check,
-                progress,
-            )?,
+            0 => stored_block(&mut reader, output, max_output, &mut next_check, progress)?,
             1 => {
                 let (literal_tree, distance_tree) = fixed_trees()?;
                 decode_huffman_block(
                     &mut reader,
-                    &mut output,
+                    output,
                     max_output,
                     &literal_tree,
                     &distance_tree,
@@ -428,7 +515,7 @@ where
                 let (literal_tree, distance_tree) = dynamic_trees(&mut reader)?;
                 decode_huffman_block(
                     &mut reader,
-                    &mut output,
+                    output,
                     max_output,
                     &literal_tree,
                     &distance_tree,
@@ -449,7 +536,7 @@ where
             return Err(deflate_error("trailing bytes after final deflate block"));
         }
     }
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -457,7 +544,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{inflate_raw, inflate_raw_with_progress, lock_inflate};
+    use super::{inflate_raw, inflate_raw_prefix, inflate_raw_with_progress, lock_inflate};
 
     struct BitWriter {
         out: Vec<u8>,
@@ -489,6 +576,61 @@ mod tests {
                 self.write_bits((code >> index) & 1, 1);
             }
         }
+    }
+
+    /// Made with Python's zlib (`Z_HUFFMAN_ONLY`) from Fibonacci symbol counts,
+    /// so it has codes on both sides of `FAST_BITS`.
+    const LONG_CODES: &str = "\
+        05c1814104410c03b1da80ffbbddc49ee9bf1b24032ab84a8cb60ad3aaa9a706f9821761518fb810540da946 \
+        48c14847b0d6c43add15b11de05ab23a3a1cc48aa22d4cb3d527edb2aab3d7955541ed529ac8b8e3d58bd634 \
+        c160d144ee2dafd7c51757845c44cd6051e3342daa2d570ddd138c9d11565a5595ea5ab7874a9d4f23369196 \
+        a7d565dc885c56a151052e19556dd1a3e8596f5484d6aebb1563b59bab08d1a5a25a004c4a75224245dd8d94 \
+        6e01bb564411edd8b5259d76a5c03aea1251311c35971455c4aab6a3fc81a862d4166555948ea23a082010be \
+        f1565e0e5d148d0e6a4555b398c441aa0d0a5c7d2463f4f48bd1b6e9c8b311e9bed0b5fd5d4edc7100d54720 \
+        b96398a82000e2b7565365e82a8aabd37a4099809658d72ebc68a056e76d8331dd715bad47b598d5525758a0 \
+        a626b88832aabca65ca154f5ea2a0ab5ae2ef75a29b5d07abb62abb8b0d668d57e2443955aad11892a1888fe \
+        19a45b2b2b88629b88e9039668788d30893f69d66a15541447156d68c0a83d87d2aa5b5f2b42556a35529722 \
+        aa94f002b4aeec32b19ec20a7662aba651a40a53bca73675502b8a186b85514d3c2e55756ebdae586cd95a5a \
+        68ad896a5eebed72a94aa382f3047451be545021ab4d4c574556580105068bf15a21a95142d3857829158bb2 \
+        5aa9e2b551d96e305ea932ec838e36b7f453385e8ea752468c48aba038462522a82a8abeb64424ae288d1592 \
+        655f55199784b443948db5525bff01";
+
+    fn long_code_sample() -> (Vec<u8>, Vec<u8>) {
+        let digits: Vec<u32> = LONG_CODES.chars().filter_map(|c| c.to_digit(16)).collect();
+        let stream = digits.chunks(2).map(|d| (d[0] * 16 + d[1]) as u8).collect();
+        let (mut a, mut b) = (1usize, 1usize);
+        let mut data = Vec::new();
+        for symbol in 0..15u8 {
+            data.extend(std::iter::repeat_n(65 + symbol, a));
+            (a, b) = (b, a + b);
+        }
+        let mut x = 1u64;
+        for i in (1..data.len()).rev() {
+            x = (x * 1_103_515_245 + 12_345) & 0x7FFF_FFFF;
+            data.swap(i, (x >> 8) as usize % (i + 1));
+        }
+        (stream, data)
+    }
+
+    #[test]
+    fn codes_longer_than_the_lookup_table_match_zlib() {
+        let (stream, data) = long_code_sample();
+        assert_eq!(inflate_raw(&stream, data.len()).expect("inflate"), data);
+        assert!(inflate_raw(&stream, data.len() - 1).is_err());
+        for cut in 0..stream.len() - 1 {
+            assert!(inflate_raw(&stream[..cut], data.len()).is_err(), "{cut}");
+        }
+    }
+
+    #[test]
+    fn prefix_needs_only_the_first_bytes_of_the_stream() {
+        let (stream, data) = long_code_sample();
+        assert_eq!(
+            inflate_raw_prefix(&stream[..250], 132).expect("prefix"),
+            data[..132]
+        );
+        assert_eq!(inflate_raw_prefix(&stream, 9999).expect("all"), data);
+        assert!(inflate_raw_prefix(&stream[..20], 132).is_err());
     }
 
     #[test]
