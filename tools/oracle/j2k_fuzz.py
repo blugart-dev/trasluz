@@ -13,10 +13,10 @@ be told apart with a copy of voxel where `INV_K` in `dwt.rs` is
 Pillow's JPEG 2000 encoder sometimes corrupts its own memory while making the
 cases, and Python dies (0xC0000374 on Windows, exit code 127 in Git Bash).
 voxel runs in another process and is not involved. Nothing was compared then:
-run the seed again. The same bug can also write garbage into a stream, most
-often of images of a few pixels: the bytes then change from run to run, and
-voxel refuses those with more coding passes than bit-planes, which OpenJPEG
-lets through. A failure counts against voxel only if the seed repeats it.
+run the seed again. The encoder can also write garbage into a stream, as seen
+in images of a few pixels: voxel refuses more coding passes than bit-planes,
+which OpenJPEG lets through. So a refused case is encoded again, and when the
+same input gives other bytes it is counted apart, as "encoder not repeatable".
 """
 import collections
 import faulthandler
@@ -178,6 +178,16 @@ def build(rng, seed):
     return stream, reference, rows, cols, samples, bits, signed, lossy, label, options
 
 
+def repeatable(state, seed, stream):
+    """Whether the encoder gives the same bytes for the same input."""
+    for _ in range(20):
+        rng = random.Random()
+        rng.setstate(state)
+        if build(rng, seed)[0] != stream:
+            return False
+    return True
+
+
 def main():
     faulthandler.enable()  # says where, instead of dying in silence
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
@@ -188,6 +198,7 @@ def main():
         index = 0
         while len(cases) < count:
             index += 1
+            state = rng.getstate()
             try:
                 stream, reference, rows, cols, samples, bits, signed, lossy, label, options = build(
                     rng, seed * 1_000_003 + index
@@ -201,9 +212,10 @@ def main():
                 out.write(dicom(stream, rows, cols, samples, bits, signed, syntax))
             text = "%s %dx%dx%d bits=%d signed=%s %s" % (
                 label, cols, rows, samples, bits, signed, options)
-            cases.append((path, reference, lossy, bits, label, text))
+            again = (state, seed * 1_000_003 + index, stream)
+            cases.append((path, reference, lossy, bits, label, text, again))
         results = voxel_decode([case[0] for case in cases])
-    for (_, reference, lossy, bits, label, text), (status, got) in zip(cases, results):
+    for (_, reference, lossy, bits, label, text, again), (status, got) in zip(cases, results):
         kind = "lossy" if lossy else "lossless"
         stats["cases: " + label] += 1
         if status == "PANIC":
@@ -214,6 +226,8 @@ def main():
         elif got is None and label == "derived":
             # The rewrite may leave fewer bit-planes than were encoded.
             stats["derived: refused as inconsistent"] += 1
+        elif got is None and not repeatable(*again):
+            stats["voxel refuses, encoder not repeatable"] += 1
         elif got is None:
             stats["voxel refuses valid stream"] += 1
             bad.append("%s | %s" % (status, text))
