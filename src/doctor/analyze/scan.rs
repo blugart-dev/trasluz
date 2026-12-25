@@ -137,18 +137,28 @@ impl Limits {
         if pixels / stored.max(1) <= FLAT_RATIO {
             return Ok(());
         }
-        let admitted =
-            self.flat_bytes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
-                    spent
-                        .checked_add(pixels)
-                        .filter(|total| *total <= MAX_FLAT_BYTES)
-                });
-        admitted.map(|_| ()).map_err(|_| {
-            Error::over_limit(format!(
-                "nearly flat images of over {MAX_FLAT_BYTES} bytes in total are not decoded"
-            ))
-        })
+        // A plain compare-exchange loop: the closure helper has a different
+        // name from one stable toolchain to the next.
+        let mut spent = self.flat_bytes.load(Ordering::Relaxed);
+        loop {
+            let Some(total) = spent
+                .checked_add(pixels)
+                .filter(|total| *total <= MAX_FLAT_BYTES)
+            else {
+                return Err(Error::over_limit(format!(
+                    "nearly flat images of over {MAX_FLAT_BYTES} bytes in total are not decoded"
+                )));
+            };
+            match self.flat_bytes.compare_exchange_weak(
+                spent,
+                total,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(current) => spent = current,
+            }
+        }
     }
 }
 
