@@ -66,6 +66,7 @@ def try_one(exe, work, seed, job):
 
 def main():
     exe, work, seed, *roots = sys.argv[1:]
+    exe = str(pathlib.Path(exe).absolute())
     work = pathlib.Path(work).absolute()
     work.mkdir(parents=True)
     folders = [d for r in roots for d in sorted(pathlib.Path(r).iterdir()) if d.is_dir()]
