@@ -70,6 +70,13 @@ fn a_dropped_folder_gets_a_report_in_the_user_folder() {
     assert!(output.stdout.is_empty());
     let reports = files_under(home.path());
     assert_eq!(reports.len(), 1, "{reports:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&reports[0]), 0o600);
+        assert_eq!(mode(reports[0].parent().unwrap()), 0o700);
+    }
     assert!(said.contains(reports[0].to_str().unwrap()), "{said}");
     assert!(said.contains("Contiene imágenes del paciente"), "{said}");
     assert!(said.contains("No he encontrado problemas"), "{said}");
@@ -105,6 +112,7 @@ fn the_report_is_never_written_on_the_copy() {
         .find(|line| line.ends_with(".html"))
         .unwrap_or_else(|| panic!("{said}"));
     std::fs::remove_file(saved).unwrap();
+    std::fs::remove_dir(Path::new(saved).parent().unwrap()).unwrap();
 }
 
 #[test]

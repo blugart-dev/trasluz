@@ -2,7 +2,7 @@
 //! dropped on the program, or a double click on it.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -139,9 +139,8 @@ fn parse_options(args: &[OsString]) -> Result<Options, Error> {
     Ok(options)
 }
 
-/// Where reports go when no place is asked for: folders of the user, never
-/// the folder or disc being checked.
-fn report_folders(lang: Language) -> Vec<PathBuf> {
+/// The user's own folder for reports, if the system names one.
+fn report_folder(lang: Language) -> Option<PathBuf> {
     let from = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let home = |rest: &str| from("HOME").map(|home| PathBuf::from(home).join(rest));
     let base = if cfg!(windows) {
@@ -153,37 +152,47 @@ fn report_folders(lang: Language) -> Vec<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home(".local/share"))
     };
-    let folder = Path::new("voxel").join(lang.pick("informes", "reports"));
-    base.into_iter()
-        .chain([std::env::temp_dir()])
-        .filter(|base| base.is_absolute())
-        .map(|base| base.join(&folder))
-        .collect()
+    base.filter(|base| base.is_absolute())
+        .map(|base| base.join("voxel").join(lang.pick("informes", "reports")))
 }
 
-/// Creates a file only its owner can read; the report shows the patient.
-fn create_private(path: &Path) -> io::Result<fs::File> {
+/// Options for a file only its owner can read; reports show the patient.
+/// (On Windows the user's folders are already private.)
+fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+    options
 }
 
-fn save_in(folder: &Path, input: &Path, lang: Language, html: &str) -> io::Result<PathBuf> {
-    // Compared before creating anything, so nothing is written on the copy.
-    let input = fs::canonicalize(input)?;
+fn private_folders() -> DirBuilder {
+    #[allow(unused_mut)]
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+/// Writes where the user said. An existing file keeps its permissions.
+fn write_to(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = private_file().create(true).truncate(true).open(path)?;
+    file.write_all(text.as_bytes())
+}
+
+/// Whether something created at `folder` would end up on the copy.
+fn is_on_copy(folder: &Path, input: &Path) -> io::Result<bool> {
     let existing = folder.ancestors().find(|parent| parent.exists());
     let existing = fs::canonicalize(existing.ok_or(ErrorKind::NotFound)?)?;
-    if existing.starts_with(&input) {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
-    fs::create_dir_all(folder)?;
+    Ok(existing.starts_with(fs::canonicalize(input)?))
+}
+
+fn save_new(folder: &Path, lang: Language, html: &str) -> io::Result<PathBuf> {
     let name = lang.pick("informe", "report");
     let mut number = fs::read_dir(folder)?.count() + 1;
     loop {
         let path = folder.join(format!("{name}-{number}.html"));
-        match create_private(&path) {
+        match private_file().create_new(true).open(&path) {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(html.as_bytes()) {
                     // Half a report is worse than none.
@@ -199,6 +208,27 @@ fn save_in(folder: &Path, input: &Path, lang: Language, html: &str) -> io::Resul
     }
 }
 
+/// Saves in the user's folder or, failing that, in a new temporary one: never
+/// on the folder or disc being checked.
+fn save_report(input: &Path, lang: Language, html: &str) -> io::Result<PathBuf> {
+    if let Some(folder) = report_folder(lang)
+        && !is_on_copy(&folder, input)?
+        && private_folders().recursive(true).create(&folder).is_ok()
+        && let Ok(path) = save_new(&folder, lang, html)
+    {
+        return Ok(path);
+    }
+    // Others may write in the temporary folder: only a folder that did not
+    // exist, with a name nobody can guess, is sure to be ours.
+    let number = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
+    let folder = std::env::temp_dir().join(format!("voxel-{number:016x}"));
+    if is_on_copy(&folder, input)? {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    private_folders().create(&folder)?;
+    save_new(&folder, lang, html)
+}
+
 fn cannot_save(lang: Language) -> Error {
     Error::Localized(InputProblem::CannotSaveReport.message(lang).to_string())
 }
@@ -211,12 +241,10 @@ fn check(input: &Path, options: &Options) -> Result<(DoctorReport, PathBuf), Err
         .map_err(|error| Error::Localized(explain_error(&error, lang)))?;
     let html = render_html_report(&report);
     let path = match &options.out {
-        Some(path) => fs::write(path, html).ok().map(|()| path.clone()),
-        None => report_folders(lang)
-            .iter()
-            .find_map(|folder| save_in(folder, input, lang, &html).ok()),
+        Some(path) => write_to(path, &html).map(|()| path.clone()),
+        None => save_report(input, lang, &html),
     };
-    Ok((report, path.ok_or_else(|| cannot_save(lang))?))
+    Ok((report, path.map_err(|_| cannot_save(lang))?))
 }
 
 /// Messages for a person go to stderr; stdout is for data.
@@ -254,7 +282,7 @@ pub(super) fn command(args: &[OsString]) -> Result<(), Error> {
     let (report, path) = check(&clean_path(input), &options)?;
     let json = to_json(&report)?;
     if let Some(json_path) = &options.json_out {
-        fs::write(json_path, format!("{json}\n")).map_err(|_| cannot_save(options.lang))?;
+        write_to(json_path, &format!("{json}\n")).map_err(|_| cannot_save(options.lang))?;
     } else if !io::stdout().is_terminal() {
         super::write_stdout_line(&json)?;
     }
