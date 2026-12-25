@@ -29,10 +29,17 @@ pub(super) struct FailedRecord {
 }
 
 pub(super) fn is_no_geometry_error(error: &Error) -> bool {
-    matches!(error, Error::Parse(message)
-        if ["PixelSpacing", "ImagePositionPatient", "ImageOrientationPatient"]
-            .iter()
-            .any(|tag| message.contains(tag)))
+    match error {
+        Error::Parse(message) => [
+            "PixelSpacing",
+            "ImagePositionPatient",
+            "ImageOrientationPatient",
+        ]
+        .iter()
+        .any(|tag| message.contains(tag)),
+        Error::Unsupported(message) => message.contains("without per-frame image positions"),
+        _ => false,
+    }
 }
 
 fn is_truncated_message(message: &str) -> bool {

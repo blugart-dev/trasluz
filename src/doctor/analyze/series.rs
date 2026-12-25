@@ -409,7 +409,7 @@ fn slices_with_lost_data(draft: &SeriesDraft, stack: &Stack) -> Vec<usize> {
         (zeros.stored_frames() == parsed.image.number_of_frames.max(1)).then_some((zeros, frame))
     };
     let sequence: Vec<_> = stack.slices.iter().map(|&slice| place(slice)).collect();
-    let mut lost: Vec<usize> = lost_frames(&sequence, stack.volume.is_some())
+    let mut lost: Vec<usize> = lost_frames(&sequence, stack.has_positions())
         .into_iter()
         .enumerate()
         .filter_map(|(position, lost)| lost.then_some(position))
@@ -513,7 +513,7 @@ fn nonstandard_issue(lang: Language, draft: &SeriesDraft, files: &[usize]) -> Op
     })
 }
 
-fn blank_issue(lang: Language, role: Role, slices: &[bool]) -> Option<Issue> {
+fn blank_issue(lang: Language, role: Role, has_positions: bool, slices: &[bool]) -> Option<Issue> {
     let blank = slices.iter().filter(|blank| **blank).count();
     if blank == 0 {
         return None;
@@ -537,7 +537,7 @@ fn blank_issue(lang: Language, role: Role, slices: &[bool]) -> Option<Issue> {
                 "All images ({}) are blank: a single flat tone.",
             ),
         )
-    } else if !inside {
+    } else if !inside && has_positions {
         (
             Severity::Info,
             (
@@ -600,10 +600,11 @@ impl Stack {
 }
 
 fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) -> Vec<Stack> {
-    let (ordered, loose): (Vec<usize>, Vec<usize>) = (0..draft.parsed.len()).partition(|&at| {
-        let image = &draft.parsed[at].image;
-        image.has_geometry || image.is_color()
-    });
+    let (ordered, loose): (Vec<usize>, Vec<usize>) =
+        (0..draft.parsed.len()).partition(|&at| draft.parsed[at].image.has_geometry);
+    let is_color = |at: &usize| draft.parsed[*at].image.is_color();
+    // Colour pictures among slices do not keep these from being a volume.
+    let (color, grey): (Vec<usize>, Vec<usize>) = ordered.into_iter().partition(is_color);
     let all_frames = |positions: &[usize]| -> Vec<(usize, usize)> {
         let mut positions = positions.to_vec();
         positions.sort_by_key(|&at| draft.parsed[at].image.instance_number);
@@ -616,7 +617,10 @@ fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) -> Vec<Stac
             .collect()
     };
     let mut out = Vec::new();
-    if !ordered.is_empty() {
+    for ordered in [grey, color] {
+        if ordered.is_empty() {
+            continue;
+        }
         let images: Vec<DicomImage> = ordered
             .iter()
             .map(|&at| draft.parsed[at].image.clone())
@@ -672,14 +676,15 @@ fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) -> Vec<Stac
         // Scans made of slices should say where each slice lies; radiographs,
         // ultrasound and scanned documents are complete without it.
         let expected = matches!(draft.modality.as_str(), "CT" | "MR" | "PT" | "NM");
-        let issues = expected.then(|| {
+        let grey = slices.iter().filter(|(at, _)| !is_color(at)).count();
+        let without_position = (expected && grey > 0).then(|| {
             Issue::counted(
                 "no_geometry",
                 Severity::Notice,
-                slices.len(),
+                grey,
                 sentence(
                     lang,
-                    slices.len(),
+                    grey,
                     (
                         "1 imagen no lleva su posición en el cuerpo; se ve, pero no sirve para 3D.",
                         "{} imágenes no llevan su posición en el cuerpo; se ven, pero no sirven para 3D.",
@@ -691,14 +696,27 @@ fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) -> Vec<Stac
                 ),
             )
         });
+        let lossy = loose.iter().any(|&at| {
+            let image = &draft.parsed[at].image;
+            image.is_color() && (image.transfer_syntax.is_lossy() || image.lossy_image_compression)
+        });
+        let lossy = lossy.then(|| {
+            issue(
+                "lossy_compression",
+                Severity::Info,
+                lang,
+                "Las imágenes se guardaron con compresión que pierde algo de detalle; es lo habitual en las imágenes en color.",
+                "The images were saved with compression that loses some detail; this is usual for colour images.",
+            )
+        });
         out.push(Stack {
-            role: match classify_role(draft, false, slices.len(), only_secondary) {
-                Role::Volume | Role::Color => Role::Loose,
+            role: match classify_role(draft, grey == 0, slices.len(), only_secondary) {
+                Role::Volume => Role::Loose,
                 role => role,
             },
             slices,
             volume: None,
-            issues: issues.into_iter().collect(),
+            issues: without_position.into_iter().chain(lossy).collect(),
         });
     }
     out
@@ -879,16 +897,24 @@ fn build_report(
     files.dedup();
     let readable = stack.slices.len();
     let total = readable + failed.len();
+    let lost = slices_with_lost_data(draft, &stack);
     let blank_slices: Vec<bool> = stack
         .slices
         .iter()
-        .map(|&(at, frame)| draft.parsed[at].blank_frames.contains(&frame))
+        .enumerate()
+        .map(|(slice, (at, frame))| {
+            draft.parsed[*at].blank_frames.contains(frame) && !lost.contains(&slice)
+        })
         .collect();
     let blank = blank_slices.iter().filter(|blank| **blank).count();
-    let lost = slices_with_lost_data(draft, &stack);
     let mut issues = failure_issues(failed, lang, privacy);
     issues.extend(lost_data_issue(lang, lost.len()));
-    issues.extend(blank_issue(lang, stack.role, &blank_slices));
+    issues.extend(blank_issue(
+        lang,
+        stack.role,
+        stack.has_positions(),
+        &blank_slices,
+    ));
     issues.extend(nonstandard_issue(lang, draft, &files));
     issues.extend(stack.issues);
     let role = if readable > 0 && blank >= readable {

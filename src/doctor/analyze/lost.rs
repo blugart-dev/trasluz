@@ -146,6 +146,27 @@ fn filled_blocks(frame: &[u8], sample_bytes: usize) -> (Option<Vec<u64>>, usize)
     ((!all).then_some(bits), zeros)
 }
 
+/// The frames that lost data in a run of zeros that goes over whole frames
+/// and starts inside one, not at a row but at a sector. Frames that are black
+/// start where frames do.
+fn lost_with_next(
+    run: &Range<usize>,
+    pixels: usize,
+    start: usize,
+    (frame_bytes, row_bytes): (usize, usize),
+) -> Range<usize> {
+    let (cut_start, cut_end) = cuts(&(start + run.start..start + run.end), SECTOR, 2);
+    let first = run.start / frame_bytes;
+    let next = (first + 1) * frame_bytes;
+    let at_row = run.start % frame_bytes % row_bytes < 2 || row_bytes - run.start % row_bytes < 2;
+    let whole = run.end >= next + frame_bytes;
+    if whole && cut_start && !at_row && (cut_end || run.end == pixels) {
+        first..run.end.div_ceil(frame_bytes)
+    } else {
+        0..0
+    }
+}
+
 fn plain_zeros(
     pixels: &[u8],
     start: usize,
@@ -154,7 +175,10 @@ fn plain_zeros(
     sample_bytes: usize,
 ) -> Zeros {
     let runs = zero_runs(pixels, SECTOR);
-    let mut lost = Vec::new();
+    let mut lost: Vec<usize> = runs
+        .iter()
+        .flat_map(|run| lost_with_next(run, pixels.len(), start, (frame_bytes, row_bytes)))
+        .collect();
     let mut next_run = 0;
     let frames = pixels
         .chunks_exact(frame_bytes)
@@ -204,7 +228,7 @@ fn plain_zeros(
                 gap.bytes.start % row_bytes < sample_bytes
                     && gap.bytes.end % row_bytes < sample_bytes
             };
-            if alone && gaps.iter().any(|gap| !whole_rows(gap)) {
+            if alone && gaps.iter().any(|gap| !whole_rows(gap)) && !lost.contains(&index) {
                 lost.push(index);
             }
             FrameZeros {
@@ -324,22 +348,25 @@ fn contradicted(gap: &Gap, frame: (usize, usize), sides: [Option<&FrameZeros>; 2
     }
 }
 
-/// Which of these frames lost data. If they are `ordered`, each one is
-/// compared with those before and after it.
+/// Which of these frames lost data. If they are `ordered` in the body, each
+/// one is compared with those before and after it. Otherwise only with those
+/// of its own file, a moment before and after, and only where the zeros start
+/// and end as sectors do: other pictures may well be black there.
 pub(super) fn lost_frames(sequence: &[Option<(&Zeros, usize)>], ordered: bool) -> Vec<bool> {
     let frame = |at: usize| {
         let (zeros, index) = sequence.get(at).copied().flatten()?;
         Some((zeros.shape, zeros.frames.get(index)?))
     };
     let neighbour = |at: usize, forward: bool, shape, blocks: &Range<usize>| {
+        let file = |at: usize| sequence[at].map(|(zeros, _)| std::ptr::from_ref(zeros));
         (1..=MAX_REACH)
             .map_while(|step| {
-                let at = if forward {
+                let next = if forward {
                     at.checked_add(step)?
                 } else {
                     at.checked_sub(step)?
                 };
-                frame(at)
+                frame(next).filter(|_| ordered || file(next) == file(at))
             })
             .find(|(other, frame)| *other == shape && !frame.has_gap_at(blocks))
             .map(|(_, frame)| frame)
@@ -349,13 +376,15 @@ pub(super) fn lost_frames(sequence: &[Option<(&Zeros, usize)>], ordered: bool) -
             if sequence[at].is_some_and(|(zeros, index)| zeros.lost.contains(&index)) {
                 return true;
             }
-            let Some((shape, zeros)) = frame(at).filter(|_| ordered) else {
+            let Some((shape, zeros)) = frame(at) else {
                 return false;
             };
             zeros.gaps.iter().any(|gap| {
                 let blocks = gap.blocks();
                 let sides = [false, true].map(|forward| neighbour(at, forward, shape, &blocks));
-                contradicted(gap, shape, sides)
+                let sector = gap.start == Edge::Cut && gap.end == Edge::Cut;
+                (ordered || sector && sides.iter().all(Option::is_some))
+                    && contradicted(gap, shape, sides)
             })
         })
         .collect()

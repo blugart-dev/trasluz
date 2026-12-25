@@ -5,6 +5,7 @@ use super::elements::parse_defined_element;
 use super::functional_groups::{
     parse_dimension_index_item, parse_dimension_organization_item, parse_fg_item,
 };
+use super::metadata::is_known_non_image_sop_class;
 use super::primitives::*;
 use super::sequences::{
     SequenceContext, checked_item_len, is_top_level_sequence_tag, parse_sequence_from_header,
@@ -99,8 +100,16 @@ pub(super) fn parse_dataset(
     let mut fields = RawFields::new();
     while pos < data.len() {
         let rest = &data[pos..];
-        if fields.pixel_data.is_some() && rest.iter().all(|byte| *byte == 0) {
-            // Some copies fill files up to whole sectors.
+        // Some copies fill files up to whole sectors. In a document, which
+        // has no pixels, zeros in place of its end look almost the same: only
+        // they would hardly begin where an element ends.
+        let complete = fields.pixel_data.is_some()
+            || fields
+                .sop_class_uid
+                .as_deref()
+                .is_some_and(is_known_non_image_sop_class)
+                && !data[start..pos].ends_with(&[0, 0]);
+        if complete && rest.iter().all(|byte| *byte == 0) {
             break;
         }
         if rest.starts_with(&[0; 8]) {

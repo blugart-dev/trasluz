@@ -234,6 +234,7 @@ pub(super) fn validate_image_fields(
     if !has_functional_groups
         && number_of_frames > 1
         && !is_color
+        && geometry == Geometry::Required
         && (fields.pixel_spacing.is_none()
             || fields.image_position.is_none()
             || fields.image_orientation.is_none())

@@ -1,3 +1,6 @@
+use serde_json::Value;
+
+use super::cli::{dir_arg, voxel};
 use super::*;
 
 pub const TAG_STUDY_UID: Tag = (0x0020, 0x000D);
@@ -160,4 +163,70 @@ pub fn zip_bytes(entries: &[(&str, &[u8], ZipMethod)]) -> Vec<u8> {
     local.extend_from_slice(&central_offset.to_le_bytes());
     local.extend_from_slice(&0u16.to_le_bytes());
     local
+}
+
+/// The report of `voxel doctor`, with more arguments.
+pub fn doctor_with(path: &Path, extra: &[&str]) -> Value {
+    let report = path.with_extension("report.html");
+    let mut args = vec!["doctor".to_string(), dir_arg(path)];
+    args.extend(extra.iter().map(|arg| arg.to_string()));
+    args.extend(["--out".to_string(), dir_arg(&report)]);
+    let output = voxel(&args);
+    let _ = std::fs::remove_file(&report);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("doctor JSON")
+}
+
+pub fn doctor(path: &Path) -> Value {
+    doctor_with(path, &[])
+}
+
+/// `severity code` of every problem in the report, wherever it is.
+pub fn problems(json: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut add = |list: &Value| {
+        for issue in list.as_array().into_iter().flatten() {
+            found.push(format!(
+                "{} {}",
+                issue["severity"].as_str().unwrap_or("?"),
+                issue["code"].as_str().unwrap_or("?")
+            ));
+        }
+    };
+    add(&json["media"]["problems"]);
+    add(&json["issues"]);
+    for study in json["studies"].as_array().into_iter().flatten() {
+        add(&study["issues"]);
+        for series in study["series"].as_array().into_iter().flatten() {
+            add(&series["issues"]);
+        }
+    }
+    found.sort();
+    found
+}
+
+pub fn asks_for_another_copy(json: &Value) -> bool {
+    json["request_text"] != ""
+}
+
+#[track_caller]
+pub fn assert_healthy(json: &Value) {
+    assert_eq!(json["verdict_code"], "ok", "{}", json["verdict"]);
+    assert_eq!(problems(json), Vec::<String>::new());
+    assert!(!asks_for_another_copy(json));
+}
+
+#[track_caller]
+pub fn assert_defect(json: &Value, code: &str) {
+    let found = problems(json);
+    assert!(
+        found.contains(&format!("defect {code}")),
+        "expected {code}: {found:?}, {}",
+        json["verdict"]
+    );
+    assert!(asks_for_another_copy(json), "{}", json["verdict"]);
 }

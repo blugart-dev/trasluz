@@ -170,13 +170,17 @@ fn decode_all(
     batch_bytes: usize,
 ) -> Result<Vec<usize>, Error> {
     let frames: Vec<usize> = (0..image.number_of_frames.max(1)).collect();
+    let channels = if image.is_color() { 3 } else { 1 };
     let mut blank = Vec::new();
     for batch in frames.chunks((batch_bytes / frame_bytes(image)).max(1)) {
         let (_, decoded) = parse_selected_frames_with(bytes, batch, reading)?;
         blank.extend(
             decoded
                 .iter()
-                .filter(|(_, samples)| samples.windows(2).all(|pair| pair[0] == pair[1]))
+                // As long as it is equal to itself one pixel later.
+                .filter(|(_, samples)| {
+                    samples.get(channels..) == samples.get(..samples.len().saturating_sub(channels))
+                })
                 .map(|(frame, _)| *frame),
         );
     }
