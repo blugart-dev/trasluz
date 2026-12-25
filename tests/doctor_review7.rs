@@ -396,3 +396,107 @@ fn destroyed_images_are_still_noticed() {
         assert_defect(&doctor(dir.path()), "damaged_files");
     }
 }
+
+// M2: names are read in the character set of the file.
+
+/// Two studies of five slices, each with a name (raw bytes), a patient ID, a
+/// birth date and maybe a declared character set.
+fn two_studies(people: [(&[u8], &str, &str, Option<&str>); 2]) -> Value {
+    let dir = TempDir::new("doctor-review7-names");
+    for (study, (name, id, birth_date, set)) in people.into_iter().enumerate() {
+        for number in 0..5 {
+            let mut spec = slice(8, 8, number);
+            spec.series_uid = format!("1.2.3.70{study}.1");
+            spec.extra_elements.clear();
+            if let Some(set) = set {
+                add_text(&mut spec, (0x0008, 0x0005), "CS", set);
+            }
+            add_text(&mut spec, TAG_STUDY_UID, "UI", &format!("1.2.3.70{study}"));
+            let name = explicit_elem(TAG_PATIENT_NAME, "PN", name);
+            spec.extra_elements.push(name);
+            add_text(&mut spec, TAG_PATIENT_ID, "LO", id);
+            add_text(&mut spec, TAG_PATIENT_BIRTH_DATE, "DA", birth_date);
+            dir.write(&format!("{study}/IM{number}"), &image_bytes(&spec));
+        }
+    }
+    doctor(dir.path())
+}
+
+#[test]
+fn names_with_accents_count_like_any_other() {
+    let born = "19800101";
+    let latin = Some("ISO_IR 100");
+    let utf8 = Some("ISO_IR 192");
+    let (garcia, garcia_utf8) = (&b"GARC\xCDA^ANA"[..], "GARCÍA^ANA".as_bytes());
+    let (luis, eva) = (&b"PE\xD1A^LUIS"[..], &b"PE\xD1A^EVA"[..]);
+    let munoz = &b"MU\xD1OZ^EVA"[..];
+    for (a, b, expected) in [
+        // One person in two hospitals.
+        ((garcia, "1", born, latin), (garcia, "2", born, latin), None),
+        (
+            (garcia, "1", born, latin),
+            (garcia_utf8, "2", born, utf8),
+            None,
+        ),
+        (
+            (garcia, "1", born, None),
+            (b"GARCIA^ANA", "2", born, None),
+            None,
+        ),
+        (
+            (garcia, "1", "", latin),
+            (garcia, "2", "", latin),
+            Some("notice identity_unclear"),
+        ),
+        // Twins, and two people with no other data.
+        (
+            (luis, "1", born, latin),
+            (eva, "2", born, latin),
+            Some("defect multiple_patients"),
+        ),
+        (
+            (luis, "", "", None),
+            (munoz, "", "", None),
+            Some("defect multiple_patients"),
+        ),
+        // A Chinese name in two encodings cannot be compared.
+        (
+            (b"\xCD\xF5^\xD0\xA1", "", "", Some("GB18030")),
+            ("王^小".as_bytes(), "", "", utf8),
+            Some("notice identity_unclear"),
+        ),
+    ] {
+        let found = problems(&two_studies([a, b]));
+        let expected: Vec<&str> = expected.into_iter().collect();
+        assert_eq!(found, expected, "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_damaged_file_also_says_whose_it_is() {
+    let dir = TempDir::new("doctor-review7-damaged-name");
+    for (number, name) in [(0, &b"PE\xD1A^LUIS"[..]), (1, b"MU\xD1OZ^EVA")] {
+        let mut spec = slice(8, 8, number);
+        spec.extra_elements.clear();
+        add_text(&mut spec, TAG_STUDY_UID, "UI", "1.2.3.700");
+        let name = explicit_elem(TAG_PATIENT_NAME, "PN", name);
+        spec.extra_elements.push(name);
+        let mut bytes = image_bytes(&spec);
+        if number == 1 {
+            bytes.truncate(bytes.len() - 40);
+        }
+        dir.write(&format!("IM{number}"), &bytes);
+    }
+    assert_defect(&doctor(dir.path()), "multiple_patients");
+}
+
+#[test]
+fn descriptions_with_accents_are_shown_when_asked() {
+    let dir = TempDir::new("doctor-review7-description");
+    let mut spec = slice(8, 8, 0);
+    let text = explicit_elem(TAG_STUDY_DESCRIPTION, "LO", b"CR\xC1NEO");
+    spec.extra_elements.push(text);
+    dir.write("IM1", &image_bytes(&spec));
+    let json = doctor_with(dir.path(), &["--show-free-text"]);
+    assert_eq!(json["studies"][0]["description"], "CRÁNEO");
+}

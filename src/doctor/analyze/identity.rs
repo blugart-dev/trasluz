@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::dicom::is_unknown_character;
 use crate::doctor::Language;
 
 /// Identity of one image, normalised so that spelling differences between
@@ -25,25 +26,44 @@ pub(super) enum Match {
 /// by then the answer is already known.
 const MAX_COMPARED: usize = 200;
 
-fn fold(ch: char) -> char {
-    match ch.to_uppercase().next().unwrap_or(ch) {
-        'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' => 'A',
-        'É' | 'È' | 'Ê' | 'Ë' => 'E',
-        'Í' | 'Ì' | 'Î' | 'Ï' => 'I',
-        'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' => 'O',
-        'Ú' | 'Ù' | 'Û' | 'Ü' => 'U',
-        'Ñ' => 'N',
-        'Ç' => 'C',
-        upper => upper,
+fn fold(upper: char) -> char {
+    match upper {
+        'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' | 'Ă' | 'Ą' | 'Ā' => 'A',
+        'Ć' | 'Č' | 'Ç' | 'Ĉ' | 'Ċ' => 'C',
+        'Ď' | 'Đ' | 'Ð' => 'D',
+        'É' | 'È' | 'Ê' | 'Ë' | 'Ě' | 'Ę' | 'Ē' | 'Ė' => 'E',
+        'Ğ' | 'Ģ' | 'Ĝ' | 'Ġ' => 'G',
+        'Í' | 'Ì' | 'Î' | 'Ï' | 'İ' | 'Ī' | 'Į' => 'I',
+        'Ķ' => 'K',
+        'Ł' | 'Ĺ' | 'Ľ' | 'Ļ' => 'L',
+        'Ñ' | 'Ń' | 'Ň' | 'Ņ' => 'N',
+        'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ő' | 'Ø' | 'Ō' => 'O',
+        'Ŕ' | 'Ř' | 'Ŗ' => 'R',
+        'Ś' | 'Š' | 'Ş' | 'Ș' | 'Ŝ' => 'S',
+        'Ť' | 'Ţ' | 'Ț' => 'T',
+        'Ú' | 'Ù' | 'Û' | 'Ü' | 'Ů' | 'Ű' | 'Ū' | 'Ų' | 'Ŭ' => 'U',
+        'Ý' | 'Ÿ' => 'Y',
+        'Ź' | 'Ž' | 'Ż' => 'Z',
+        other => other,
     }
+}
+
+/// Accents written as characters of their own, after the letter.
+fn is_combining_accent(ch: char) -> bool {
+    ('\u{300}'..='\u{36F}').contains(&ch)
 }
 
 fn normal_name(text: &str) -> Option<String> {
     // Only the first of the alphabetic=ideographic=phonetic groups.
     let first = text.split('=').next().unwrap_or("");
-    let folded: String = first.chars().map(fold).collect();
+    let folded: String = first
+        .chars()
+        .filter(|ch| !is_combining_accent(*ch))
+        .flat_map(char::to_uppercase)
+        .map(fold)
+        .collect();
     let mut words: Vec<&str> = folded
-        .split(|ch: char| !ch.is_alphanumeric())
+        .split(|ch: char| !ch.is_alphanumeric() && !is_unknown_character(ch))
         .filter(|word| !word.is_empty())
         .collect();
     words.sort_unstable();
@@ -53,6 +73,24 @@ fn normal_name(text: &str) -> Option<String> {
 fn normal_code(text: &str) -> Option<String> {
     let trimmed = text.trim().to_uppercase();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Latin,
+    Other,
+    /// Written in a character set that voxel does not know.
+    Unknown,
+}
+
+fn script(name: &str) -> Script {
+    if name.chars().any(is_unknown_character) {
+        Script::Unknown
+    } else if name.chars().all(|ch| ch < '\u{250}') {
+        Script::Latin
+    } else {
+        Script::Other
+    }
 }
 
 fn differ(a: &Option<String>, b: &Option<String>) -> Option<bool> {
@@ -69,7 +107,15 @@ impl Person {
     }
 
     pub(super) fn compare(&self, other: &Self) -> Match {
-        let name = differ(&self.name, &other.name);
+        let mut name = differ(&self.name, &other.name);
+        // "Wang" and its Chinese form cannot be told equal or different.
+        let incomparable = matches!(
+            (&self.name, &other.name),
+            (Some(a), Some(b)) if script(a) != script(b)
+        );
+        if incomparable {
+            name = None;
+        }
         let id = differ(&self.id, &other.id);
         let birth = differ(&self.birth_date, &other.birth_date);
         let differing = [name, id, birth]
@@ -81,6 +127,7 @@ impl Person {
             .filter(|field| **field == Some(false))
             .count();
         match (differing, agreeing) {
+            (0 | 1, 0) if incomparable => Match::Unclear,
             (0, _) => Match::Same,
             // Each hospital has its own patient numbers.
             (1, 2) if id == Some(true) => Match::Same,
@@ -154,12 +201,38 @@ mod tests {
     }
 
     #[test]
+    fn names_in_two_scripts_are_not_two_patients() {
+        let latin = person("Wang^Xiao", "1", "19800101");
+        for (name, id, birth_date, expected) in [
+            ("王^小", "1", "19800101", Match::Same),
+            ("王^小", "2", "19800101", Match::Unclear),
+            ("王^小", "2", "", Match::Unclear),
+            ("王^小", "", "", Match::Unclear),
+            ("\u{E0CD}\u{E0F5}", "", "", Match::Unclear),
+            ("王^小", "2", "19900101", Match::Different),
+        ] {
+            let other = person(name, id, birth_date);
+            assert_eq!(latin.compare(&other), expected, "{name:?} {id:?}");
+            assert_eq!(other.compare(&latin), expected, "{name:?} {id:?}");
+        }
+        assert_eq!(
+            person("王^小", "", "").compare(&person("李^大", "", "")),
+            Match::Different
+        );
+        assert_eq!(
+            person("\u{E0CD}\u{E0F5}", "", "").compare(&person("\u{E0CD}\u{E0F6}", "", "")),
+            Match::Different
+        );
+    }
+
+    #[test]
     fn spelling_is_not_another_patient() {
         let base = person("García López^Ana", "123", "19800101");
         for (name, id, birth_date, expected) in [
             ("GARCIA LOPEZ^ANA^^", "123", "19800101", Match::Same),
             ("Ana García López", " 123 ", "", Match::Same),
             ("García López^Ana", "HOSP-9", "19800101", Match::Same),
+            ("Garci\u{301}a Lo\u{301}pez^Ana", "123", "", Match::Same),
             ("García^Ana", "123", "19800101", Match::Unclear),
             ("García López^Ana", "123", "19810101", Match::Unclear),
             ("Pérez^Luis", "456", "19800101", Match::Different),

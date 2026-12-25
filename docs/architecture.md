@@ -35,6 +35,8 @@ into focused modules.
     compressed payloads, including selected frames.
   - `api.rs` implements the public parse/read entry points and best-effort UID
     extraction.
+  - `charset.rs` reads names and descriptions in the character set that the
+    file declares.
   - `summary.rs` scans top-level reporting tags best-effort from failed or
     unusable Part 10 files for the study doctor, without exposing identity
     values.

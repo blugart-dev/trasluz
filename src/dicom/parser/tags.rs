@@ -30,6 +30,7 @@ impl ByteOrder {
 }
 
 pub(super) const TAG_META_TS_UID: Tag = (0x0002, 0x0010);
+pub(super) const TAG_SPECIFIC_CHARACTER_SET: Tag = (0x0008, 0x0005);
 pub(super) const TAG_SOP_CLASS_UID: Tag = (0x0008, 0x0016);
 pub(super) const TAG_MODALITY: Tag = (0x0008, 0x0060);
 pub(super) const TAG_PATIENT_NAME: Tag = (0x0010, 0x0010);

@@ -431,6 +431,12 @@ by topic rather than by chronology.
     some machines label their main scan that way.
   - One differing identity field may be a spelling or a hospital number; two
     are another person. Only names of fields are reported.
+  - Names are read in the character set of the file (0008,0005). Bytes that are
+    valid UTF-8 are UTF-8 whatever it says, and Latin-1 is assumed when it says
+    nothing: both mistakes are common, and dropping the name made two people
+    look like one. Accents do not count. Names in two scripts, or in one of the
+    multi-byte Asian sets that voxel does not read, are never called different
+    from a Latin name; two of them are still compared with each other.
   - Findings of the same kind in more than three series are told as one line.
 - Lost data (`analyze/lost.rs`). An image that opens is not an intact image:
   a copy that was interrupted, or read from a bad disc, has zeros where data

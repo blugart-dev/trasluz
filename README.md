@@ -567,6 +567,9 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   tags). Structured reports, colour captures, and other non-image objects are
   skipped and reported. Files over 512 MiB are skipped before payload read;
   non-DICOM stray files are rejected after the first 132 bytes.
+  Text is read in UTF-8, the single-byte ISO 8859 sets, Thai and half-width
+  Japanese; characters of other sets (GB18030, KS X 1001, JIS X 0208) are shown
+  as `�`.
   Doctor's identity comparison covers only the documented identity attributes;
   it can report inconsistency but cannot prove a study is complete, and
   thumbnails may contain unredacted burned-in text.

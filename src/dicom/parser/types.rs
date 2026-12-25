@@ -4,6 +4,7 @@ use crate::dicom::csa::CsaInfo;
 use crate::dicom::rle::EncapsulatedFragment;
 use crate::error::Error;
 
+use super::charset::CharacterSet;
 use super::tags::ByteOrder;
 use super::tags::Tag;
 
@@ -285,6 +286,7 @@ pub(super) struct Header {
     pub(super) order: ByteOrder,
 }
 pub(super) struct RawFields {
+    pub(super) character_set: CharacterSet,
     pub(super) series_uid: Option<String>,
     pub(super) sop_class_uid: Option<String>,
     pub(super) modality: Option<String>,

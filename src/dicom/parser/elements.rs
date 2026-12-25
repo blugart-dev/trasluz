@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::dicom::csa::parse_csa_info;
 use crate::error::Error;
 
+use super::charset::CharacterSet;
 use super::primitives::*;
 use super::tags::*;
 use super::types::{FunctionalGroup, Header, PixelDataRaw, RawFields};
@@ -28,6 +29,7 @@ pub(super) fn defined_pixel_bytes<'a>(
 impl RawFields {
     pub(super) fn new() -> Self {
         Self {
+            character_set: CharacterSet::default(),
             series_uid: None,
             sop_class_uid: None,
             modality: None,
@@ -133,6 +135,8 @@ pub(super) fn parse_defined_element(
     value: &[u8],
 ) -> Result<(), Error> {
     match header.tag {
+        // Always the first of the texts, as tags are in order.
+        TAG_SPECIFIC_CHARACTER_SET => fields.character_set = CharacterSet::from_value(value),
         TAG_SOP_CLASS_UID => {
             let decoded = expect_vr(header, &[*b"UI"]).and_then(|()| {
                 let text = decode_text(value)?;
@@ -407,7 +411,8 @@ pub(super) fn parse_defined_element(
             }
         }
         TAG_SERIES_DESCRIPTION => {
-            match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+            match expect_vr(header, &[*b"LO"]).map(|()| fields.character_set.decode_readable(value))
+            {
                 Ok(text) if !text.is_empty() => fields.series_description = Some(text),
                 Ok(_) => {}
                 Err(err) => fields
@@ -415,16 +420,20 @@ pub(super) fn parse_defined_element(
                     .push(optional_warning("SeriesDescription", &err)),
             }
         }
-        TAG_PATIENT_NAME => match expect_vr(header, &[*b"PN"]).and_then(|()| decode_text(value)) {
-            Ok(text) if !text.is_empty() => fields.patient_name = Some(text),
-            Ok(_) => {}
-            Err(err) => fields.warnings.push(optional_warning("PatientName", &err)),
-        },
-        TAG_PATIENT_ID => match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
-            Ok(text) if !text.is_empty() => fields.patient_id = Some(text),
-            Ok(_) => {}
-            Err(err) => fields.warnings.push(optional_warning("PatientID", &err)),
-        },
+        TAG_PATIENT_NAME => {
+            match expect_vr(header, &[*b"PN"]).map(|()| fields.character_set.decode(value)) {
+                Ok(text) if !text.is_empty() => fields.patient_name = Some(text),
+                Ok(_) => {}
+                Err(err) => fields.warnings.push(optional_warning("PatientName", &err)),
+            }
+        }
+        TAG_PATIENT_ID => {
+            match expect_vr(header, &[*b"LO"]).map(|()| fields.character_set.decode(value)) {
+                Ok(text) if !text.is_empty() => fields.patient_id = Some(text),
+                Ok(_) => {}
+                Err(err) => fields.warnings.push(optional_warning("PatientID", &err)),
+            }
+        }
         TAG_PATIENT_BIRTH_DATE => {
             match expect_vr(header, &[*b"DA"]).and_then(|()| decode_text(value)) {
                 Ok(text) if !text.is_empty() => fields.patient_birth_date = Some(text),
@@ -435,7 +444,7 @@ pub(super) fn parse_defined_element(
             }
         }
         TAG_ACCESSION_NUMBER => {
-            match expect_vr(header, &[*b"SH"]).and_then(|()| decode_text(value)) {
+            match expect_vr(header, &[*b"SH"]).map(|()| fields.character_set.decode(value)) {
                 Ok(text) if !text.is_empty() => fields.accession_number = Some(text),
                 Ok(_) => {}
                 Err(err) => fields
@@ -469,7 +478,8 @@ pub(super) fn parse_defined_element(
                 .push(optional_warning("StudyInstanceUID", &err)),
         },
         TAG_STUDY_DESCRIPTION => {
-            match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+            match expect_vr(header, &[*b"LO"]).map(|()| fields.character_set.decode_readable(value))
+            {
                 Ok(text) if !text.is_empty() => fields.study_description = Some(text),
                 Ok(_) => {}
                 Err(err) => fields
@@ -478,7 +488,8 @@ pub(super) fn parse_defined_element(
             }
         }
         TAG_BODY_PART_EXAMINED => {
-            match expect_vr(header, &[*b"CS"]).and_then(|()| decode_text(value)) {
+            match expect_vr(header, &[*b"CS"]).map(|()| fields.character_set.decode_readable(value))
+            {
                 Ok(text) if !text.is_empty() => fields.body_part = Some(text),
                 Ok(_) => {}
                 Err(err) => fields

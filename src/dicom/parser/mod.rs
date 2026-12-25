@@ -1,6 +1,7 @@
 //! DICOM Part 10 parsing, split by responsibility.
 
 mod api;
+mod charset;
 mod decode;
 mod dicomdir;
 mod elements;
@@ -21,6 +22,7 @@ pub(crate) use api::{
     parse_selected_frames_with,
 };
 pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
+pub(crate) use charset::is_unknown_character;
 pub(crate) use dicomdir::parse_dicomdir;
 pub(crate) use layout::{StoredPixels, stored_pixels};
 pub(crate) use primitives::{configured_decode_memory_budget, pack_raw_sample};

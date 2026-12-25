@@ -1,5 +1,6 @@
 use crate::dicom::deflate::{inflate_raw, lock_inflate};
 
+use super::charset::CharacterSet;
 use super::primitives::*;
 use super::sequences::skip_value_after_header;
 use super::tags::*;
@@ -41,6 +42,7 @@ fn scan_dataset(
     order: ByteOrder,
     out: &mut DicomSummary,
 ) {
+    let mut character_set = CharacterSet::default();
     let mut pos = start;
     let bound = data.len();
     while pos < bound {
@@ -67,15 +69,17 @@ fn scan_dataset(
             return;
         }
         let value = &data[pos..value_end];
+        let text = |value| Some(character_set.decode(value)).filter(|text| !text.is_empty());
         match header.tag {
+            TAG_SPECIFIC_CHARACTER_SET => character_set = CharacterSet::from_value(value),
             TAG_SERIES_UID => out.series_uid = decode_optional_text(value),
             TAG_STUDY_UID => out.study_uid = decode_optional_text(value),
             TAG_MODALITY => out.modality = decode_optional_text(value),
             TAG_IMAGE_TYPE => out.image_type = decode_image_type(value),
-            TAG_PATIENT_NAME => out.patient_name = decode_optional_text(value),
-            TAG_PATIENT_ID => out.patient_id = decode_optional_text(value),
+            TAG_PATIENT_NAME => out.patient_name = text(value),
+            TAG_PATIENT_ID => out.patient_id = text(value),
             TAG_PATIENT_BIRTH_DATE => out.patient_birth_date = decode_optional_text(value),
-            TAG_ACCESSION_NUMBER => out.accession_number = decode_optional_text(value),
+            TAG_ACCESSION_NUMBER => out.accession_number = text(value),
             _ => {}
         }
         // skip nested sequences / values using the validated bounds
