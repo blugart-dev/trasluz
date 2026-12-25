@@ -8,8 +8,14 @@ Exit code 1 when any lossless sample differs, any lossy sample differs by more
 than 1 (8-bit) or 5 (16-bit), or voxel refuses a stream OpenJPEG decodes. The
 16-bit allowance is OpenJPEG's own error: it uses 1.625732422 for 2/K, and with
 that constant in voxel every difference drops to 1 or less.
+
+Pillow's JPEG 2000 encoder sometimes corrupts its own memory while making the
+cases, and Python dies (0xC0000374 on Windows, exit code 127 in Git Bash).
+voxel runs in another process and is not involved. Nothing was compared then:
+run the seed again.
 """
 import collections
+import faulthandler
 import io
 import os
 import random
@@ -140,7 +146,8 @@ def build(rng, seed):
 
 
 def main():
-    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    faulthandler.enable()  # says where, instead of dying in silence
+    seed =int(sys.argv[1]) if len(sys.argv) > 1 else 1
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
     rng = random.Random(seed)
     stats, bad, cases = collections.Counter(), [], []
