@@ -1,0 +1,23 @@
+//! DICOM Part 10 parsing, split by responsibility.
+
+mod api;
+mod decode;
+mod elements;
+mod functional_groups;
+mod metadata;
+mod mosaic;
+mod pixel_data;
+mod primitives;
+mod sequences;
+mod tags;
+mod types;
+mod validate;
+
+pub(crate) use api::{extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames};
+pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
+pub(crate) use primitives::{configured_decode_memory_budget, pack_raw_sample};
+pub use tags::DEFAULT_DECODE_MEMORY_BUDGET_BYTES;
+pub use types::{
+    DicomImage, DimensionIndexDefinition, Frame, FrameMetadata, PaletteChannel, PaletteColorLut,
+    PhotometricInterpretation, TransferSyntax,
+};

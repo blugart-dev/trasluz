@@ -220,6 +220,11 @@ pub(super) fn resolve_view_window(
     crop: Option<CropRect>,
     zoom: f64,
 ) -> Result<(Window, WindowInfo), ToolCallError> {
+    if cached.volume.color {
+        return Err(ToolCallError::Operational(
+            "window/level is not applicable to color/colour images".to_string(),
+        ));
+    }
     let fixed = cached
         .resolve_fixed_window(choice)
         .map_err(ToolCallError::InvalidParams)?;

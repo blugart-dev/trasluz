@@ -200,8 +200,42 @@ fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
         selected.load_native_slices(&[z])?;
     }
     let result = selected.volume.probe(x, y, z)?;
-    let json = serde_json::to_string(&result)
-        .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
+    let json = if let Some(channels) = result.channels {
+        let mut payload = serde_json::Map::new();
+        let values = serde_json::json!(channels);
+        payload.insert("value".to_string(), values.clone());
+        payload.insert("channels".to_string(), values.clone());
+        payload.insert("channel_values".to_string(), values.clone());
+        payload.insert("rgb".to_string(), values.clone());
+        payload.insert("values".to_string(), values);
+        payload.insert("color".to_string(), serde_json::json!(true));
+        if let Some(photometric) = &selected.volume.photometric_interpretation {
+            payload.insert(
+                "photometric_interpretation".to_string(),
+                serde_json::json!(photometric),
+            );
+        }
+        payload.insert(
+            "geometry_available".to_string(),
+            serde_json::json!(selected.volume.has_geometry),
+        );
+        if selected.volume.has_geometry {
+            payload.insert(
+                "patient_mm".to_string(),
+                serde_json::json!(result.patient_mm),
+            );
+        }
+        payload.insert(
+            "voxel".to_string(),
+            serde_json::json!({"x": x, "y": y, "z": z}),
+        );
+        payload.insert("voxel_xyz".to_string(), serde_json::json!([x, y, z]));
+        serde_json::to_string(&payload)
+            .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?
+    } else {
+        serde_json::to_string(&result)
+            .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?
+    };
     write_stdout_line(&json)
 }
 

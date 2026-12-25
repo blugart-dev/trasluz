@@ -28,6 +28,9 @@ by topic rather than by chronology.
 - Supported transfer syntaxes:
   - `1.2.840.10008.1.2` — Implicit VR Little Endian
   - `1.2.840.10008.1.2.1` — Explicit VR Little Endian
+  - `1.2.840.10008.1.2.1.98` — Encapsulated Uncompressed Explicit VR Little Endian
+  - `1.2.840.10008.1.2.1.99` — Deflated Explicit VR Little Endian
+  - `1.2.840.10008.1.2.2` — Explicit VR Big Endian
   - `1.2.840.10008.1.2.5` — RLE Lossless
   - `1.2.840.10008.1.2.4.50` — JPEG Baseline (SOF0, 8-bit)
   - `1.2.840.10008.1.2.4.51` — JPEG Extended Sequential (SOF1, 8/12-bit)
@@ -35,12 +38,27 @@ by topic rather than by chronology.
   - `1.2.840.10008.1.2.4.70` — JPEG Lossless Selection Value 1
   - `1.2.840.10008.1.2.4.80` — JPEG-LS Lossless
   - `1.2.840.10008.1.2.4.81` — JPEG-LS Near-Lossless
-- Other syntaxes (JPEG 2000, Deflated Explicit VR, Big Endian, etc.) fail with
-  an unsupported-transfer-syntax error naming the UID. Deflated Explicit VR is
-  intentionally unsupported because no compression crate is permitted.
+- Other syntaxes (for example JPEG 2000) fail with an
+  unsupported-transfer-syntax error naming the UID.
+- Explicit VR Big Endian keeps File Meta Information Explicit VR Little Endian
+  while tags, lengths, and numeric values in the dataset use big-endian byte
+  order (including 16-bit pixel words). Encapsulated Pixel Data is rejected
+  under Big Endian.
+- Deflated Explicit VR Little Endian uses a local RFC 1951 raw DEFLATE
+  inflater (no zlib/gzip header and no compression crate). Inflation output is
+  bounded by the configured decode memory budget before allocation/copying, so
+  deflate bombs fail as parse errors instead of exhausting memory. A single
+  trailing zero pad byte for DICOM even-length padding is accepted.
+- Encapsulated Uncompressed Explicit VR Little Endian requires encapsulated
+  undefined-length Pixel Data. Its Basic Offset Table maps frames to fragments
+  (empty BOT supports one fragment per frame; single-frame may span fragments);
+  each frame's concatenated uncompressed bytes are validated against the
+  expected stored length (allowing one odd-length pad byte) and decoded with
+  little-endian samples.
 - RLE and JPEG transfer syntaxes require encapsulated, undefined-length Pixel
   Data. Defined-length Pixel Data under those syntaxes is rejected;
-  encapsulated Pixel Data under uncompressed syntaxes is rejected.
+  encapsulated Pixel Data under uncompressed syntaxes (except Encapsulated
+  Uncompressed `.98`) is rejected.
 - Explicit VR long forms use the two reserved bytes plus 4-byte length for
   `OB`, `OD`, `OF`, `OL`, `OV`, `OW`, `SQ`, `SV`, `UC`, `UN`, `UR`, `UT`, and
   `UV`; other valid two-letter VRs use the 2-byte length form. Invalid VRs are
@@ -68,8 +86,34 @@ by topic rather than by chronology.
 
 ## Pixel formats, frames, and compression
 
-- Only single-sample grayscale images are supported; color and multi-sample
-  pixel data are rejected clearly.
+- Grayscale (`MONOCHROME1`/`MONOCHROME2`, single sample) and color images are
+  supported. Color photometric interpretations are `RGB`, `YBR_FULL`,
+  `YBR_FULL_422`, and `PALETTE COLOR`, with planar configuration 0 or 1 for
+  RGB/YBR_FULL and planar 0/1 handled for 422 as well. Color frames are
+  normalized to interleaved 8-bit RGB channels for rendering/probing:
+  - RGB channels pass through; planar 0 is interleaved and planar 1 is separate
+    channel planes.
+  - `YBR_FULL` uses full-resolution Cb/Cr; `YBR_FULL_422` stores horizontal
+    pairs of Y values with shared Cb/Cr (interleaved `Y1,Y2,Cb,Cr` for planar
+    0; subsampled chroma planes for planar 1). DICOM YCbCr-to-RGB coefficients
+    are applied with rounding/clamping.
+  - `PALETTE COLOR` maps indices through the Red/Green/Blue Palette Color
+    Lookup Table descriptors/data (8 or 16 bits per entry, 8- or 16-bit
+    palette indices). Missing/incomplete palette LUTs are refused clearly.
+  - RGB/YBR color requires `SamplesPerPixel=3`, 8-bit unsigned samples, and
+    `PlanarConfiguration` 0/1; `PALETTE COLOR` requires `SamplesPerPixel=1`.
+    JPEG/RLE/JPEG-LS/JPEG Lossless color streams remain unsupported.
+  - Color data may lack patient geometry. Missing `PixelSpacing`,
+    `ImagePositionPatient`, or `ImageOrientationPatient` is accepted for color
+    and yields a slice-only series (axial/native frames) that is marked
+    non-measurable; burned-in text/annotations are possible and every color
+    image carries a warning saying so.
+- All color series are viewable slice by slice as RGB PNGs. MIP, region
+  statistics, volume extrema, line profiles, and scalar rescaled values are
+  gray-only operations and are refused for color with clear reasons. Probing a
+  color voxel returns the three RGB channel values (CLI/MCP JSON includes
+  `channels` and channel aliases); patient millimetres are only reported when
+  geometry exists.
 - `BitsAllocated` must be 8 or 16, with `BitsStored <= BitsAllocated` and
   `HighBit == BitsStored - 1`. Unsigned values are masked to `BitsStored`;
   signed values are masked and sign-extended from bit `BitsStored - 1`.
@@ -113,6 +157,9 @@ by topic rather than by chronology.
   tag value `01` add a volume warning that reconstructed values are
   approximate. Lossless syntaxes warn only when tagged `01`; invalid non-empty
   tag values are parse errors.
+- Color frames are stored compactly as RGB `u16` channel values in the selected
+  frame cache and in slice-only color volumes; memory budgets account for the
+  three channels.
 
 ## Directory scanning and skipped entries
 
@@ -386,8 +433,15 @@ by topic rather than by chronology.
 ## Known limitations
 
 - Not a medical device; no clinical validation or fuzzing campaign is included.
-- No DICOM networking, DICOMDIR traversal, color/ultrasound, or transfer
-  syntaxes beyond those listed above.
+- No DICOM networking, DICOMDIR traversal, or transfer syntaxes beyond those
+  listed above. JPEG 2000 and color streams inside RLE/JPEG/JPEG-LS/JPEG
+  Lossless remain unsupported.
+- Color support covers uncompressed `.2`/`.98`/`.99`/Explicit/Implicit syntaxes
+  and 8-bit RGB/YBR plus 8/16-bit PALETTE COLOR indices; 16-bit RGB/YBR,
+  signed color, segmented palette LUTs, color MIP/reslicing measurements, and
+  color volume measurements are not supported. Color series without geometry
+  are slice-only and marked non-measurable; burned-in pixel text is not
+  interpreted or redacted.
 - Siemens CSA geometry beyond the parsed header fields (for example ASCCONV
   text blocks) is not interpreted; mosaics requiring it are skipped clearly.
 - Missing leading/trailing slices outside the observed range cannot be inferred

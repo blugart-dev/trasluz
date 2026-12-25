@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::render::{render_mip_capped_view, render_slice_capped_view};
+use crate::render::{Window, render_mip_capped_view, render_slice_capped_view};
 use crate::volume::{scan_series_metadata, scan_series_metadata_recursive};
 
 use super::args::ListArgs;
@@ -220,6 +220,62 @@ impl McpServer {
         let cached = self
             .cached_volume(&args.directory, &args.series_uid)
             .map_err(ToolCallError::Operational)?;
+        if cached.volume.color {
+            let window = Window {
+                center: 127.5,
+                width: 255.0,
+            };
+            let window_info = super::WindowInfo {
+                center: window.center,
+                width: window.width,
+                source: "color",
+                name: None,
+                modality: None,
+                background_ignored: None,
+                sample_count: None,
+            };
+            let color = cached.volume.color;
+            let photometric = cached.volume.photometric_interpretation.clone();
+            let has_geometry = cached.volume.has_geometry;
+            let (image, metadata) = render_slice_capped_view(
+                &cached.volume,
+                args.plane,
+                index,
+                window,
+                args.max_size,
+                args.crop,
+                args.zoom,
+            )
+            .map_err(|err| ToolCallError::Operational(err.to_string()))?;
+            let warnings: Vec<String> = if show_free_text {
+                cached.volume.warnings.clone()
+            } else {
+                cached
+                    .volume
+                    .warnings
+                    .iter()
+                    .map(|warning| safe_warning(warning))
+                    .collect()
+            };
+            let mut metadata = render_metadata_json(
+                args.plane,
+                Some(index),
+                &image,
+                &metadata,
+                &window_info,
+                &warnings,
+                args.detail,
+                args.crop,
+                Some(args.zoom),
+            );
+            metadata["color"] = json!(color);
+            metadata["measurable"] = json!(!color);
+            metadata["geometry_available"] = json!(has_geometry);
+            if let Some(photometric) = photometric {
+                metadata["photometric_interpretation"] = json!(photometric);
+            }
+            return tool_image_and_text(&image, &metadata).map_err(ToolCallError::Operational);
+        }
         let (window, window_info) = resolve_view_window(
             cached,
             args.window,
@@ -269,6 +325,12 @@ impl McpServer {
         let cached = self
             .cached_volume(&args.directory, &args.series_uid)
             .map_err(ToolCallError::Operational)?;
+        if cached.volume.color {
+            return Err(ToolCallError::Operational(
+                "MIP is not supported for color/colour images; MIP is a grayscale-only operation"
+                    .to_string(),
+            ));
+        }
         let (window, window_info) = resolve_view_window(
             cached,
             args.window,
@@ -348,6 +410,34 @@ impl McpServer {
             .volume
             .probe(x, y, z)
             .map_err(|err| err.to_string())?;
+        if let Some(channels) = result.channels {
+            let mut payload = Map::new();
+            let values = json!(channels);
+            payload.insert("value".to_string(), values.clone());
+            payload.insert("channels".to_string(), values.clone());
+            payload.insert("channel_values".to_string(), values.clone());
+            payload.insert("rgb".to_string(), values.clone());
+            payload.insert("values".to_string(), values);
+            payload.insert("color".to_string(), json!(true));
+            if let Some(photometric) = &cached.volume.photometric_interpretation {
+                payload.insert("photometric_interpretation".to_string(), json!(photometric));
+            }
+            payload.insert(
+                "geometry_available".to_string(),
+                json!(cached.volume.has_geometry),
+            );
+            if cached.volume.has_geometry {
+                payload.insert("patient_mm".to_string(), json!(result.patient_mm));
+            }
+            payload.insert("voxel".to_string(), json!({"x": x, "y": y, "z": z}));
+            payload.insert("voxel_xyz".to_string(), json!([x, y, z]));
+            let warnings = output_warnings(&cached.volume.warnings, show_free_text);
+            if !warnings.is_empty() {
+                payload.insert("warnings".to_string(), json!(warnings));
+            }
+            return serde_json::to_string(&Value::Object(payload))
+                .map_err(|err| format!("serialization failed: {err}"));
+        }
         let mut payload =
             serde_json::to_value(result).map_err(|err| format!("serialization failed: {err}"))?;
         payload["voxel"] = json!({"x": x, "y": y, "z": z});
@@ -363,6 +453,12 @@ impl McpServer {
         let default_max_size = self.default_max_size;
         let show_free_text = self.show_free_text;
         let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        if cached.volume.color {
+            return Err(
+                "region_statistics is not supported for color/colour images; this is a grayscale-only operation"
+                    .to_string(),
+            );
+        }
         let (slice, shape, mapped_voxel) = if let Some(render) = &args.image {
             let metadata = resolve_render_metadata(&cached.volume, render, default_max_size)?;
             let (slice, shape, voxel) =
@@ -390,6 +486,12 @@ impl McpServer {
     pub(super) fn tool_volume_extrema(&mut self, args: ExtremaArgs) -> Result<String, String> {
         let show_free_text = self.show_free_text;
         let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        if cached.volume.color {
+            return Err(
+                "volume_extrema is not supported for color/colour images; this is a grayscale-only operation"
+                    .to_string(),
+            );
+        }
         let volume = &cached.volume;
         let (x0, y0, z0, x1, y1, z1) =
             args.bounds
@@ -466,6 +568,12 @@ impl McpServer {
     pub(super) fn tool_line_profile(&mut self, args: LineProfileArgs) -> Result<String, String> {
         let show_free_text = self.show_free_text;
         let cached = self.cached_volume(&args.directory, &args.series_uid)?;
+        if cached.volume.color {
+            return Err(
+                "line_profile is not supported for color/colour images; this is a grayscale-only operation"
+                    .to_string(),
+            );
+        }
         let volume = &cached.volume;
         let resolve_point = |spec: PointSpec| -> Result<([f64; 3], [f64; 3]), String> {
             match spec {

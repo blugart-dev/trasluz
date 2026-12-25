@@ -226,6 +226,7 @@ fn probe_rescales_signed_pixels_and_reports_patient_mm() {
         ProbeResult {
             value: -250.0,
             patient_mm: [10.0, 20.0, 5.0],
+            channels: None,
         }
     );
     let p_mid = volume.probe(1, 0, 0).unwrap();

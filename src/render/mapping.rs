@@ -193,19 +193,23 @@ pub(super) fn downscale_area(
     target_height: usize,
     scale: f64,
 ) -> RenderedImage {
+    let channels = if source.is_color() { 3usize } else { 1usize };
     let x_spans = downscale_spans(source.width, target_width, scale);
     let y_spans = downscale_spans(source.height, target_height, scale);
-    let mut pixels = Vec::with_capacity(target_width * target_height);
+    let mut pixels = Vec::with_capacity(target_width * target_height * channels);
     for y_span in &y_spans {
         for x_span in &x_spans {
-            let mut sum = 0.0_f64;
-            for &(source_y, weight_y) in y_span {
-                let row_offset = source_y * source.width;
-                for &(source_x, weight_x) in x_span {
-                    sum += source.pixels[row_offset + source_x] as f64 * weight_x * weight_y;
+            for channel in 0..channels {
+                let mut sum = 0.0_f64;
+                for &(source_y, weight_y) in y_span {
+                    let row_offset = source_y * source.width;
+                    for &(source_x, weight_x) in x_span {
+                        let index = (row_offset + source_x) * channels + channel;
+                        sum += source.pixels[index] as f64 * weight_x * weight_y;
+                    }
                 }
+                pixels.push(sum.round().clamp(0.0, 255.0) as u8);
             }
-            pixels.push(sum.round().clamp(0.0, 255.0) as u8);
         }
     }
     RenderedImage {

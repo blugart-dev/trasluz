@@ -14,6 +14,7 @@ use std::fmt;
 use crate::error::Error;
 use crate::volume::AxisAssignment;
 
+mod color;
 mod geometry;
 mod mapping;
 mod pipeline;
@@ -138,6 +139,14 @@ pub struct RenderedImage {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u8>,
+}
+
+impl RenderedImage {
+    pub fn is_color(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.pixels.len() == self.width.saturating_mul(self.height).saturating_mul(3)
+    }
 }
 
 struct Geometry {

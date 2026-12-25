@@ -64,6 +64,12 @@ pub struct SeriesSummary {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub color: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photometric_interpretation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurable: Option<bool>,
 }
 
 /// An unusable file or series skipped while scanning a directory.
@@ -254,6 +260,11 @@ pub struct Volume {
     pub rows: usize,
     pub cols: usize,
     pub slices: usize,
+    /// True for color (RGB/YBR/PALETTE COLOR) series.
+    pub color: bool,
+    /// True when DICOM patient geometry was present for this series.
+    pub has_geometry: bool,
+    pub photometric_interpretation: Option<String>,
     /// Nominal spacing `[z, y, x]` in millimetres.
     pub spacing_mm: [f64; 3],
     pub warnings: Vec<String>,
@@ -285,6 +296,8 @@ pub struct Volume {
 pub struct ProbeResult {
     pub value: f64,
     pub patient_mm: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<[u8; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -308,15 +321,23 @@ struct AssembledSeries {
 
 impl Volume {
     pub fn summary(&self) -> SeriesSummary {
+        let spacing_mm = if self.color && !self.has_geometry {
+            [0.0, 0.0, 0.0]
+        } else {
+            self.spacing_mm
+        };
         SeriesSummary {
             uid: self.series_uid.clone(),
             modality: self.modality.clone(),
             rows: self.rows,
             cols: self.cols,
             slices: self.slices,
-            spacing_mm: self.spacing_mm,
+            spacing_mm,
             warnings: self.warnings.clone(),
             description: self.description.clone(),
+            color: self.color,
+            photometric_interpretation: self.photometric_interpretation.clone(),
+            measurable: self.color.then_some(false),
         }
     }
 
@@ -336,6 +357,11 @@ impl Volume {
 
     /// Rescaled value at integer voxel indices (x=column, y=row, z=slice).
     pub fn value_at(&self, x: usize, y: usize, z: usize) -> Result<f64, Error> {
+        if self.color {
+            return Err(geometry_error(
+                "color/colour images do not have a single rescaled scalar value; use channel values",
+            ));
+        }
         let (z, index) = self.validate_voxel(x, y, z)?;
         let slice = self
             .data
@@ -355,6 +381,11 @@ impl Volume {
 
     /// Patient-space position (LPS, millimetres) of integer voxel indices.
     pub fn patient_mm(&self, x: usize, y: usize, z: usize) -> Result<[f64; 3], Error> {
+        if self.color && !self.has_geometry {
+            return Err(geometry_error(
+                "color/colour series has no DICOM geometry; patient-space coordinates are unavailable and it is not a measurable volume",
+            ));
+        }
         self.validate_voxel(x, y, z)?;
         if let Some(tilt) = &self.gantry_tilt {
             let dx = self.spacing_mm[2];
@@ -390,9 +421,40 @@ impl Volume {
     }
 
     pub fn probe(&self, x: usize, y: usize, z: usize) -> Result<ProbeResult, Error> {
+        if self.color {
+            let (z_index, index) = self.validate_voxel(x, y, z)?;
+            let slice = self
+                .data
+                .get(z_index)
+                .ok_or_else(|| geometry_error("slice index is out of bounds"))?;
+            let base = index
+                .checked_mul(3)
+                .ok_or_else(|| geometry_error("color voxel index overflow"))?;
+            let r = slice.raw.get(base).copied().ok_or_else(|| {
+                geometry_error("color voxel data is shorter than declared dimensions")
+            })?;
+            let g = slice.raw.get(base + 1).copied().ok_or_else(|| {
+                geometry_error("color voxel data is shorter than declared dimensions")
+            })?;
+            let b = slice.raw.get(base + 2).copied().ok_or_else(|| {
+                geometry_error("color voxel data is shorter than declared dimensions")
+            })?;
+            let channels = [r.min(255) as u8, g.min(255) as u8, b.min(255) as u8];
+            let patient_mm = if self.has_geometry {
+                self.patient_mm(x, y, z)?
+            } else {
+                [0.0, 0.0, 0.0]
+            };
+            return Ok(ProbeResult {
+                value: 0.0,
+                patient_mm,
+                channels: Some(channels),
+            });
+        }
         Ok(ProbeResult {
             value: self.value_at(x, y, z)?,
             patient_mm: self.patient_mm(x, y, z)?,
+            channels: None,
         })
     }
 

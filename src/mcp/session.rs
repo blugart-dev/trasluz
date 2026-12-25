@@ -41,9 +41,16 @@ pub(super) fn volume_memory_bytes(volume: &Volume) -> Result<usize, String> {
     let samples = slice_samples
         .checked_mul(volume.slices)
         .ok_or_else(|| "volume sample count overflow while estimating memory".to_string())?;
-    samples
-        .checked_mul(std::mem::size_of::<i32>())
-        .ok_or_else(|| "volume memory estimate overflow".to_string())
+    if volume.color {
+        samples
+            .checked_mul(3)
+            .and_then(|values| values.checked_mul(std::mem::size_of::<u16>()))
+            .ok_or_else(|| "volume memory estimate overflow".to_string())
+    } else {
+        samples
+            .checked_mul(std::mem::size_of::<i32>())
+            .ok_or_else(|| "volume memory estimate overflow".to_string())
+    }
 }
 
 pub(super) fn directory_fingerprint(dir: &Path) -> Result<u64, String> {

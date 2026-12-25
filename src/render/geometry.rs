@@ -56,9 +56,11 @@ pub(super) fn prepare_base_geometry_with_min_spacing(
             )));
         }
     }
+    let channel_multiplier = if volume.color { 3usize } else { 1usize };
     let expected_samples = volume
         .rows
         .checked_mul(volume.cols)
+        .and_then(|pixels| pixels.checked_mul(channel_multiplier))
         .ok_or_else(|| render_error("volume row*column count overflow"))?;
     for (index, slice) in volume.data.iter().enumerate() {
         if !slice.raw.is_empty() && slice.raw.len() != expected_samples {

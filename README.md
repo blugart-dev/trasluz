@@ -10,8 +10,9 @@
 geometry-aware series assembly (including enhanced multi-frame functional
 groups, Siemens mosaic unpacking, and multi-volume splitting), CPU
 axial/coronal/sagittal reslicing and MIP, window/level display, voxel probing,
-deterministic 8-bit grayscale PNG output, and a read-only MCP stdio server. It
-is both a library crate (`voxel`) and a command-line binary (`voxel`).
+deterministic 8-bit grayscale/RGB PNG output, color image viewing (RGB, YBR,
+PALETTE COLOR), and a read-only MCP stdio server. It is both a library crate
+(`voxel`) and a command-line binary (`voxel`).
 
 No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
 and `serde_json`. Tests generate synthetic DICOM bytes at run time; no clinical
@@ -60,10 +61,11 @@ Writes compact JSON (one line, trailing newline):
 - Nothing is silently dropped. `skipped` is always present:
   - File-level entries `{"file":"name","reason":"..."}` cover non-DICOM files,
     unreadable files, malformed/truncated DICOM, non-image DICOM objects
-    (`DICOMDIR`, structured reports, etc.), colour/multi-sample data,
-    unsupported transfer syntaxes, invalid JPEG/JPEG-LS/JPEG Lossless streams,
-    unsupported photometric interpretations, Modality LUT Sequence, oversized
-    files, and subdirectories (scanning is flat).
+    (`DICOMDIR`, structured reports, etc.), invalid palette LUTs, unsupported
+    transfer syntaxes, invalid JPEG/JPEG-LS/JPEG Lossless streams, unsupported
+    photometric interpretations, Modality LUT Sequence, oversized files,
+    deflate bombs exceeding the memory budget, and subdirectories (scanning is
+    flat).
   - Series-level entries `{"uid":"...","reason":"..."}` cover parsed series
     refused during assembly (irregular offsets that do not fit one gantry-tilt
     shear, differing duplicate slices, inconsistent geometry/modality, legacy
@@ -104,9 +106,12 @@ Writes compact JSON (one line, trailing newline):
 
 ### `voxel slice ...` and `voxel mip ...`
 
-Write an 8-bit grayscale PNG to `--out`; nothing is written to stdout on
-success. Volume warnings (missing slices, tilt, lossy compression, etc.) go to
-stderr as `warning: ...` lines.
+Write an 8-bit grayscale PNG for grayscale series, or an 8-bit RGB PNG for
+color series, to `--out`; nothing is written to stdout on success. Volume
+warnings (missing slices, tilt, lossy compression, burned-in text, no
+geometry, etc.) go to stderr as `warning: ...` lines. For color images,
+`slice` renders RGB frames without windowing (the required `--window` value is
+validated but ignored) and `mip` is refused as a gray-only operation.
 
 - Each native volume axis (columns, rows, slices) is assigned one-to-one to the
   closest patient axis by maximum total absolute dot product; near/exact
@@ -145,6 +150,13 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   `RescaleIntercept` (with `-0.0` normalized to `0.0`). `patient_mm` is LPS mm
   relative to the first sorted slice's position using actual slice positions;
   for a tilted stack it includes that slice's true in-plane drift.
+- For color images, probe returns the RGB channel values instead of a scalar:
+  the JSON includes `channels`/`channel_values`/`rgb`/`values` (and `value`)
+  as `[r,g,b]`, plus `photometric_interpretation`, `geometry_available`, and
+  `voxel`. `patient_mm` is present only when the color series has DICOM
+  geometry; geometry-less color series are never presented as measurable
+  volumes. MIP, region statistics, volume extrema, line profiles, and scalar
+  probing are refused for color images with a clear gray-only reason.
 
 ## MCP server (AI agents)
 
@@ -241,12 +253,19 @@ rest.
 |---|---|---|
 | `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`. Series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings`, allow-listed `body_part`, `study_uid`, `b_value`/`diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`; descriptions are omitted unless `--show-free-text`. `detail=true` adds `skipped`. Metadata only; never decodes pixels |
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
-| `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas) |
-| `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | PNG `image` content plus compact JSON text (`index` is `null`) |
-| `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel |
+| `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale or RGB PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas). Color renders set `color=true`, `measurable=false`, `photometric_interpretation`, and `geometry_available`; geometry-less color series are viewable slice by slice on the axial plane only |
+| `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale PNG `image` content plus compact JSON text (`index` is `null`); refused for color images as a gray-only operation |
+| `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel. Color probes return RGB channel arrays (`channels`, aliases, and `value`) and report `patient_mm` only when geometry exists |
 | `region_statistics` | `directory?`, `series_uid`, native `slice` **or** rendered-image `plane`,`index`,`size`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` + `radius` or `radius_mm`, `detail?` | JSON with `min`, `max`, `mean`, population `standard_deviation`/`std_dev`, `count`, `area_mm2`, `pixel_spacing_mm`, mapped `voxel` region (plus `warnings` when non-empty). Circles leaving slice/image bounds are rejected, never clipped |
 | `volume_extrema` | `directory?`, `series_uid`, optional `box` (`{x0,y0,z0,x1,y1,z1}` exclusive, `{x,y,z,width,height,depth}`, array, or comma string), `detail?` | JSON `{min:{value,voxel,patient_mm}, max:{...}, count, box}` (plus `warnings` when non-empty) |
 | `line_profile` | `directory?`, `series_uid`, `start`/`end` (voxel `{x,y,z}`, `[x,y,z]`, `{patient_mm:[...]}`, or string) or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON with endpoints, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel, value}]` sampled in patient millimetres (plus `warnings` when non-empty). Out-of-volume points on any axis are rejected, not clamped |
+
+`region_statistics`, `volume_extrema`, and `line_profile` are gray-only and
+refuse color series with a clear reason. `list_series`/`list_studies` entries
+for color series include `color`, `photometric_interpretation`,
+`measurable:false`, `geometry_available`, and the burned-in-text warning;
+geometry-less color series report `spacing_mm:[0,0,0]` rather than invented
+physical spacing.
 
 Render JSON text (compact by default) includes `plane`, `index`, `width`,
 `height`, `size`, `mm_per_pixel`, `window` (`center`, `width`, `source` =
@@ -311,7 +330,9 @@ no authentication/TLS. It has no write tool.
   reslicing, and MIP; functional-group item count must match `NumberOfFrames`.
 - Legacy multi-frame files without per-frame positions (for example
   multi-frame ultrasound/XA) are skipped with a clear unsupported reason;
-  classic multi-frame files with only top-level geometry are refused by volume
+  color multi-frame images (for example ultrasound/secondary capture) without
+  geometry are accepted as slice-only color series. Classic grayscale
+  multi-frame files with only top-level geometry are refused by volume
   assembly.
 - Splitting is geometry-first as described for `series`. Candidates are
   expanded per frame and split only when they cannot form one volume (duplicate
@@ -335,8 +356,10 @@ no authentication/TLS. It has no write tool.
   samples per frame, 2,048 functional-group elements and 256 sequences per
   item, 16 nested sequence items, 256 dimension indices, and configurable
   decoded-memory budget (default 2 GiB via `VOXEL_DECODE_MEMORY_MB` and
-  aliases, also `parse_dicom_with_memory_limit`). Compact 16-bit raw slice
-  storage and frame-selective decoding avoid decoding unneeded frames.
+  aliases, also `parse_dicom_with_memory_limit`). Deflate inflation output and
+  color RGB channel budgets are bounded by the same memory budget. Compact
+  16-bit raw slice storage and frame-selective decoding avoid decoding
+  unneeded frames.
 - JPEG Lossless supports single-component SOF3, precision 2-16, predictors
   1-7, point transform, aligned restart intervals, `FF00` stuffing, category
   16, multi-frame and fragmented streams with or without BOT. JPEG
@@ -352,10 +375,12 @@ no authentication/TLS. It has no write tool.
 ## Geometry, rendering, and formats
 
 - **Transfer syntaxes:** Explicit VR Little Endian, Implicit VR Little Endian,
-  RLE Lossless, JPEG Baseline (`.50`), JPEG Extended Sequential (`.51`),
-  JPEG-LS Lossless (`.80`), JPEG-LS Near-Lossless (`.81`), JPEG Lossless
-  Process 14 (`.57`), and JPEG Lossless SV1 (`.70`). Any other syntax is
-  rejected with its UID; Deflated Explicit VR is not supported.
+  Explicit VR Big Endian (`.2`), Encapsulated Uncompressed Explicit VR Little
+  Endian (`.98`), Deflated Explicit VR Little Endian (`.99`, local RFC 1951
+  inflater with bounded output), RLE Lossless, JPEG Baseline (`.50`), JPEG
+  Extended Sequential (`.51`), JPEG-LS Lossless (`.80`), JPEG-LS Near-Lossless
+  (`.81`), JPEG Lossless Process 14 (`.57`), and JPEG Lossless SV1 (`.70`). Any
+  other syntax is rejected with its UID.
 - **Parser:** bounds-checked Part 10 preamble/meta handling, defined and
   undefined-length explicit/implicit sequences, legal `UN` known tags decoded
   by tag, explicit-private undefined `UN` parsed as implicit sequence,
@@ -366,10 +391,19 @@ no authentication/TLS. It has no write tool.
   first pair.
 - **Pixels:** single-sample grayscale, 8/16-bit allocated, stored/high-bit
   validation, signed/unsigned, per-slice rescale, `MONOCHROME1`/`MONOCHROME2`;
-  colour, `PALETTE COLOR`, other photometrics, and Modality LUT Sequence are
-  refused with clear reasons. Uncompressed PixelData length is validated
-  exactly (except one trailing structural pad byte); RLE MSB-first 16-bit
-  segments and PackBits follow DICOM.
+  color `RGB`, `YBR_FULL`, `YBR_FULL_422`, and `PALETTE COLOR` (8-bit unsigned
+  RGB/YBR, planar configuration 0/1; palette LUT descriptors/data with 8- or
+  16-bit entries; single and multi-frame; color frames normalized to RGB)
+  with a burned-in-text warning; other photometrics, palette LUTs missing
+  data, signed/16-bit RGB/YBR, color-in-RLE/JPEG, and Modality LUT Sequence
+  are refused with clear reasons. Color series without DICOM geometry are
+  viewable slice by slice and marked non-measurable; gray-only operations
+  (MIP, region/extrema/line statistics, scalar probe/value) refuse color.
+  Geometry-less color series are restricted to native axial slices and are
+  never given invented spacing or patient coordinates. Uncompressed PixelData
+  length is validated exactly (except one trailing structural pad byte);
+  encapsulated uncompressed fragments are BOT-grouped and length-validated;
+  RLE MSB-first 16-bit segments and PackBits follow DICOM.
 - **Ordering/geometry:** slices are sorted by both required `ImagePositionPatient`
   projection onto the oriented slice normal (positive assigned patient axis:
   +Z axial, +Y coronal, +X sagittal, or assigned oblique axis), never by file
@@ -387,7 +421,8 @@ no authentication/TLS. It has no write tool.
   native axis coordinates using actual slice positions, no extra rotation
   interpolation for tilts, gantry shear correction in virtual grid for
   non-native planes/MIP with outside-data background, `MONOCHROME1` inversion
-  after windowing, deterministic 8-bit grayscale PNG with no ancillary chunks.
+  after windowing, deterministic 8-bit grayscale or RGB PNG with no ancillary
+  chunks.
 
 ## Performance
 
@@ -410,14 +445,16 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   generated synthetic files. Lossy compressed values are approximations and
   must not be treated as quantitative measurements; compression method/ratio
   metadata beyond the warning is not surfaced.
-- **Unsupported encodings/formats:** JPEG 2000, Deflated Explicit VR, Big
-  Endian, other compressed syntaxes, colour/multi-sample pixels, 1-bit/32-bit/
-  float pixels, ultrasound, `PALETTE COLOR`/RGB/YBR, Modality LUT Sequence,
+- **Unsupported encodings/formats:** JPEG 2000, other compressed syntaxes,
+  color inside RLE/JPEG/JPEG-LS/JPEG Lossless, 16-bit RGB/YBR, signed color,
+  segmented palette LUTs, 1-bit/32-bit/float pixels, Modality LUT Sequence,
   pixel padding, VOI LUT data (per-frame window center/width is metadata only),
   and presentation LUTs. JPEG DCT arithmetic/progressive/hierarchical/
   differential modes, multi-scan/multi-component/subsampled streams, and DNL
   zero-height frames are unsupported; JPEG-LS nonzero DRI, interleaving,
   mapping/palette LSE types, point transform, and DNL frames are unsupported.
+  Burned-in text in color/ultrasound/secondary-capture pixels is possible and
+  is never interpreted or redacted.
 - **DICOM structure:** `DICOMDIR` is not interpreted (reported skipped). CLI
   scans and selected-series loading are non-recursive; MCP recursive discovery
   traverses directories without following links and groups/assembles per folder.

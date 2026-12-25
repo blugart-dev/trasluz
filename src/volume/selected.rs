@@ -112,11 +112,15 @@ pub(super) fn load_slices_from_file(
     let mut by_frame: BTreeMap<usize, Vec<u16>> = decoded.into_iter().collect();
     let mut loaded = Vec::with_capacity(requests.len());
     for &(slice_index, frame_index) in requests {
-        let (slope, intercept) = image
-            .frame_metadata
-            .get(frame_index)
-            .map(|metadata| (metadata.rescale_slope, metadata.rescale_intercept))
-            .unwrap_or((image.rescale_slope, image.rescale_intercept));
+        let (slope, intercept) = if image.is_color() {
+            (1.0, 0.0)
+        } else {
+            image
+                .frame_metadata
+                .get(frame_index)
+                .map(|metadata| (metadata.rescale_slope, metadata.rescale_intercept))
+                .unwrap_or((image.rescale_slope, image.rescale_intercept))
+        };
         let raw = match by_frame.remove(&frame_index) {
             Some(samples) => samples,
             None => {

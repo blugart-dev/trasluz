@@ -626,13 +626,26 @@ pub(super) fn volume_series_json(
     map.insert("rows".to_string(), json!(volume.rows));
     map.insert("cols".to_string(), json!(volume.cols));
     map.insert("slices".to_string(), json!(volume.slices));
-    map.insert("spacing_mm".to_string(), json!(volume.spacing_mm));
+    let spacing = if volume.color && !volume.has_geometry {
+        [0.0, 0.0, 0.0]
+    } else {
+        volume.spacing_mm
+    };
+    map.insert("spacing_mm".to_string(), json!(spacing));
     let warnings: Vec<String> = if show_free_text {
         volume.warnings.clone()
     } else {
         volume.warnings.iter().map(|w| safe_warning(w)).collect()
     };
     map.insert("warnings".to_string(), json!(warnings));
+    if volume.color {
+        map.insert("color".to_string(), json!(true));
+        map.insert("measurable".to_string(), json!(false));
+        map.insert("geometry_available".to_string(), json!(volume.has_geometry));
+        if let Some(photometric) = &volume.photometric_interpretation {
+            map.insert("photometric_interpretation".to_string(), json!(photometric));
+        }
+    }
     if show_free_text {
         if let Some(description) = &volume.description {
             map.insert("description".to_string(), json!(description));
@@ -699,7 +712,20 @@ pub(super) fn study_series_json(
     map.insert("rows".to_string(), json!(volume.rows));
     map.insert("cols".to_string(), json!(volume.cols));
     map.insert("slices".to_string(), json!(volume.slices));
-    map.insert("spacing_mm".to_string(), json!(volume.spacing_mm));
+    let spacing = if volume.color && !volume.has_geometry {
+        [0.0, 0.0, 0.0]
+    } else {
+        volume.spacing_mm
+    };
+    map.insert("spacing_mm".to_string(), json!(spacing));
+    if volume.color {
+        map.insert("color".to_string(), json!(true));
+        map.insert("measurable".to_string(), json!(false));
+        map.insert("geometry_available".to_string(), json!(volume.has_geometry));
+        if let Some(photometric) = &volume.photometric_interpretation {
+            map.insert("photometric_interpretation".to_string(), json!(photometric));
+        }
+    }
     if detail {
         let warnings: Vec<String> = if show_free_text {
             volume.warnings.clone()

@@ -1,9 +1,10 @@
 # Architecture
 
-`voxel` is a small Rust library and CLI for reading Part 10 DICOM grayscale
-images, assembling them into geometrically faithful volumes, probing voxels,
-and rendering deterministic CPU reslices, MIPs, and PNGs. It is not a medical
-device.
+`voxel` is a small Rust library and CLI for reading Part 10 DICOM grayscale and
+color images, assembling grayscale images into geometrically faithful volumes,
+viewing color series slice by slice, probing voxels/channels, and rendering
+deterministic CPU reslices, MIPs, and grayscale or RGB PNGs. It is not a
+medical device.
 
 ## Module layout
 
@@ -13,8 +14,30 @@ into focused modules.
 ### DICOM input
 
 - `src/dicom/mod.rs` re-exports the parser and decoder API.
-- `src/dicom/parser.rs` validates Part 10 structure, file meta information,
-  transfer syntax dispatch, metadata and functional groups, and frame selection.
+- `src/dicom/parser/` splits the Part 10 parser by responsibility:
+  - `mod.rs` declares modules and re-exports the parser API.
+  - `tags.rs` defines DICOM tags, limits, and byte-order helpers.
+  - `types.rs` defines public image/frame/palette metadata and internal parsed
+    structures.
+  - `primitives.rs` contains bounded reads, explicit/implicit headers, text and
+    numeric value decoders, and File Meta transfer-syntax parsing.
+  - `elements.rs` parses defined-length elements, including color photometric,
+    planar configuration, and palette LUT attributes.
+  - `pixel_data.rs` parses defined and encapsulated Pixel Data plus datasets.
+  - `sequences.rs` and `functional_groups.rs` parse/skip sequences, functional
+    groups, and dimension index items.
+  - `mosaic.rs` detects and unpacks Siemens mosaics.
+  - `metadata.rs` resolves frame metadata, non-image checks, warnings, and
+    pixel digests.
+  - `validate.rs` validates image fields, pixel layouts, geometry requirements,
+    palettes, and memory budgets.
+  - `decode.rs` reconstructs grayscale or RGB frames from uncompressed and
+    compressed payloads, including selected frames.
+  - `api.rs` implements the public parse/read entry points and best-effort UID
+    extraction.
+- `src/dicom/deflate.rs` implements a bounded raw RFC 1951 DEFLATE inflater.
+- `src/dicom/uncompressed_encap.rs` assembles frames from Encapsulated
+  Uncompressed Explicit VR Little Endian fragments and Basic Offset Tables.
 - `src/dicom/rle.rs` decodes RLE Lossless/PackBits data.
 - `src/dicom/jpeg_lossless.rs` decodes JPEG Lossless Process 14/SV1 streams.
 - `src/dicom/jpeg_dct.rs` decodes JPEG Baseline and Extended Sequential streams.
@@ -50,9 +73,10 @@ into focused modules.
   crop/zoom and size caps, and downscales rendered images.
 - `src/render/sampling.rs` performs native-axis trilinear sampling, shear-
   corrected virtual-grid sampling, slice rendering, and MIP accumulation.
+- `src/render/color.rs` renders color slices from RGB channel volumes.
 - `src/render/pipeline.rs` provides the public and capped render entry points
   and samples displayed values for automatic windowing.
-- `src/render/png.rs` encodes deterministic 8-bit grayscale PNG bytes.
+- `src/render/png.rs` encodes deterministic 8-bit grayscale or RGB PNG bytes.
 
 ### CLI and MCP
 
@@ -79,10 +103,13 @@ into focused modules.
 
 ## Data flow
 
-1. Files are parsed into `DicomImage` values with typed metadata and frames.
+1. Files are parsed into `DicomImage` values with typed metadata and frames;
+   color frames are normalized to interleaved RGB channels.
 2. Directory scans group images by series, split mixed series, validate
    geometry, and assemble `Volume` values while recording skipped entries.
-3. Selected-series loading decodes only the frames needed by a request.
+3. Selected-series loading decodes only the frames needed by a request. Color
+   series without geometry become slice-only volumes that are viewable frame by
+   frame but never presented as measurable volumes.
 4. Rendering maps canonical plane coordinates through native volume axes,
    samples rescaled values, windows them, and optionally encodes PNG.
 5. CLI and MCP formatting expose the same library results; MCP additionally

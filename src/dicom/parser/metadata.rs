@@ -1,0 +1,339 @@
+use std::sync::Arc;
+
+use crate::error::Error;
+
+use super::primitives::parse_error;
+use super::types::{FrameMetadata, FunctionalGroup, RawFields};
+
+pub(super) fn is_known_non_image_sop_class(uid: &str) -> bool {
+    uid.starts_with("1.2.840.10008.5.1.4.1.1.11.")
+        || uid == "1.2.840.10008.5.1.4.1.1.66"
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.66.")
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.88.")
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.9.")
+        || uid.starts_with("1.2.840.10008.5.1.4.1.1.481.")
+        || uid == "1.2.840.10008.1.3.10"
+}
+
+pub(super) fn is_standard_image_sop_class(uid: &str) -> bool {
+    uid.starts_with("1.2.840.10008.5.1.4.1.1.") && !is_known_non_image_sop_class(uid)
+}
+
+pub(super) fn is_non_image_object(fields: &RawFields) -> bool {
+    if fields
+        .sop_class_uid
+        .as_deref()
+        .is_some_and(is_known_non_image_sop_class)
+    {
+        return true;
+    }
+    if fields.modality.as_deref().is_some_and(|modality| {
+        matches!(
+            modality.trim().to_ascii_uppercase().as_str(),
+            "PR" | "SR" | "RAW" | "KO" | "REG"
+        )
+    }) {
+        return true;
+    }
+    !(fields.rows.is_some()
+        || fields.cols.is_some()
+        || fields.pixel_spacing.is_some()
+        || fields.image_position.is_some()
+        || fields.image_orientation.is_some()
+        || fields.bits_allocated.is_some()
+        || fields.samples_per_pixel.is_some())
+}
+
+pub(super) fn push_unique_warnings(
+    target: &mut Vec<String>,
+    extra: impl IntoIterator<Item = String>,
+) {
+    for warning in extra {
+        if !target.contains(&warning) {
+            target.push(warning);
+        }
+    }
+}
+
+pub(super) fn hash_digest_bytes(hash: &mut (u64, u64), bytes: &[u8]) {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
+        hash.0 = (hash.0 ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        hash.1 = (hash.1 ^ word.rotate_left(29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    }
+    for &byte in remainder {
+        hash.0 = (hash.0 ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        hash.1 = (hash.1 ^ u64::from(byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+pub(super) fn bytes_digest(parts: &[&[u8]], params: &[u64]) -> u128 {
+    let mut hash = (0xcbf2_9ce4_8422_2325_u64, 0x243f_6a88_85a3_08d3_u64);
+    for &param in params {
+        hash_digest_bytes(&mut hash, &param.to_le_bytes());
+    }
+    for part in parts {
+        hash_digest_bytes(&mut hash, part);
+    }
+    (u128::from(hash.0) << 64) | u128::from(hash.1)
+}
+
+pub(super) fn validate_uncompressed_pixel_data(
+    bytes: &[u8],
+    expected_bytes: usize,
+    rows: usize,
+    cols: usize,
+    number_of_frames: usize,
+) -> Result<(), Error> {
+    if bytes.is_empty() {
+        return Err(parse_error("PixelData (7FE0,0010) is empty"));
+    }
+    let actual_bytes = bytes.len();
+    let length_ok = actual_bytes == expected_bytes
+        || (expected_bytes % 2 == 1
+            && actual_bytes == expected_bytes + 1
+            && actual_bytes.is_multiple_of(2));
+    if !length_ok {
+        return Err(parse_error(format!(
+            "PixelData length {} does not match expected {} bytes for {}x{}x{}",
+            actual_bytes, expected_bytes, rows, cols, number_of_frames
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn top_level_functional_group(fields: &RawFields) -> FunctionalGroup {
+    let mut fg = fields.top_descriptors.clone();
+    if fg.diffusion_b_value.is_none() {
+        fg.diffusion_b_value = fields
+            .csa_image_info
+            .as_ref()
+            .and_then(|info| info.diffusion_b_value)
+            .or_else(|| {
+                fields
+                    .csa_series_info
+                    .as_ref()
+                    .and_then(|info| info.diffusion_b_value)
+            });
+    }
+    if fg.diffusion_gradient_orientation.is_none() {
+        fg.diffusion_gradient_orientation = fields
+            .csa_image_info
+            .as_ref()
+            .and_then(|info| info.diffusion_gradient_orientation)
+            .or_else(|| {
+                fields
+                    .csa_series_info
+                    .as_ref()
+                    .and_then(|info| info.diffusion_gradient_orientation)
+            });
+    }
+    fg.pixel_spacing = fields.pixel_spacing;
+    fg.image_position = fields.image_position;
+    fg.image_orientation = fields.image_orientation;
+    fg.rescale_slope = fields.rescale_slope;
+    fg.rescale_intercept = fields.rescale_intercept;
+    fg.spacing_between_slices = fields.spacing_between_slices;
+    fg.slice_thickness = fields.slice_thickness;
+    fg
+}
+
+pub(super) fn frame_metadata_from_group(
+    fg: &FunctionalGroup,
+    frame_index: Option<usize>,
+    allow_missing_geometry: bool,
+) -> Result<FrameMetadata, Error> {
+    let location = match frame_index {
+        Some(index) => format!(" for frame {index} in shared/per-frame functional groups"),
+        None => String::new(),
+    };
+    let pixel_spacing_mm = match fg.pixel_spacing {
+        Some(spacing) => spacing,
+        None if allow_missing_geometry => [1.0, 1.0],
+        None => {
+            return Err(parse_error(format!(
+                "missing PixelSpacing (0028,0030){location}"
+            )));
+        }
+    };
+    if pixel_spacing_mm[0] <= 0.0 || pixel_spacing_mm[1] <= 0.0 {
+        return Err(parse_error(format!(
+            "PixelSpacing values must be positive{location}"
+        )));
+    }
+    let image_position = match fg.image_position {
+        Some(position) => position,
+        None if allow_missing_geometry => [0.0, 0.0, 0.0],
+        None => {
+            return Err(parse_error(format!(
+                "missing ImagePositionPatient (0020,0032){location}"
+            )));
+        }
+    };
+    if !image_position.iter().all(|value| value.is_finite()) {
+        return Err(parse_error(format!(
+            "ImagePositionPatient contains non-finite values{location}"
+        )));
+    }
+    let image_orientation = match fg.image_orientation {
+        Some(orientation) => orientation,
+        None if allow_missing_geometry => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        None => {
+            return Err(parse_error(format!(
+                "missing ImageOrientationPatient (0020,0037){location}"
+            )));
+        }
+    };
+    if !image_orientation.iter().all(|value| value.is_finite()) {
+        return Err(parse_error(format!(
+            "ImageOrientationPatient contains non-finite values{location}"
+        )));
+    }
+    let rescale_slope = fg.rescale_slope.unwrap_or(1.0);
+    let rescale_intercept = fg.rescale_intercept.unwrap_or(0.0);
+    if !rescale_slope.is_finite() || !rescale_intercept.is_finite() {
+        return Err(parse_error(format!(
+            "RescaleSlope and RescaleIntercept must be finite{location}"
+        )));
+    }
+    Ok(FrameMetadata {
+        image_position,
+        image_orientation,
+        pixel_spacing_mm,
+        slice_thickness_mm: fg.slice_thickness,
+        spacing_between_slices_mm: fg.spacing_between_slices,
+        rescale_slope,
+        rescale_intercept,
+        window_center: fg.window_center,
+        window_width: fg.window_width,
+        dimension_index_values: fg.dimension_index_values.clone().unwrap_or_default(),
+        stack_id: fg.stack_id.clone(),
+        in_stack_position: fg.in_stack_position,
+        temporal_position_index: fg.temporal_position_index,
+        temporal_position_identifier: fg.temporal_position_identifier.clone(),
+        acquisition_number: fg.acquisition_number.clone(),
+        acquisition_time: fg.acquisition_time.clone(),
+        content_time: fg.content_time.clone(),
+        effective_echo_time: fg.effective_echo_time,
+        echo_time: fg.echo_time,
+        echo_numbers: fg.echo_numbers.clone(),
+        inversion_time: fg.inversion_time,
+        diffusion_b_value: fg.diffusion_b_value,
+        diffusion_gradient_orientation: fg.diffusion_gradient_orientation,
+        frame_reference_time: fg.frame_reference_time,
+        trigger_time: fg.trigger_time,
+        cardiac_cycle_position: fg.cardiac_cycle_position.clone(),
+        frame_type: fg
+            .frame_type
+            .clone()
+            .unwrap_or_else(|| Arc::from(Vec::<String>::new())),
+        image_type: fg
+            .image_type
+            .clone()
+            .unwrap_or_else(|| Arc::from(Vec::<String>::new())),
+    })
+}
+
+pub(super) fn shared_text_bytes(text: &Option<Arc<str>>) -> usize {
+    text.as_deref().map_or(0, |value| value.len() + 32)
+}
+
+pub(super) fn multi_text_bytes(values: &Option<Arc<[String]>>) -> usize {
+    values.as_deref().map_or(0, |items| {
+        32 + items.iter().map(|item| item.len() + 32).sum::<usize>()
+    })
+}
+
+pub(super) fn functional_group_heap_bytes(fg: &FunctionalGroup) -> usize {
+    shared_text_bytes(&fg.stack_id)
+        + shared_text_bytes(&fg.temporal_position_identifier)
+        + shared_text_bytes(&fg.acquisition_number)
+        + shared_text_bytes(&fg.acquisition_time)
+        + shared_text_bytes(&fg.content_time)
+        + shared_text_bytes(&fg.echo_numbers)
+        + shared_text_bytes(&fg.cardiac_cycle_position)
+        + multi_text_bytes(&fg.frame_type)
+        + multi_text_bytes(&fg.image_type)
+        + fg.dimension_index_values
+            .as_ref()
+            .map_or(0, |values| values.len() * 4 + 24)
+}
+
+pub(super) fn raw_metadata_heap_bytes(fields: &RawFields, number_of_frames: usize) -> usize {
+    let mut bytes = std::mem::size_of::<FunctionalGroup>()
+        .saturating_mul(fields.per_frame_functional_groups.len() + 2)
+        .saturating_add(functional_group_heap_bytes(&fields.top_descriptors));
+    if let Some(shared) = &fields.shared_functional_groups {
+        bytes = bytes.saturating_add(functional_group_heap_bytes(shared));
+    }
+    let shared_dimension_values = fields
+        .shared_functional_groups
+        .as_ref()
+        .and_then(|fg| fg.dimension_index_values.as_ref())
+        .map_or(0, Vec::len);
+    for frame in &fields.per_frame_functional_groups {
+        bytes = bytes.saturating_add(functional_group_heap_bytes(frame));
+    }
+    for definition in &fields.dimension_indices {
+        bytes = bytes.saturating_add(
+            definition
+                .label
+                .as_deref()
+                .map_or(0, |label| label.len() + 32),
+        );
+        bytes = bytes.saturating_add(
+            definition
+                .organization_uid
+                .as_deref()
+                .map_or(0, |uid| uid.len() + 32),
+        );
+    }
+    // Resolved per-frame metadata clones dimension values into each frame, and
+    // the shared sequence values are cloned into each frame before resolution.
+    let cloned_dimension_values = fields
+        .per_frame_functional_groups
+        .iter()
+        .map(|frame| {
+            frame
+                .dimension_index_values
+                .as_ref()
+                .map_or(shared_dimension_values, Vec::len)
+        })
+        .sum::<usize>()
+        .max(shared_dimension_values.saturating_mul(number_of_frames));
+    bytes = bytes.saturating_add(cloned_dimension_values.saturating_mul(4 * 2));
+    bytes
+        .saturating_add(fields.series_uid.as_deref().map_or(0, |v| v.len() + 32))
+        .saturating_add(fields.modality.as_deref().map_or(0, |v| v.len() + 32))
+        .saturating_add(
+            fields
+                .series_description
+                .as_deref()
+                .map_or(0, |v| v.len() + 32),
+        )
+}
+
+pub(super) fn resolve_enhanced_frames(
+    fields: &RawFields,
+    number_of_frames: usize,
+    allow_missing_geometry: bool,
+) -> Result<Vec<FrameMetadata>, Error> {
+    let mut common = top_level_functional_group(fields);
+    if let Some(shared) = &fields.shared_functional_groups {
+        common.overlay_from(shared.clone());
+    }
+    let mut frames = Vec::with_capacity(number_of_frames);
+    for frame_index in 0..number_of_frames {
+        let mut fg = common.clone();
+        if let Some(per_frame) = fields.per_frame_functional_groups.get(frame_index) {
+            fg.overlay_from(per_frame.clone());
+        }
+        frames.push(frame_metadata_from_group(
+            &fg,
+            Some(frame_index),
+            allow_missing_geometry,
+        )?);
+    }
+    Ok(frames)
+}

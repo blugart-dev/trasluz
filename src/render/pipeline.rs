@@ -35,6 +35,12 @@ pub fn render_slice(
 /// Render a maximum-intensity projection along the selected volume plane's
 /// normal axis.
 pub fn render_mip(volume: &Volume, plane: Plane, window: Window) -> Result<RenderedImage, Error> {
+    if volume.color {
+        return Err(crate::error::Error::Render(
+            "MIP is not supported for color/colour images; MIP is a grayscale-only operation"
+                .to_string(),
+        ));
+    }
     validate_window(window)?;
     let geometry = prepare_geometry_for_render(volume, plane, true)?;
     let config = plane_config(&geometry, plane)?;
@@ -91,6 +97,12 @@ fn render_mip_capped(
     window: Window,
     max_size: usize,
 ) -> Result<(RenderedImage, RenderMetadata), Error> {
+    if volume.color {
+        return Err(crate::error::Error::Render(
+            "MIP is not supported for color/colour images; MIP is a grayscale-only operation"
+                .to_string(),
+        ));
+    }
     validate_window(window)?;
     let base_geometry = prepare_geometry_for_render(volume, plane, true)?;
     let base_config = plane_config(&base_geometry, plane)?;
@@ -149,6 +161,12 @@ pub(crate) fn render_mip_capped_view(
     crop: Option<CropRect>,
     zoom: f64,
 ) -> Result<(RenderedImage, RenderMetadata), Error> {
+    if volume.color {
+        return Err(crate::error::Error::Render(
+            "MIP is not supported for color/colour images; MIP is a grayscale-only operation"
+                .to_string(),
+        ));
+    }
     if crop.is_none() && zoom == 1.0 {
         return render_mip_capped(volume, plane, window, max_size);
     }
@@ -173,6 +191,11 @@ pub(crate) fn view_display_values(
     crop: Option<CropRect>,
     zoom: f64,
 ) -> Result<Vec<f64>, Error> {
+    if volume.color {
+        return Err(render_error(
+            "automatic window/level is not applicable to color/colour images",
+        ));
+    }
     let (geometry, config) = prepare_view_geometry(volume, plane, is_mip, max_size, crop, zoom)?;
     let total_pixels = config
         .width

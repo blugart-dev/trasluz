@@ -432,6 +432,11 @@ pub(super) fn render_slice_with_geometry(
     geometry: &Geometry,
     config: &PlaneConfig,
 ) -> Result<(RenderedImage, usize, f64), Error> {
+    if volume.color {
+        return super::color::render_color_slice_with_geometry(
+            volume, plane, index, geometry, config,
+        );
+    }
     let native_index = canonical_plane_native_index(geometry, config, plane, index)?;
     if geometry.shear_corrected {
         let fixed_normal = virtual_normal_coordinate(geometry, config, plane, index);
@@ -489,6 +494,11 @@ pub(super) fn render_mip_with_geometry(
     geometry: &Geometry,
     config: &PlaneConfig,
 ) -> Result<RenderedImage, Error> {
+    if volume.color {
+        return Err(render_error(
+            "MIP is not supported for color/colour images; MIP is a grayscale-only operation",
+        ));
+    }
     if geometry.shear_corrected {
         return render_mip_sheared(volume, window, geometry, config);
     }
