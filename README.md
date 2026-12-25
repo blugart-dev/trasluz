@@ -417,7 +417,11 @@ no authentication/TLS. It has no write tool.
 - Legacy multi-frame files without per-frame positions (for example
   multi-frame ultrasound/XA) are skipped with a clear unsupported reason;
   color multi-frame images (for example ultrasound/secondary capture) without
-  geometry are accepted as slice-only color series. Classic grayscale
+  geometry are accepted as slice-only color series, in every supported
+  transfer syntax. Color images follow `InstanceNumber`, or their positions
+  when each has its own; those of different sizes, or mixed with grayscale
+  slices, become separate groups. A file that cannot be read does not hide the
+  other pictures of its series, and a warning counts it. Classic grayscale
   multi-frame files with only top-level geometry are refused by volume
   assembly.
 - Splitting is geometry-first as described for `series`. Candidates are
@@ -447,13 +451,16 @@ no authentication/TLS. It has no write tool.
   color RGB channel budgets are bounded by the same memory budget. Compact
   16-bit raw slice storage and frame-selective decoding avoid decoding
   unneeded frames.
-- JPEG Lossless supports single-component SOF3, precision 2-16, predictors
-  1-7, point transform, aligned restart intervals, `FF00` stuffing, category
+- JPEG Lossless supports SOF3 with one component, or three of the same size
+  in one or several scans, precision 2-16, predictors 1-7, point transform, aligned restart intervals, `FF00` stuffing, category
   16, multi-frame and fragmented streams with or without BOT. JPEG
-  Baseline/Extended supports single-component SOF0/SOF1 8/12-bit Huffman
-  streams with DQT/DHT, restarts, non-multiple-of-8 dimensions, fragmentation,
-  BOT/no-BOT, and an ISLOW IDCT matching libjpeg closely. JPEG-LS supports
-  single-component LOCO-I lossless/near-lossless, precision 2-16, MED and run
+  Baseline/Extended supports SOF0/SOF1 8/12-bit Huffman streams with one
+  component, or 8-bit ones with three in any whole subsampling and one or
+  several scans, with DQT/DHT, restarts, non-multiple-of-8 dimensions, fragmentation,
+  BOT/no-BOT, and the IDCT, chroma upsampling and color conversion of
+  libjpeg. Whether the stream holds RGB or YCbCr is read from the stream
+  itself, and from the DICOM header only if it does not say. JPEG-LS supports
+  one component, or three in any interleave mode, LOCO-I lossless/near-lossless, precision 2-16, MED and run
   modes, Golomb-Rice coding, LSE type-1 overrides, multi-frame/fragments/BOT.
   JPEG 2000 (`.90` lossless, `.91` lossy) supports raw codestreams and JP2
   wrappers, tiles/tile-parts, all five progression orders, precincts,
@@ -465,7 +472,7 @@ no authentication/TLS. It has no write tool.
   match OpenJPEG exactly; lossy ones differ by 1 unit at most up to 14 bits, 2
   in 15 and 6 in 16 in the streams compared, because OpenJPEG rounds a
   constant. See `tools/oracle` for the comparison.
-  Colour/multi-component, unsupported modes, malformed tables/markers,
+  Unsupported modes, malformed tables/markers,
   truncation, dimension mismatches, and trailing junk are rejected clearly;
   lossy syntaxes and `LossyImageCompression=01` add a warning.
 
@@ -490,11 +497,12 @@ no authentication/TLS. It has no write tool.
 - **Pixels:** single-sample grayscale, 8/16-bit allocated, stored/high-bit
   validation, signed/unsigned, per-slice rescale, `MONOCHROME1`/`MONOCHROME2`;
   color `RGB`, `YBR_FULL`, `YBR_FULL_422`, and `PALETTE COLOR` (8-bit unsigned
-  RGB/YBR, planar configuration 0/1; JPEG 2000 color additionally accepts
-  `YBR_RCT`/`YBR_ICT` and 8-16-bit signed/unsigned; palette LUT descriptors/data with 8- or
+  RGB/YBR, uncompressed or in any supported compression, planar
+  configuration 0/1; JPEG 2000 color additionally accepts
+  `YBR_RCT`/`YBR_ICT` and 9-16 bits, scaled to 8 with a warning; palette LUT descriptors/data with 8- or
   16-bit entries; single and multi-frame; color frames normalized to RGB)
   with a burned-in-text warning; other photometrics, palette LUTs missing
-  data, uncompressed signed/16-bit RGB/YBR, color-in-RLE/JPEG, and Modality LUT Sequence
+  data or in lossy JPEG, signed color, 16-bit RGB/YBR outside JPEG 2000, and Modality LUT Sequence
   are refused with clear reasons. Color series without DICOM geometry are
   viewable slice by slice and marked non-measurable; gray-only operations
   (MIP, region/extrema/line statistics, scalar probe/value) refuse color.
@@ -545,14 +553,16 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   must not be treated as quantitative measurements; compression method/ratio
   metadata beyond the warning is not surfaced.
 - **Unsupported encodings/formats:** other compressed syntaxes,
-  color inside RLE/JPEG/JPEG-LS/JPEG Lossless, uncompressed 16-bit RGB/YBR,
-  signed uncompressed color,
+  16-bit RGB/YBR outside JPEG 2000, signed color, palette color in lossy
+  JPEG or JPEG-LS,
   segmented palette LUTs, 1-bit/32-bit/float pixels, Modality LUT Sequence,
   pixel padding, VOI LUT data (per-frame window center/width is metadata only),
   and presentation LUTs. JPEG DCT arithmetic/progressive/hierarchical/
-  differential modes, multi-scan/multi-component/subsampled streams, and DNL
-  zero-height frames are unsupported; JPEG-LS nonzero DRI, interleaving,
-  mapping/palette LSE types, point transform, and DNL frames are unsupported.
+  differential modes, 12-bit color, fractional subsampling, and DNL
+  zero-height frames are unsupported; JPEG-LS nonzero DRI, color transforms
+  (`mrfx`), mapping/palette LSE types, point transform, and DNL frames are
+  unsupported. `slice`/`probe` and the MCP tools refuse a whole file when the
+  structure of one of its frames is broken; `voxel doctor` reads the others.
   Burned-in text in color/ultrasound/secondary-capture pixels is possible and
   is never interpreted or redacted.
 - **DICOM structure:** `voxel doctor` reads `DICOMDIR` indexes to audit missing
@@ -595,8 +605,8 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   views; use the documented per-slice drift fallback.
 - **Robustness/privacy:** tests cover every-prefix truncation, random bytes,
   deep nesting, oversized declarations, malformed RLE/JPEG/JPEG-LS/JPEG 2000, hostile
-  functional groups, and memory limits, and `tools/oracle`
-  mutates JPEG 2000 streams, but there is no coverage-guided fuzzing, formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
+  functional groups, and memory limits, and `tools/oracle` mutates JPEG 2000
+  streams and colour RLE/JPEG/JPEG-LS cines, but there is no coverage-guided fuzzing, formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
   Memory limits are caps, not streaming. Default MCP mode avoids file-content
   and file-system strings by allow-list (not by text rewriting): invalid UIDs
   and modality values are replaced by stable per-run hash tokens, folder ids

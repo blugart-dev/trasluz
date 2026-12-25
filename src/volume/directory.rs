@@ -8,6 +8,7 @@ use crate::dicom::{DicomImage, extract_series_uid, parse_dicom, parse_dicom_meta
 use crate::error::Error;
 
 use super::assemble::assemble_series_groups;
+use super::color::{only_pictures, warn_missing_files};
 use super::selected::{SelectedSeries, SliceSource};
 use super::{DirectoryScan, MAX_DICOM_FILE_BYTES, SkippedEntry, Volume};
 
@@ -479,7 +480,9 @@ pub(super) fn scan_directory_with_mode_options(
             .get(&(uid.clone(), directory.clone()))
             .cloned()
             .unwrap_or_default();
-        if !file_problems.is_empty() {
+        let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+        let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
+        if !file_problems.is_empty() && !only_pictures(&images) {
             // Never assemble a partial series whose other member files were
             // unusable: that could silently distort geometry.
             let reason = format!(
@@ -493,10 +496,13 @@ pub(super) fn scan_directory_with_mode_options(
                 .push(reason);
             continue;
         }
-        let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-        let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
         match assemble_series_groups(&images) {
-            Ok(assembled) => {
+            Ok(mut assembled) => {
+                if !file_problems.is_empty() {
+                    for group in &mut assembled {
+                        warn_missing_files(&mut group.volume, file_problems.len());
+                    }
+                }
                 if metadata_only {
                     for group in assembled {
                         let source_directory =

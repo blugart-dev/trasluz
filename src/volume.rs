@@ -13,6 +13,7 @@ use self::geometry::{add_scaled, clean_zero, geometry_error};
 
 mod assemble;
 mod candidates;
+mod color;
 mod directory;
 mod geometry;
 mod grouping;

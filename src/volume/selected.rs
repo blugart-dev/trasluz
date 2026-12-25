@@ -8,6 +8,7 @@ use crate::dicom::{
 use crate::error::Error;
 
 use super::assemble::assemble_series_groups;
+use super::color::{only_pictures, warn_missing_files};
 use super::directory::{
     BoundedFileRead, is_link_like_metadata, parallel_map, read_dicom_file_bounded,
     series_source_directory,
@@ -122,7 +123,14 @@ pub(super) fn load_slices_from_file(
                 .unwrap_or((image.rescale_slope, image.rescale_intercept))
         };
         let raw = match by_frame.remove(&frame_index) {
-            Some(samples) => samples,
+            Some(mut samples) => {
+                if image.color_bits() > 8 {
+                    for sample in &mut samples {
+                        *sample = u16::from(image.color_byte(i32::from(*sample)));
+                    }
+                }
+                samples
+            }
             None => {
                 return Err(Error::Parse(format!(
                     "{}: decoded image has no frame {frame_index}",
@@ -335,7 +343,11 @@ pub(super) fn load_selected_series_metadata_impl(
         };
         return Err(Error::Usage(message));
     }
-    if !problems.is_empty() {
+    let pictures = !paths_and_images.is_empty()
+        && paths_and_images
+            .iter()
+            .all(|(_, image)| only_pictures(std::slice::from_ref(image)));
+    if !problems.is_empty() && !pictures {
         let reason = if paths_and_images.is_empty() {
             problems.join("; ")
         } else {
@@ -399,6 +411,9 @@ pub(super) fn load_selected_series_metadata_impl(
             .collect();
         let mut volume = group.volume;
         volume.source_directory = source_directory;
+        if !problems.is_empty() {
+            warn_missing_files(&mut volume, problems.len());
+        }
         Ok(SelectedSeries {
             volume,
             slice_sources,

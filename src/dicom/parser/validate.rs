@@ -310,7 +310,7 @@ pub(super) fn validate_image_fields(
             "PixelRepresentation must be 0 or 1, found {pixel_representation}"
         )));
     }
-    if is_color && pixel_representation != 0 && !is_jpeg2000 {
+    if is_color && pixel_representation != 0 {
         return Err(Error::Unsupported(
             "signed color/colour pixel data (PixelRepresentation=1) is not supported; color channels must be unsigned"
                 .to_string(),

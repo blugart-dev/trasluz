@@ -293,6 +293,22 @@ impl DicomImage {
     pub fn is_color(&self) -> bool {
         self.photometric_interpretation.is_color()
     }
+
+    /// Bits of each colour channel. Palettes always give 8.
+    pub(crate) fn color_bits(&self) -> u16 {
+        match self.photometric_interpretation {
+            interpretation if !interpretation.is_color() => 8,
+            PhotometricInterpretation::PaletteColor => 8,
+            _ => self.bits_stored.max(8),
+        }
+    }
+
+    /// A colour channel as the 8 bits that are shown.
+    pub(crate) fn color_byte(&self, value: i32) -> u8 {
+        let most = (1i64 << self.color_bits()) - 1;
+        let value = i64::from(value).clamp(0, most);
+        ((value * 255 + most / 2) / most) as u8
+    }
 }
 #[derive(Debug)]
 pub(super) struct Header {

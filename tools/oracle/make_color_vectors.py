@@ -3,7 +3,8 @@
 Usage: python tools/oracle/make_color_vectors.py
 
 Each stream has a `.raw` with the RGB bytes of an independent decoder and one
-line in `index.txt`: name, transfer syntax, rows, cols, photometric.
+line in `index.txt`: name, transfer syntax, rows, cols, photometric. The
+JPEG 2000 one has 12 bits, so it goes apart.
 """
 import os
 
@@ -75,4 +76,13 @@ for interleave in (0, 1, 2):
                   charls(stream))
 with open(os.path.join(OUT, "index.txt"), "w", newline="\n") as out:
     out.write("\n".join(index) + "\n")
-print("%d vectors" % len(index))
+
+deep = picture(rng, ROWS, COLS).astype(np.uint16) * 16 + rng.integers(0, 16, (ROWS, COLS, 3), np.uint16)
+deep[:4] = np.minimum(deep[:4], 300)
+stream = imagecodecs.jpeg2k_encode(deep, level=0, reversible=True, codecformat="j2k",
+                                   bitspersample=12, colorspace="srgb", mct=True)
+assert np.array_equal(imagecodecs.jpeg2k_decode(stream), deep)
+with open(os.path.join(OUT, "j2k_rgb12.j2k"), "wb") as out:
+    out.write(stream)
+deep.astype("<u2").tofile(os.path.join(OUT, "j2k_rgb12.raw"))
+print("%d vectors" % (len(index) + 1))

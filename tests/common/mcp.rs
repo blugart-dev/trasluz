@@ -184,12 +184,20 @@ pub fn content_png(result: &Value) -> (Value, Vec<u8>) {
 }
 
 pub fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    decode_png_as(bytes, png::ColorType::Grayscale)
+}
+
+pub fn decode_png_rgb(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    decode_png_as(bytes, png::ColorType::Rgb)
+}
+
+fn decode_png_as(bytes: &[u8], color: png::ColorType) -> (u32, u32, Vec<u8>) {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder.read_info().expect("PNG header");
     let size = reader.output_buffer_size().expect("PNG buffer");
     let mut buffer = vec![0u8; size];
     let info = reader.next_frame(&mut buffer).expect("PNG frame");
-    assert_eq!(info.color_type, png::ColorType::Grayscale);
+    assert_eq!(info.color_type, color);
     assert_eq!(info.bit_depth, png::BitDepth::Eight);
     buffer.truncate(info.buffer_size());
     (info.width, info.height, buffer)

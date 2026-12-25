@@ -111,9 +111,12 @@ by topic rather than by chronology.
     palette indices). Missing/incomplete palette LUTs are refused clearly.
   - RGB/YBR color requires `SamplesPerPixel=3`, 8-bit unsigned samples, and
     `PlanarConfiguration` 0/1; `PALETTE COLOR` requires `SamplesPerPixel=1`.
-    JPEG/RLE/JPEG-LS/JPEG Lossless color streams remain unsupported. JPEG 2000
-    color accepts `RGB`, `YBR_FULL`, `YBR_RCT`, and `YBR_ICT` with three
-    full-resolution components and 8–16-bit signed or unsigned samples; inverse
+    The same holds in RLE, JPEG and JPEG-LS, except that a palette in a lossy
+    JPEG syntax is refused: an index that is off by one is another color.
+    JPEG 2000 color accepts `RGB`, `YBR_FULL`, `YBR_RCT`, and `YBR_ICT` with
+    three full-resolution components and 8–16-bit unsigned samples. Over 8 bits
+    the parser keeps them as they are, and volumes, probes and previews scale
+    them to 8 with a warning, because clamping would whiten them; inverse
     RCT/ICT produces RGB, and non-MCT `YBR_FULL` applies DICOM YCbCr-to-RGB
     conversion after level-shift/clamping.
   - Color data may lack patient geometry. Missing `PixelSpacing`,
@@ -121,6 +124,16 @@ by topic rather than by chronology.
     and yields a slice-only series (axial/native frames) that is marked
     non-measurable; burned-in text/annotations are possible and every color
     image carries a warning saying so.
+  - Color images have patient geometry only when every frame has its own
+    position on one line, with one orientation and spacing. A cine whose
+    frames share a position is a slice-only series: spreading them along the
+    normal would invent millimetres. The shape of its pixels is still used.
+  - Without positions, images go by `InstanceNumber`; file names of an exam
+    copied to disc say nothing. Images of another size, and grayscale slices in
+    the same series, are separate groups with derived UIDs.
+  - A file that cannot be read makes a series of slices unusable, because the
+    gap would distort it. Pictures have no such geometry, so the others are
+    kept and a warning counts the missing files.
 - All color series are viewable slice by slice as RGB PNGs. MIP, region
   statistics, volume extrema, line profiles, and scalar rescaled values are
   gray-only operations and are refused for color with clear reasons. Probing a
@@ -151,20 +164,37 @@ by topic rather than by chronology.
     least-significant-byte order.
   - PackBits supports literal runs, repeat runs, and no-op `128`; overrun,
     underrun, and truncation are errors.
-- JPEG Lossless Process 14/SV1 supports single-component grayscale SOF3
-  streams, defined/undefined predictors and point transforms as permitted by
+  - Color uses one segment per channel, always plane by plane; the planar
+    configuration of the header says nothing about it.
+- Frames of the JPEG families (`jpeg_frames.rs`): with an offset table, each
+  offset is a frame. Without one, the fragments that begin like a JPEG stream
+  are the frame starts if there are as many as frames; otherwise the streams
+  are walked one after another.
+- A frame is decoded on its own, and its error is its own: the doctor counts
+  the damaged frames of a cine and shows the rest.
+- JPEG Lossless Process 14/SV1 supports SOF3 streams with one component, or
+  three without subsampling, interleaved or in separate scans, defined/undefined predictors and point transforms as permitted by
   the two syntaxes, Huffman decoding, restart markers, multi-frame streams, and
   arbitrary fragment assembly.
-- JPEG Baseline/Extended Sequential DCT supports single-component 1x1 sampling,
-  8/12-bit SOF0/SOF1, DQT/DHT/DRI/SOS validation, restart intervals, multi-frame
+- JPEG Baseline/Extended Sequential DCT supports one component at 8/12 bits, or
+  three at 8 bits with any whole subsampling, in one or several scans,
+  SOF0/SOF1, DQT/DHT/DRI/SOS validation, restart intervals, multi-frame
   streams, and BOT/no-BOT fragment assembly. It uses an integer ISLOW IDCT
   matching libjpeg conventions; unsupported progressive, arithmetic, lossless,
-  color, hierarchical, or multi-scan streams are rejected.
-- JPEG-LS supports single-component grayscale precision 2–16 for `.80`
+  or hierarchical streams are rejected.
+  - Chroma is enlarged like libjpeg does by default (triangle filter for 2:1),
+    and YCbCr becomes RGB with its integer tables, so the pixels are the same
+    as those of libjpeg-turbo and not merely close.
+  - Many files say `RGB` over a YCbCr stream or the opposite. The stream
+    decides: a JFIF marker or subsampled chroma mean YCbCr, a whole Adobe
+    marker says which, and component ids `R`, `G`, `B` mean RGB. Only a stream
+    that says nothing is read as the DICOM header says.
+- JPEG-LS supports one component of precision 2–16, or three of 8 bits in the
+  interleave modes none, line and sample, for `.80`
   (lossless) and `.81` (near-lossless), LOCO-I regular and run modes, adaptive
   Golomb-Rice coding, `0xFF` escaping, LSE type-1 overrides, multi-frame
-  streams, and BOT/no-BOT assembly. Unsupported interleaving, mapping/palette
-  tables, point transforms, DNL zero-height frames, and nonzero restart
+  streams, and BOT/no-BOT assembly. The color transforms of the HP encoder
+  (`mrfx`), mapping/palette tables, point transforms, DNL zero-height frames, and nonzero restart
   intervals are rejected.
 - JPEG 2000 supports raw codestreams and JP2 wrappers, tiles and tile-parts,
   all five progression orders, precincts, multiple layers, code-block style
@@ -179,6 +209,10 @@ by topic rather than by chronology.
   overrides the main QCC or COC, whatever the order of the markers. Lossy 9/7
   coefficients are reconstructed at the midpoint; `.91` streams and
   `LossyImageCompression=01` add a volume warning.
+- libjpeg-turbo, CharLS and pydicom are the references for colour pixels.
+  `tools/oracle/make_color_vectors.py` writes the vectors of
+  `tests/fixtures/color`, `color_fuzz.py` compares random cines and damages
+  them, and `color_public.py` compares the public files that pydicom carries.
 - OpenJPEG is the reference for JPEG 2000 pixels. `tools/oracle` compares
   random streams and keeps the cases that once failed as test vectors. Lossless
   output must be identical. Lossy output may differ, because OpenJPEG rounds
@@ -597,13 +631,16 @@ by topic rather than by chronology.
 - No DICOM networking or transfer syntaxes beyond those listed above. The
   doctor reads a DICOMDIR index only to audit referenced/missing/unreferenced
   media files; selected-series commands and MCP tools do not use DICOMDIR for
-  selection. Color streams inside RLE/JPEG/JPEG-LS/JPEG Lossless remain
-  unsupported.
+  selection.
+- Grayscale multi-frame files without a position per frame (some ultrasound and
+  angiography) are read by the doctor, but not by `series`, `slice` or MCP.
+- `slice` and MCP validate every frame of a file before showing one, so a cine
+  with a truncated frame is refused whole there.
 - The doctor does not read password-protected or split ZIP files, or methods
   other than stored and DEFLATE. Its previews may show text that is part of the
   image. It cannot prove that a study is complete.
-- Color support covers uncompressed `.2`/`.98`/`.99`/Explicit/Implicit syntaxes
-  and 8-bit RGB/YBR plus 8/16-bit PALETTE COLOR indices; 16-bit RGB/YBR,
+- Color support covers 8-bit RGB/YBR in every listed syntax, 9–16 bits in
+  JPEG 2000, and 8/16-bit PALETTE COLOR indices; 16-bit RGB/YBR in the others,
   signed color, segmented palette LUTs, color MIP/reslicing measurements, and
   color volume measurements are not supported. Color series without geometry
   are slice-only and marked non-measurable; burned-in pixel text is not

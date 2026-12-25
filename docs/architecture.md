@@ -48,6 +48,8 @@ into focused modules.
 - `src/dicom/uncompressed_encap.rs` assembles frames from Encapsulated
   Uncompressed Explicit VR Little Endian fragments and Basic Offset Tables.
 - `src/dicom/rle.rs` decodes RLE Lossless/PackBits data.
+- `src/dicom/jpeg_frames.rs` finds the frames of JPEG, JPEG Lossless and
+  JPEG-LS files among their fragments and hands each to its decoder.
 - `src/dicom/jpeg_lossless.rs` decodes JPEG Lossless Process 14/SV1 streams.
 - `src/dicom/jpeg_dct.rs` decodes JPEG Baseline and Extended Sequential streams.
 - `src/dicom/jpeg_ls.rs` decodes JPEG-LS lossless and near-lossless streams.
@@ -71,6 +73,8 @@ into focused modules.
   candidates and extracts grouping features.
 - `src/volume/grouping.rs` decides whether candidates form one volume or must
   be split, including temporal ordering and exact-duplicate pruning.
+- `src/volume/color.rs` groups and orders color images, with or without a
+  position in the body.
 - `src/volume/assemble.rs` validates a group, builds a `Volume`, enforces the
   memory budget, and exposes `assemble_series`.
 - `src/volume/directory.rs` scans directories with bounded, link-safe IO and

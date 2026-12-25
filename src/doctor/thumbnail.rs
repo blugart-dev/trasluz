@@ -76,7 +76,7 @@ fn shrink(image: &DicomImage, frame: usize, samples: &[u16], max_side: usize) ->
         if channels == 1 {
             raw * slope + intercept
         } else {
-            raw
+            f64::from(image.color_byte(raw as i32))
         }
     };
     let span = |at: usize, out: usize, source: usize| {

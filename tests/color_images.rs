@@ -241,18 +241,6 @@ fn multi_frame_color_without_geometry_parses_all_frames() {
     assert_eq!(image.frames[1].samples, vec![7, 8, 9, 10, 11, 12]);
 }
 
-fn decode_png_rgb(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    let mut reader = decoder.read_info().expect("PNG header");
-    let size = reader.output_buffer_size().expect("PNG buffer");
-    let mut buffer = vec![0u8; size];
-    let info = reader.next_frame(&mut buffer).expect("PNG frame");
-    assert_eq!(info.color_type, png::ColorType::Rgb);
-    assert_eq!(info.bit_depth, png::BitDepth::Eight);
-    buffer.truncate(info.buffer_size());
-    (info.width, info.height, buffer)
-}
-
 fn multi_frame_rgb_file() -> Vec<u8> {
     let frame0 = [255u8, 0, 0, 0, 255, 0];
     let frame1 = [0u8, 0, 255, 255, 255, 0];
@@ -299,7 +287,7 @@ fn color_series_renders_color_png_probes_channels_and_refuses_mip() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let (width, height, pixels) = decode_png_rgb(&std::fs::read(&out).unwrap());
+    let (width, height, pixels) = mcp::decode_png_rgb(&std::fs::read(&out).unwrap());
     assert_eq!((width, height), (2, 1));
     assert_eq!(pixels, vec![0, 0, 255, 255, 255, 0]);
 
@@ -394,7 +382,7 @@ fn color_series_and_slices_work_through_mcp_with_grey_only_refusals() {
     let content = rendered["content"].as_array().unwrap();
     let image = content.iter().find(|item| item["type"] == "image").unwrap();
     let png = mcp::decode_base64(image["data"].as_str().unwrap());
-    let (width, height, pixels) = decode_png_rgb(&png);
+    let (width, height, pixels) = mcp::decode_png_rgb(&png);
     assert_eq!((width, height), (2, 1));
     assert_eq!(pixels, vec![0, 0, 255, 255, 255, 0]);
     let metadata = mcp::content_json(&rendered);
