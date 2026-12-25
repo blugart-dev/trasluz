@@ -17,9 +17,11 @@ pub const TS_JPEG_LS_LOSSLESS: &str = "1.2.840.10008.1.2.4.80";
 pub const TS_JPEG_LS_NEAR: &str = "1.2.840.10008.1.2.4.81";
 pub const TS_JPEG2000_LOSSLESS: &str = "1.2.840.10008.1.2.4.90";
 
+pub mod cli;
 pub mod jpeg;
 pub mod jpeg_dct;
 pub mod jpeg_ls;
+pub mod mcp;
 
 pub const TAG_SERIES_UID: Tag = (0x0020, 0x000E);
 pub const TAG_MODALITY: Tag = (0x0008, 0x0060);
@@ -632,6 +634,50 @@ pub fn image_bytes_with_tag_replacements(
     let mut out = file_meta(spec.syntax.transfer_syntax_uid());
     out.extend_from_slice(&rebuilt);
     out
+}
+
+pub fn slice_spec(uid: &str, rows: u16, cols: u16, samples: Vec<i32>, ipp: [f64; 3]) -> ImageSpec {
+    let mut spec = ImageSpec::new(uid, rows, cols, samples);
+    spec.spacing = [1.0, 1.0];
+    spec.ipp = ipp;
+    spec
+}
+
+pub fn extra_text(spec: &mut ImageSpec, tag: Tag, vr: &str, text: &str) {
+    spec.extra_elements
+        .push(explicit_elem(tag, vr, text.as_bytes()));
+}
+
+pub fn csa2_header(tags: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"SV10");
+    data.extend_from_slice(&[4, 3, 2, 1]);
+    data.extend_from_slice(&(tags.len() as u32).to_le_bytes());
+    data.extend_from_slice(&0x77u32.to_le_bytes());
+    for (name_text, vr_text, payload) in tags {
+        let mut name = [0u8; 64];
+        let name_len = name_text.len().min(64);
+        name[..name_len].copy_from_slice(&name_text.as_bytes()[..name_len]);
+        data.extend_from_slice(&name);
+        data.extend_from_slice(&1i32.to_le_bytes());
+        let mut vr = [0u8; 4];
+        let vr_len = vr_text.len().min(4);
+        vr[..vr_len].copy_from_slice(&vr_text.as_bytes()[..vr_len]);
+        data.extend_from_slice(&vr);
+        data.extend_from_slice(&0i32.to_le_bytes());
+        data.extend_from_slice(&1i32.to_le_bytes());
+        data.extend_from_slice(&0i32.to_le_bytes());
+        let mut item = payload.to_vec();
+        while item.len() % 4 != 0 {
+            item.push(0);
+        }
+        data.extend_from_slice(&(item.len() as u32).to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&item);
+    }
+    data
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);

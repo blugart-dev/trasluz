@@ -1,267 +1,11 @@
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-
+use common::mcp::*;
 use common::*;
-use serde_json::{Value, json};
-use voxel::dicom::parse_dicom;
-
-struct Session {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    reader: BufReader<ChildStdout>,
-    next_id: u64,
-    last_raw: String,
-}
-
-impl Session {
-    fn start(root: &Path) -> Self {
-        Self::start_with_args(root, &[])
-    }
-
-    fn start_with_args(root: &Path, extra_args: &[&str]) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_voxel"));
-        command
-            .arg("mcp")
-            .arg(root)
-            .args(extra_args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn voxel mcp");
-        let stdin = child.stdin.take().expect("child stdin");
-        let stdout = child.stdout.take().expect("child stdout");
-        Self {
-            child,
-            stdin: Some(stdin),
-            reader: BufReader::new(stdout),
-            next_id: 1,
-            last_raw: String::new(),
-        }
-    }
-
-    fn send_value(&mut self, value: &Value) {
-        let stdin = self.stdin.as_mut().expect("session stdin open");
-        stdin
-            .write_all(serde_json::to_string(value).expect("serialize").as_bytes())
-            .expect("write request");
-        stdin.write_all(b"\n").expect("write newline");
-        stdin.flush().expect("flush request");
-    }
-
-    fn read_response(&mut self) -> Value {
-        let mut line = String::new();
-        let read = self
-            .reader
-            .read_line(&mut line)
-            .expect("read response line");
-        assert!(read > 0, "server closed stdout before a response");
-        self.last_raw = line.clone();
-        serde_json::from_str(line.trim_end()).expect("valid response JSON")
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send_value(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        }));
-        let response = self.read_response();
-        assert_eq!(response["id"], json!(id));
-        response
-    }
-
-    fn initialize(&mut self) {
-        let response = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "voxel-mcp-fixes", "version": "1.0.0"}
-            }),
-        );
-        assert!(response.get("error").is_none(), "{response:?}");
-        self.send_value(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        }));
-    }
-
-    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
-        let response = self.request("tools/call", json!({"name": name, "arguments": arguments}));
-        assert!(
-            response.get("error").is_none(),
-            "tools/call {name} protocol error: {response:?}"
-        );
-        response["result"].clone()
-    }
-
-    fn finish(mut self) -> ExitStatus {
-        drop(self.stdin.take());
-        self.child.wait().expect("wait for voxel mcp")
-    }
-}
-
-fn content_text(result: &Value) -> String {
-    result["content"]
-        .as_array()
-        .expect("content array")
-        .iter()
-        .find(|item| item["type"] == json!("text"))
-        .and_then(|item| item["text"].as_str())
-        .expect("text content")
-        .to_string()
-}
-
-fn content_json(result: &Value) -> Value {
-    serde_json::from_str(&content_text(result)).expect("text content is JSON")
-}
-
-fn decode_base64(text: &str) -> Vec<u8> {
-    let mut output = Vec::new();
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for byte in text.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => continue,
-            other => panic!("invalid base64 byte {other}"),
-        };
-        buffer = (buffer << 6) | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            output.push(((buffer >> bits) & 0xFF) as u8);
-            buffer &= (1u32 << bits) - 1;
-        }
-    }
-    output
-}
-
-fn content_png(result: &Value) -> (Value, Vec<u8>) {
-    let content = result["content"].as_array().expect("content array");
-    let image = content
-        .iter()
-        .find(|item| item["type"] == json!("image"))
-        .unwrap_or_else(|| panic!("missing image content: {result:?}"));
-    assert_eq!(image["mimeType"], json!("image/png"));
-    let data = image["data"].as_str().expect("image data string");
-    (content_json(result), decode_base64(data))
-}
-
-fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    let mut reader = decoder.read_info().expect("PNG header");
-    let size = reader.output_buffer_size().expect("PNG buffer");
-    let mut buffer = vec![0u8; size];
-    let info = reader.next_frame(&mut buffer).expect("PNG frame");
-    assert_eq!(info.color_type, png::ColorType::Grayscale);
-    assert_eq!(info.bit_depth, png::BitDepth::Eight);
-    buffer.truncate(info.buffer_size());
-    (info.width, info.height, buffer)
-}
-
-fn assert_tool_error(result: &Value) {
-    assert_eq!(
-        result["isError"],
-        json!(true),
-        "expected tool error: {result:?}"
-    );
-    assert!(!content_text(result).is_empty());
-}
-
-fn explicit_spec(
-    uid: &str,
-    rows: u16,
-    cols: u16,
-    samples: Vec<i32>,
-    spacing: [f64; 2],
-    ipp: [f64; 3],
-) -> ImageSpec {
-    let mut spec = ImageSpec::new(uid, rows, cols, samples);
-    spec.spacing = spacing;
-    spec.ipp = ipp;
-    spec
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_series(
-    dir: &TempDir,
-    prefix: &str,
-    uid: &str,
-    modality: &str,
-    rows: u16,
-    cols: u16,
-    slices: usize,
-    spacing: [f64; 2],
-    slice_step: f64,
-    mut value: impl FnMut(usize, usize, usize) -> i32,
-) {
-    for k in 0..slices {
-        let mut samples = Vec::with_capacity(usize::from(rows) * usize::from(cols));
-        for y in 0..usize::from(rows) {
-            for x in 0..usize::from(cols) {
-                samples.push(value(x, y, k));
-            }
-        }
-        let mut spec = explicit_spec(
-            uid,
-            rows,
-            cols,
-            samples,
-            spacing,
-            [0.0, 0.0, k as f64 * slice_step],
-        );
-        spec.modality = modality.to_string();
-        spec.slice_spacing_hint = Some(slice_step);
-        dir.write(&format!("{prefix}_{k}.dcm"), &image_bytes(&spec));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_tagged_series(
-    dir: &TempDir,
-    path: &str,
-    uid: &str,
-    modality: &str,
-    study_uid: &str,
-    study_description: &str,
-    series_description: &str,
-    body_part: &str,
-    slices: usize,
-) {
-    for k in 0..slices {
-        let samples: Vec<i32> = (0..16).map(|i| (i + k * 100) as i32).collect();
-        let mut spec = explicit_spec(uid, 4, 4, samples, [1.0, 1.0], [0.0, 0.0, k as f64]);
-        spec.modality = modality.to_string();
-        spec.slice_spacing_hint = Some(1.0);
-        spec.extra_elements = vec![
-            explicit_elem((0x0020, 0x000D), "UI", study_uid.as_bytes()),
-            explicit_elem((0x0008, 0x1030), "LO", study_description.as_bytes()),
-            explicit_elem((0x0008, 0x103E), "LO", series_description.as_bytes()),
-            explicit_elem((0x0018, 0x0015), "CS", body_part.as_bytes()),
-            explicit_elem((0x0008, 0x0020), "DA", b"20240101"),
-            explicit_elem((0x0008, 0x0021), "DA", b"20240102"),
-            explicit_elem((0x0010, 0x0010), "PN", b"DOE^JOHN"),
-            explicit_elem((0x0010, 0x0020), "LO", b"PATIENT-SECRET-123"),
-            explicit_elem((0x0010, 0x0030), "DA", b"19700101"),
-        ];
-        dir.write(&format!("{path}_{k}.dcm"), &image_bytes(&spec));
-    }
-}
-
+use serde_json::json;
 #[test]
 fn mcp_image_coordinates_probe_and_region_return_native_voxel() {
-    let root = TempDir::new("fix_imgcoords");
+    let root = TempDir::new("imgcoords");
     let uid = "1.2.3.990.1";
     write_series(
         &root,
@@ -374,7 +118,7 @@ fn mcp_image_coordinates_probe_and_region_return_native_voxel() {
 
 #[test]
 fn mcp_auto_window_uses_displayed_data_and_ignores_background() {
-    let root = TempDir::new("fix_auto");
+    let root = TempDir::new("auto");
     let uid = "1.2.3.991.1";
     for k in 0..2usize {
         let foreground = if k == 0 { 10 } else { 200 };
@@ -443,7 +187,7 @@ fn mcp_auto_window_uses_displayed_data_and_ignores_background() {
 
 #[test]
 fn mcp_volume_extrema_and_line_profile_report_voxel_and_mm() {
-    let root = TempDir::new("fix_extrema");
+    let root = TempDir::new("extrema");
     let uid = "1.2.3.992.1";
     for k in 0..2usize {
         let mut samples = Vec::new();
@@ -516,7 +260,7 @@ fn mcp_volume_extrema_and_line_profile_report_voxel_and_mm() {
 
 #[test]
 fn mcp_list_studies_is_recursive_paginated_compact_and_date_free() {
-    let root = TempDir::new("fix_discovery");
+    let root = TempDir::new("discovery");
     write_tagged_series(
         &root,
         "site/a/study1/s1",
@@ -611,111 +355,9 @@ fn mcp_list_studies_is_recursive_paginated_compact_and_date_free() {
     session.finish();
 }
 
-fn csa2_header(tags: &[(&str, &str, &[u8])]) -> Vec<u8> {
-    let mut data = Vec::new();
-    data.extend_from_slice(b"SV10");
-    data.extend_from_slice(&[4, 3, 2, 1]);
-    data.extend_from_slice(&(tags.len() as u32).to_le_bytes());
-    data.extend_from_slice(&0x77u32.to_le_bytes());
-    for (name_text, vr_text, payload) in tags {
-        let mut name = [0u8; 64];
-        let name_len = name_text.len().min(64);
-        name[..name_len].copy_from_slice(&name_text.as_bytes()[..name_len]);
-        data.extend_from_slice(&name);
-        data.extend_from_slice(&1i32.to_le_bytes());
-        let mut vr = [0u8; 4];
-        let vr_len = vr_text.len().min(4);
-        vr[..vr_len].copy_from_slice(&vr_text.as_bytes()[..vr_len]);
-        data.extend_from_slice(&vr);
-        data.extend_from_slice(&0i32.to_le_bytes());
-        data.extend_from_slice(&1i32.to_le_bytes());
-        data.extend_from_slice(&0i32.to_le_bytes());
-        let mut item = payload.to_vec();
-        while item.len() % 4 != 0 {
-            item.push(0);
-        }
-        data.extend_from_slice(&(item.len() as u32).to_le_bytes());
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&item);
-    }
-    data
-}
-
-fn mosaic_dti_spec(uid: &str, b_value: &str, direction: &str, marker: i32) -> ImageSpec {
-    let samples: Vec<i32> = (0..16).map(|index| marker * 100 + index).collect();
-    let mut spec = explicit_spec(uid, 4, 4, samples, [1.0, 1.0], [0.0, 0.0, 0.0]);
-    spec.modality = "MR".to_string();
-    spec.slice_thickness = Some(2.0);
-    spec.slice_spacing_hint = Some(2.0);
-    spec.extra_elements.push(explicit_elem(
-        (0x0008, 0x0008),
-        "CS",
-        b"ORIGINAL\\PRIMARY\\MOSAIC",
-    ));
-    let csa = csa2_header(&[
-        ("NumberOfImagesInMosaic", "IS", b"4"),
-        ("B_value", "IS", b_value.as_bytes()),
-        ("DiffusionGradientDirection", "FD", direction.as_bytes()),
-    ]);
-    spec.extra_elements
-        .push(explicit_elem((0x0029, 0x1010), "OB", &csa));
-    spec
-}
-
-#[test]
-fn siemens_mosaic_dti_reports_b_values_and_orders_split_volumes() {
-    let uid = "1.2.3.993.1";
-    let high_y = mosaic_dti_spec(uid, "1000", "0\\1\\0", 3);
-    let parsed = parse_dicom(&image_bytes(&high_y)).expect("parse DTI mosaic");
-    assert_eq!(parsed.frame_metadata[0].diffusion_b_value, Some(1000.0));
-    assert_eq!(
-        parsed.frame_metadata[0].diffusion_gradient_orientation,
-        Some([0.0, 1.0, 0.0])
-    );
-
-    let root = TempDir::new("fix_dti");
-    let files = [
-        ("m_1000_y.dcm", mosaic_dti_spec(uid, "1000", "0\\1\\0", 3)),
-        ("m_0.dcm", mosaic_dti_spec(uid, "0", "0\\0\\0", 1)),
-        ("m_1000_x.dcm", mosaic_dti_spec(uid, "1000", "1\\0\\0", 2)),
-    ];
-    for (name, spec) in files {
-        root.write(&format!("dti/{name}"), &image_bytes(&spec));
-    }
-    let mut session = Session::start(root.path());
-    session.initialize();
-    let listed = session.call_tool("list_series", json!({"directory": "dti"}));
-    assert!(listed.get("isError").is_none(), "{listed:?}");
-    let payload = content_json(&listed);
-    let series = payload["series"].as_array().expect("series");
-    assert_eq!(series.len(), 3, "DTI volumes should split: {payload}");
-    let b_values: Vec<f64> = series
-        .iter()
-        .map(|entry| entry["b_value"].as_f64().expect("b_value reported"))
-        .collect();
-    assert_eq!(b_values, vec![0.0, 1000.0, 1000.0], "{series:?}");
-    let first_dir = series[1]["diffusion_gradient_orientation"]
-        .as_array()
-        .expect("gradient reported");
-    assert_eq!(first_dir, &vec![json!(0.0), json!(1.0), json!(0.0)]);
-    let second_dir = series[2]["diffusion_gradient_orientation"]
-        .as_array()
-        .expect("gradient reported");
-    assert_eq!(second_dir, &vec![json!(1.0), json!(0.0), json!(0.0)]);
-    assert!(
-        series
-            .iter()
-            .all(|entry| entry.get("description").is_none()),
-        "descriptions are omitted by default: {series:?}"
-    );
-    session.finish();
-}
-
 #[test]
 fn mcp_compact_by_default_and_detail_on_request() {
-    let root = TempDir::new("fix_compact");
+    let root = TempDir::new("compact");
     let uid = "1.2.3.994.1";
     write_series(
         &root,
@@ -793,7 +435,7 @@ fn mcp_compact_by_default_and_detail_on_request() {
 
 #[test]
 fn mcp_index_error_range_circle_rejection_and_crop_zoom() {
-    let root = TempDir::new("fix_crop");
+    let root = TempDir::new("crop");
     let uid = "1.2.3.995.1";
     write_series(
         &root,
@@ -914,5 +556,45 @@ fn mcp_index_error_range_circle_rejection_and_crop_zoom() {
     let (mip_meta, _) = content_png(&mip_crop);
     assert_eq!(mip_meta["width"], json!(3));
     assert_eq!(mip_meta["height"], json!(2));
+    session.finish();
+}
+
+#[test]
+fn line_profile_rejects_points_outside_volume_along_slice_axis() {
+    let root = TempDir::new("line_z");
+    let uid = "1.2.3.9901.1";
+    for k in 0..2usize {
+        let mut spec = ImageSpec::new(uid, 2, 2, vec![k as i32 * 10 + 1; 4]);
+        spec.ipp = [0.0, 0.0, k as f64 * 2.0];
+        spec.slice_spacing_hint = Some(2.0);
+        root.write(&format!("line/l_{k}.dcm"), &image_bytes(&spec));
+    }
+    let mut session = Session::start(root.path());
+    session.initialize();
+    for (start, end) in [
+        ([0.0, 0.0, -5.0], [0.0, 0.0, 2.0]),
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 10.0]),
+    ] {
+        let result = session.call_tool(
+            "line_profile",
+            json!({
+                "directory": "line",
+                "series_uid": uid,
+                "start_mm": start,
+                "end_mm": end
+            }),
+        );
+        assert_tool_error(&result);
+    }
+    let result = session.call_tool(
+        "line_profile",
+        json!({
+            "directory": "line",
+            "series_uid": uid,
+            "start": {"x": 0, "y": 0, "z": -1},
+            "end": {"x": 0, "y": 0, "z": 0}
+        }),
+    );
+    assert_tool_error(&result);
     session.finish();
 }

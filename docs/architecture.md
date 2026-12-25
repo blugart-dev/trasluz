@@ -1,0 +1,104 @@
+# Architecture
+
+`voxel` is a small Rust library and CLI for reading Part 10 DICOM grayscale
+images, assembling them into geometrically faithful volumes, probing voxels,
+and rendering deterministic CPU reslices, MIPs, and PNGs. It is not a medical
+device.
+
+## Module layout
+
+The crate keeps a small public façade while splitting implementation details
+into focused modules.
+
+### DICOM input
+
+- `src/dicom/mod.rs` re-exports the parser and decoder API.
+- `src/dicom/parser.rs` validates Part 10 structure, file meta information,
+  transfer syntax dispatch, metadata and functional groups, and frame selection.
+- `src/dicom/rle.rs` decodes RLE Lossless/PackBits data.
+- `src/dicom/jpeg_lossless.rs` decodes JPEG Lossless Process 14/SV1 streams.
+- `src/dicom/jpeg_dct.rs` decodes JPEG Baseline and Extended Sequential streams.
+- `src/dicom/jpeg_ls.rs` decodes JPEG-LS lossless and near-lossless streams.
+- `src/dicom/csa.rs` reads the Siemens CSA header fields used for mosaic
+  geometry and diffusion metadata.
+
+### Volume assembly and analysis
+
+- `src/volume.rs` defines the shared volume types (`Volume`, `SliceData`,
+  `GantryTilt`, `SeriesSummary`, `SkippedEntry`, `DirectoryScan`) and public
+  re-exports.
+- `src/volume/geometry.rs` validates orientation and spacing, assigns native
+  axes to patient axes, and holds shared geometry helpers.
+- `src/volume/candidates.rs` expands classic and enhanced images into slice
+  candidates and extracts grouping features.
+- `src/volume/grouping.rs` decides whether candidates form one volume or must
+  be split, including temporal ordering and exact-duplicate pruning.
+- `src/volume/assemble.rs` validates a group, builds a `Volume`, enforces the
+  memory budget, and exposes `assemble_series`.
+- `src/volume/directory.rs` scans directories with bounded, link-safe IO and
+  reports skipped entries without hiding usable series.
+- `src/volume/selected.rs` loads metadata for a selected series and decodes only
+  the requested native frames.
+
+### Rendering
+
+- `src/render.rs` defines public rendering types (`Plane`, `Window`,
+  `RenderedImage`), shared geometry/metadata structures, and re-exports.
+- `src/render/geometry.rs` prepares plane geometry, canonical plane indexing,
+  and screen direction metadata.
+- `src/render/mapping.rs` builds image-to-voxel/patient mappings, applies
+  crop/zoom and size caps, and downscales rendered images.
+- `src/render/sampling.rs` performs native-axis trilinear sampling, shear-
+  corrected virtual-grid sampling, slice rendering, and MIP accumulation.
+- `src/render/pipeline.rs` provides the public and capped render entry points
+  and samples displayed values for automatic windowing.
+- `src/render/png.rs` encodes deterministic 8-bit grayscale PNG bytes.
+
+### CLI and MCP
+
+- `src/cli.rs` parses commands, runs CLI operations, and writes JSON/PNG output.
+- `src/mcp.rs` defines shared MCP protocol/session types and public server entry
+  points.
+- `src/mcp/protocol.rs` handles JSON-RPC framing, responses, and base64 tool
+  payloads.
+- `src/mcp/server.rs` runs stdio transport, dispatches requests and tools, and
+  validates server limits.
+- `src/mcp/session.rs` manages root confinement, salted directory IDs, UID and
+  modality tokenization, directory fingerprints, and the volume cache.
+- `src/mcp/presentation.rs` formats tool schemas, render metadata, listings,
+  and privacy-filtered JSON.
+- `src/mcp/geometry.rs` maps between voxels, patient millimetres, rendered
+  image pixels, and region shapes.
+- `src/mcp/windows.rs` implements presets, automatic windowing, and per-view
+  window selection/caching.
+- `src/mcp/tools.rs` implements the read-only tools (`list_series`,
+  `list_studies`, `render_slice`, `render_mip`, `probe_voxel`,
+  `region_statistics`, `volume_extrema`, `line_profile`).
+- `src/mcp/args.rs`, `args_render.rs`, `args_probe.rs`, and `args_line.rs`
+  parse and validate tool arguments.
+
+## Data flow
+
+1. Files are parsed into `DicomImage` values with typed metadata and frames.
+2. Directory scans group images by series, split mixed series, validate
+   geometry, and assemble `Volume` values while recording skipped entries.
+3. Selected-series loading decodes only the frames needed by a request.
+4. Rendering maps canonical plane coordinates through native volume axes,
+   samples rescaled values, windows them, and optionally encodes PNG.
+5. CLI and MCP formatting expose the same library results; MCP additionally
+   applies privacy filtering, opaque directory IDs, and cache limits.
+
+## Invariants
+
+- Malformed or hostile input returns a typed error; it never panics.
+- Pixel and geometry data are never silently distorted: unrepresentable
+  geometry is refused, while missing slices, lossy compression, and gantry tilt
+  are reported as warnings.
+- Geometry is validated against patient coordinates while resampling remains on
+  native volume axes; slice positions are preserved rather than compressed.
+- Rendering is deterministic for the same input and dependency versions.
+- Memory, image dimension, file size, recursion depth, and cache usage are
+  bounded.
+- Tests generate synthetic DICOM bytes and cover parser, geometry, rendering,
+  CLI, and MCP behaviour. Detailed technical rules and trade-offs live in
+  `docs/decisions.md`.

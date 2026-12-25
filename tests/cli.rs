@@ -2,25 +2,13 @@ mod common;
 
 use std::io::Cursor;
 use std::path::Path;
-use std::process::{Command, Output};
 
+use common::cli::{dir_arg, voxel, voxel_with_env};
 use common::jpeg::{LosslessJpegSpec, encode_lossless_jpeg, jpeg_dicom_file};
 use common::*;
 use serde_json::{Value, json};
-
-fn voxel(args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_voxel"))
-        .args(args)
-        .output()
-        .expect("spawn voxel binary")
-}
-
 fn s(value: &str) -> String {
     value.to_string()
-}
-
-fn dir_arg(dir: &Path) -> String {
-    dir.to_str().expect("test temp path is UTF-8").to_string()
 }
 
 fn path_arg(path: &Path) -> String {
@@ -2043,4 +2031,53 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
                 .contains("gantry tilt")
         );
     }
+}
+
+#[test]
+fn cli_applies_total_volume_memory_budget() {
+    let dir = TempDir::new("cli_total_budget");
+    let uid = "1.2.3.7001.5";
+    let rows = 256usize;
+    let cols = 256usize;
+    for slice in 0..9usize {
+        let mut spec = ImageSpec::new(
+            uid,
+            rows as u16,
+            cols as u16,
+            vec![(slice % 200) as i32; rows * cols],
+        );
+        spec.ipp = [0.0, 0.0, slice as f64];
+        spec.slice_spacing_hint = Some(1.0);
+        dir.write(&format!("slice_{slice}.dcm"), &image_bytes(&spec));
+    }
+    let out = dir.path().join("mip.png");
+    let output = voxel_with_env(
+        &[
+            "mip".to_string(),
+            dir_arg(dir.path()),
+            "--series".to_string(),
+            uid.to_string(),
+            "--plane".to_string(),
+            "axial".to_string(),
+            "--window".to_string(),
+            "127.5,255".to_string(),
+            "--out".to_string(),
+            dir_arg(&out),
+        ],
+        "VOXEL_DECODE_MEMORY_MB",
+        "1",
+    );
+    assert!(
+        !output.status.success(),
+        "CLI must reject a multi-file volume exceeding the total memory budget"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(
+        stderr.contains("memory") && (stderr.contains("budget") || stderr.contains("limit")),
+        "budget error message: {stderr}"
+    );
+    assert!(
+        !out.exists(),
+        "failed CLI command must not create an output PNG"
+    );
 }

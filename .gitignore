@@ -1,9 +1,3 @@
-target/
+/target/
 *.log
 *.jsonl
-
-
-# Added by cargo
-
-/target
-run-fix.jsonl

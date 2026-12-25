@@ -1365,7 +1365,7 @@ fn dimension_description_label_uses_ps36_tag_0020_9421() {
 }
 
 #[test]
-fn review2_many_dimensions_split_cost_is_bounded() {
+fn many_dimensions_split_cost_is_bounded() {
     let syntax = TestSyntax::Explicit;
     let dimensions: Vec<(String, Tag, Option<Tag>)> = (0..128)
         .map(|index| (format!("dim{index}"), TAG_ACQUISITION_NUMBER, None))
@@ -1410,7 +1410,7 @@ fn review2_many_dimensions_split_cost_is_bounded() {
 }
 
 #[test]
-fn review2_shared_large_stack_id_is_not_copied_per_frame() {
+fn shared_large_stack_id_is_not_copied_per_frame() {
     let syntax = TestSyntax::Explicit;
     let mut spec = EnhancedSpec::new(syntax, "CT", 1, 1);
     spec.series_uid = "1.2.3.7001.sharedstack".to_string();
@@ -1446,7 +1446,7 @@ fn review2_shared_large_stack_id_is_not_copied_per_frame() {
 }
 
 #[test]
-fn review2_metadata_memory_budget_accounts_for_string_payloads() {
+fn metadata_memory_budget_accounts_for_string_payloads() {
     let syntax = TestSyntax::Explicit;
     let mut spec = EnhancedSpec::new(syntax, "CT", 1, 1);
     spec.series_uid = "1.2.3.7001.stringbudget".to_string();

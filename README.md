@@ -401,7 +401,7 @@ cargo test --release --offline --test perf -- --ignored --nocapture
 are parallelized with `std::thread::scope`, native-axis sampling positions are
 precomputed, and unselected series are not decoded. Output byte identity across
 planes/orientations is pinned in `tests/render_pin.rs` and CLI PNG pin tests.
-See `docs/decisions.md` D23–D26 for measurements and optimization details.
+See the performance and resource-bounds decisions in `docs/decisions.md`.
 
 ## What is not covered (honest limitations)
 

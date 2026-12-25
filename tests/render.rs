@@ -947,7 +947,7 @@ fn sheared_coronal_interpolates_along_columns_and_masks_background() {
 }
 
 #[test]
-fn review2_sheared_slice_index_range_covers_drift_axis_extent() {
+fn sheared_slice_index_range_covers_drift_axis_extent() {
     for (plane, drift_row, drift_col) in [(Plane::Coronal, 0.0, 0.5), (Plane::Sagittal, 0.5, 0.0)] {
         let rows = 2usize;
         let cols = 2usize;
