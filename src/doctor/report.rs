@@ -47,8 +47,8 @@ pub(crate) fn disclaimers(lang: Language, show_free_text: bool) -> Disclaimers {
         ),
         privacy: if show_free_text {
             text(
-                "Se muestran textos y nombres de archivo; los datos de identidad nunca se escriben.",
-                "Free text and file names are shown; identity values are never written.",
+                "Se muestran textos, nombres de archivo y UID tal como están en la copia: pueden contener el nombre u otros datos del paciente. No se escriben los campos de nombre, número y fecha de nacimiento.",
+                "Free text, file names and UIDs are shown as they are in the copy: they may contain the name or other data of the patient. The fields for name, ID and birth date are not written.",
             )
         } else {
             text(

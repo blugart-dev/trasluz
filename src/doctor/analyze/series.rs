@@ -14,6 +14,7 @@ use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
+use super::scan::{PreviewSource, frame_memory};
 
 /// Slice positions are written with few decimals and some scanners jitter by
 /// a few hundredths of a millimetre. Gaps this close to the nominal one, as a
@@ -171,7 +172,7 @@ pub(super) struct SeriesContext<'a> {
 pub(super) struct BuiltSeries {
     pub(super) role: Role,
     pub(super) report: SeriesReport,
-    pub(super) preview: Vec<(usize, usize)>,
+    pub(super) preview: PreviewSource,
 }
 
 fn classify_role(draft: &SeriesDraft, color: bool, slices: usize, only_secondary: bool) -> Role {
@@ -885,7 +886,7 @@ fn build_report(
         .collect();
     let blank = blank_slices.iter().filter(|blank| **blank).count();
     let lost = slices_with_lost_data(draft, &stack);
-    let mut issues = failure_issues(failed, lang);
+    let mut issues = failure_issues(failed, lang, privacy);
     issues.extend(lost_data_issue(lang, lost.len()));
     issues.extend(blank_issue(lang, stack.role, &blank_slices));
     issues.extend(nonstandard_issue(lang, draft, &files));
@@ -946,7 +947,7 @@ fn build_report(
     let mut compressions: Vec<String> = failed
         .iter()
         .filter(|record| record.kind == FailKind::UnsupportedCompression)
-        .filter_map(|record| record.compression(lang))
+        .filter_map(|record| record.compression(lang, privacy))
         .collect();
     compressions.sort_unstable();
     compressions.dedup();
@@ -1004,13 +1005,20 @@ fn build_report(
     BuiltSeries {
         role,
         report,
-        preview: slices_to_try(readable)
-            .into_iter()
-            .map(|slice| {
-                let (at, frame) = stack.slices[slice];
-                (draft.parsed[at].file_index, frame)
-            })
-            .collect(),
+        preview: PreviewSource {
+            slices: slices_to_try(readable)
+                .into_iter()
+                .map(|slice| {
+                    let (at, frame) = stack.slices[slice];
+                    (draft.parsed[at].file_index, frame)
+                })
+                .collect(),
+            memory: files
+                .iter()
+                .map(|&at| frame_memory(&draft.parsed[at].image))
+                .max()
+                .unwrap_or(0),
+        },
     }
 }
 

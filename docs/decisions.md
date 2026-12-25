@@ -404,16 +404,24 @@ by topic rather than by chronology.
   a notice, and the `unchecked` verdict if nothing opens.
 - Inputs:
   - Folders are walked in sorted order without following links or junctions.
-    A `DICOMDIR` as input means its folder.
+    A `DICOMDIR` as input means its folder, also when deciding where the
+    report may be saved. On Windows the folder is opened in its verbatim form:
+    names such as `NUL` or `IM0030.` are ordinary files on a disc.
   - ZIP files are read from disk entry by entry. The whole central directory is
     walked, not the number of entries it claims, so nothing is skipped in
     silence. Limits: 100,000 entries, 512 MiB per file, and 2 GiB or 20 times
     the archive in total. Entries that share bytes are refused. Finding out
     what an entry is never reads more than 64 KiB of it.
 - Work:
-  - Every file is read once and every frame decoded, on all cores. A gate
-    bounds the bytes held by all workers together (512 MiB, or the decode
-    budget if lower); an item larger than that is processed alone.
+  - Every file is read once and every frame decoded, on all cores. Two gates
+    bound what all workers hold together: 256 MiB of files and 768 MiB for
+    decoding, or the decode budget if lower. An item larger than that is
+    processed alone. Decoding counts the measured working memory, not only the
+    pixels: 12 bytes per sample in JPEG 2000, 8 in the other codecs, 2 without
+    compression.
+  - Images that grow over 100 times when decoded are nearly flat. Those of one
+    check are decoded up to 2 GiB; the rest are reported as too large to
+    check, a notice. It keeps a tiny file from taking minutes.
 - Findings:
   - What a non-DICOM file should have been is decided from its name, its first
     132 bytes, the `DICOMDIR` and its neighbours (`analyze/files.rs`). With an
@@ -431,6 +439,8 @@ by topic rather than by chronology.
     some machines label their main scan that way.
   - One differing identity field may be a spelling or a hospital number; two
     are another person. Only names of fields are reported.
+  - A name with all the words of the other ("García", "García López") may be
+    the same person, unless the birth date says otherwise: a notice.
   - Names are read in the character set of the file (0008,0005). Bytes that are
     valid UTF-8 are UTF-8 whatever it says, and Latin-1 is assumed when it says
     nothing: both mistakes are common, and dropping the name made two people
@@ -479,8 +489,13 @@ by topic rather than by chronology.
 - Previews: the middle slice, then others, until one shows contrast; the
   file's window, or percentiles if that shows nothing. No picture is better
   than a black square.
-- Privacy: the MCP allow-list applies: no descriptions, file names, paths or
-  invalid UIDs unless `--show-free-text`; identity values never.
+- Privacy: the MCP allow-list applies: no descriptions, file names or paths
+  unless `--show-free-text`; the identity fields never, but free text may
+  repeat them, and the report says so.
+  - Some machines write the patient's number inside UIDs. The command replaces
+    them (`uids_replaced` in the JSON) and the HTML leaves them out. The MCP
+    tool keeps the valid ones: `list_series` shows them and the other tools
+    ask for them.
 - `schema_version` 2 of the JSON adds `verdict_code`, `status_code`,
   `role_code`, issue `code` and `severity`, `what_to_do` and `how_to_view`.
 - MCP:

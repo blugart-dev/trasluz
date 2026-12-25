@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::doctor::{
-    DoctorOptions, DoctorReport, InputProblem, Language, diagnose_path, explain_error,
+    DoctorOptions, DoctorReport, InputProblem, Language, copy_root, diagnose_path, explain_error,
     render_html_report, to_json,
 };
 use crate::error::Error;
@@ -182,6 +182,7 @@ fn write_to(path: &Path, text: &str) -> io::Result<()> {
 
 /// Whether something created at `folder` would end up on the copy.
 fn is_on_copy(folder: &Path, input: &Path) -> io::Result<bool> {
+    let input = copy_root(input);
     let existing = folder.ancestors().find(|parent| parent.exists());
     let existing = fs::canonicalize(existing.ok_or(ErrorKind::NotFound)?)?;
     Ok(existing.starts_with(fs::canonicalize(input)?))

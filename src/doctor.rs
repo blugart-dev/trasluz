@@ -21,6 +21,7 @@ mod text;
 mod thumbnail;
 mod zip;
 
+pub(crate) use media::copy_root;
 pub use problem::{InputProblem, explain_error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,9 @@ impl Language {
 pub struct DoctorOptions {
     pub lang: Language,
     pub show_free_text: bool,
+    /// Study and series UIDs as they are, to use them in other tools. Some
+    /// machines write the patient's number inside.
+    pub show_uids: bool,
     pub salt: u64,
     pub(crate) progress: bool,
 }
@@ -68,6 +72,7 @@ impl DoctorOptions {
         Self {
             lang,
             show_free_text,
+            show_uids: show_free_text,
             salt: fresh_salt(),
             progress: false,
         }
@@ -204,6 +209,7 @@ fn fresh_salt() -> u64 {
 #[derive(Debug, Clone)]
 pub(crate) struct Privacy {
     pub(crate) show_free_text: bool,
+    pub(crate) show_uids: bool,
     salt: u64,
 }
 
@@ -211,6 +217,7 @@ impl Privacy {
     pub(crate) fn new(options: &DoctorOptions) -> Self {
         Self {
             show_free_text: options.show_free_text,
+            show_uids: options.show_uids,
             salt: options.salt,
         }
     }
@@ -225,7 +232,7 @@ impl Privacy {
     }
 
     pub(crate) fn uid(&self, raw: &str) -> String {
-        if self.show_free_text || crate::mcp::privacy_valid_uid(raw) {
+        if self.show_free_text || self.show_uids && crate::mcp::privacy_valid_uid(raw) {
             return raw.to_string();
         }
         format!("2.25.{}", self.salted_hash(b"doctor-uid:", raw.as_bytes()))
@@ -459,6 +466,9 @@ pub struct Disclaimers {
 pub struct DoctorReport {
     pub tool: String,
     pub schema_version: u32,
+    /// Whether the UIDs are not those of the files, but only tell studies and
+    /// series apart within this report.
+    pub uids_replaced: bool,
     pub language: String,
     pub verdict: String,
     pub verdict_level: String,

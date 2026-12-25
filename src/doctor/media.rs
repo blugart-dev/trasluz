@@ -141,6 +141,14 @@ impl MediaInput {
             .map(with_file_header)
     }
 
+    /// Bytes that the file takes up in the copy.
+    pub(crate) fn stored_size(&self, file: &MediaFile) -> usize {
+        match (&file.source, &self.zip) {
+            (FileSource::Zip(index), Some(zip)) => zip.entries[*index].compressed_size as usize,
+            _ => self.size(file),
+        }
+    }
+
     /// Size of the file's content, for memory planning.
     pub(crate) fn size(&self, file: &MediaFile) -> usize {
         match &file.source {
@@ -246,7 +254,32 @@ fn walk_folder(
     Ok(())
 }
 
+/// The folder to check when what is given is the index of a disc.
+pub(crate) fn copy_root(path: &Path) -> &Path {
+    let is_index = path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("DICOMDIR"));
+    match path.parent() {
+        Some(folder) if is_index && path.is_file() => {
+            if folder.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                folder
+            }
+        }
+        _ => path,
+    }
+}
+
 fn open_folder(root: &Path) -> Result<MediaInput, Error> {
+    // In its `\\?\` form Windows opens every name as it is, also `NUL` and
+    // those that end in a dot or a space.
+    let verbatim = if cfg!(windows) {
+        fs::canonicalize(root).ok()
+    } else {
+        None
+    };
+    let root = verbatim.as_deref().unwrap_or(root);
     let mut files = Vec::new();
     let mut problems = Vec::new();
     walk_folder(root, "", 0, &mut files, &mut problems)?;
@@ -308,13 +341,9 @@ pub(crate) fn open_media(path: &Path) -> Result<MediaInput, Error> {
     if !metadata.is_file() {
         return input_problem(InputProblem::NotAStudy);
     }
-    if path
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("DICOMDIR"))
-    {
-        // The index of a disc: check the disc.
-        let folder = path.parent().filter(|parent| parent != &Path::new(""));
-        return open_folder(folder.unwrap_or(Path::new(".")));
+    let root = copy_root(path);
+    if root != path {
+        return open_folder(root);
     }
     let extension = path
         .extension()

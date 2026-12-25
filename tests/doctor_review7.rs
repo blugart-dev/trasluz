@@ -746,3 +746,106 @@ fn zeros_after_the_pixels_are_padding() {
     });
     assert_healthy(&doctor(dir.path()));
 }
+
+// Minor findings.
+
+/// A study of one series whose person is this one.
+fn write_person(dir: &TempDir, study: usize, name: &str, id: &str, born: &str) {
+    for number in 0..3 {
+        let mut spec = slice(8, 8, number);
+        spec.series_uid = format!("1.2.3.71{study}.1");
+        spec.extra_elements.clear();
+        add_text(&mut spec, TAG_STUDY_UID, "UI", &format!("1.2.3.71{study}"));
+        add_text(&mut spec, TAG_PATIENT_NAME, "PN", name);
+        add_text(&mut spec, TAG_PATIENT_ID, "LO", id);
+        add_text(&mut spec, TAG_PATIENT_BIRTH_DATE, "DA", born);
+        dir.write(&format!("{study}/IM{number}"), &image_bytes(&spec));
+    }
+}
+
+#[test]
+fn a_shorter_name_is_not_another_patient() {
+    for (a, b, expected) in [
+        (("GARCIA^ANA", "", ""), "notice identity_unclear"),
+        (("GARCIA^ANA", "2", ""), "notice identity_unclear"),
+        (("GARCIA^ANA", "2", "19800101"), "notice identity_unclear"),
+        (("GARCIA^ANA", "", "19500101"), "defect multiple_patients"),
+        (("GARCIA^EVA", "", ""), "defect multiple_patients"),
+        (("GARCIA^EVA", "2", "19800101"), "defect multiple_patients"),
+    ]
+    .map(|(other, expected)| (("GARCIA LOPEZ^ANA", "1", "19800101"), other, expected))
+    {
+        let dir = TempDir::new("doctor-review7-short-name");
+        // What one of the two does not say is compared with nothing.
+        let first = if b.1.is_empty() { "" } else { a.1 };
+        let born = if b.2.is_empty() { "" } else { a.2 };
+        write_person(&dir, 0, a.0, first, born);
+        write_person(&dir, 1, b.0, b.1, b.2);
+        assert_eq!(problems(&doctor(dir.path())), [expected], "{b:?}");
+    }
+}
+
+#[test]
+fn numbers_inside_identifiers_are_not_shown() {
+    const DOCUMENT: &str = "12345678";
+    let dir = TempDir::new("doctor-review7-uid");
+    for number in 0..4 {
+        let mut spec = slice(8, 8, number);
+        spec.series_uid = format!("1.2.840.{DOCUMENT}.2");
+        spec.extra_elements.clear();
+        let study = format!("1.2.840.{DOCUMENT}.1");
+        add_text(&mut spec, TAG_STUDY_UID, "UI", &study);
+        let bytes = image_bytes(&spec);
+        let bytes = if number == 3 {
+            // An unknown compression.
+            let syntax = format!("1.2.840.{DOCUMENT}.3");
+            let data_set = &bytes[file_meta(spec.syntax.transfer_syntax_uid()).len()..];
+            [&file_meta(&syntax), data_set].concat()
+        } else {
+            bytes
+        };
+        dir.write(&format!("IM{number}"), &bytes);
+    }
+    let html = dir.path().with_extension("review7-uid.html");
+    for (extra, shown) in [(None, false), (Some("--show-free-text"), true)] {
+        let mut args = vec!["doctor".to_string(), dir_arg(dir.path())];
+        args.extend(["--out".to_string(), dir_arg(&html)]);
+        args.extend(extra.map(str::to_string));
+        let output = voxel(&args);
+        let page = std::fs::read_to_string(&html).unwrap();
+        let _ = std::fs::remove_file(&html);
+        let json = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(json.contains(DOCUMENT), shown, "{json}");
+        assert_eq!(page.contains(DOCUMENT), shown, "{extra:?}");
+        assert_eq!(page.contains("UID"), shown, "{extra:?}");
+    }
+}
+
+#[test]
+fn showing_texts_does_not_promise_to_hide_the_name() {
+    let dir = TempDir::new("doctor-review7-promise");
+    dir.write("IM1", &image_bytes(&slice(8, 8, 0)));
+    let json = doctor_with(dir.path(), &["--show-free-text"]);
+    let promise = json["disclaimers"]["privacy"].as_str().unwrap();
+    assert!(promise.contains("pueden contener el nombre"), "{promise}");
+    assert!(!promise.contains("nunca"), "{promise}");
+}
+
+/// Names that Windows programs cannot open in the usual way.
+#[cfg(windows)]
+#[test]
+fn files_with_names_that_windows_reserves_are_read() {
+    let dir = TempDir::new("doctor-review7-names-windows");
+    let verbatim = std::fs::canonicalize(dir.path()).unwrap();
+    let names = ["IM0001", "NUL", "IM0003.", "IM0004 "];
+    for (number, name) in names.into_iter().enumerate() {
+        let bytes = image_bytes(&slice(8, 8, number));
+        std::fs::write(verbatim.join(name), bytes).unwrap();
+    }
+    let json = doctor(dir.path());
+    for name in names {
+        std::fs::remove_file(verbatim.join(name)).unwrap();
+    }
+    assert_healthy(&json);
+    assert_eq!(json["summary"]["open_image_count"], 4);
+}

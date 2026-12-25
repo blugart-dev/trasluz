@@ -71,6 +71,17 @@ pub(super) fn file_issue(
     }
 }
 
+/// Whether this can only be a compression of the DICOM standard, newer than
+/// this program. Others could hold any number.
+fn is_standard_syntax(uid: &str) -> bool {
+    uid.strip_prefix("1.2.840.10008.1.2.").is_some_and(|rest| {
+        rest.len() <= 7
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    })
+}
+
 impl FailedRecord {
     pub(super) fn of_kind(file_index: usize, kind: FailKind) -> Self {
         Self {
@@ -111,13 +122,13 @@ impl FailedRecord {
         }
     }
 
-    pub(super) fn compression(&self, lang: Language) -> Option<String> {
+    pub(super) fn compression(&self, lang: Language, privacy: &Privacy) -> Option<String> {
         let uid = self.summary.transfer_syntax_uid.as_deref()?;
         if let Some(name) = compression_name_for_uid(uid, lang) {
             return Some(name.to_string());
         }
         (self.kind == FailKind::UnsupportedCompression).then(|| {
-            if crate::mcp::privacy_valid_uid(uid) {
+            if privacy.show_free_text || is_standard_syntax(uid) {
                 uid.to_string()
             } else {
                 lang.pick("desconocida", "unknown").to_string()
@@ -147,14 +158,18 @@ impl FailedRecord {
             }
         };
         FileIssue {
-            compression: self.compression(lang),
+            compression: self.compression(lang, privacy),
             ..file_issue(lang, privacy, self.file_index, key, message)
         }
     }
 }
 
 /// One issue per kind of failure, whatever the number of files.
-pub(super) fn failure_issues(failed: &[FailedRecord], lang: Language) -> Vec<Issue> {
+pub(super) fn failure_issues(
+    failed: &[FailedRecord],
+    lang: Language,
+    privacy: &Privacy,
+) -> Vec<Issue> {
     let count = |kind| failed.iter().filter(|record| record.kind == kind).count();
     let mut issues = Vec::new();
     let mut push = |code: &'static str, severity, n: usize, es, en| {
@@ -230,13 +245,13 @@ pub(super) fn failure_issues(failed: &[FailedRecord], lang: Language) -> Vec<Iss
     let names: BTreeSet<String> = failed
         .iter()
         .filter(|record| record.kind == FailKind::UnsupportedCompression)
-        .filter_map(|record| record.compression(lang))
+        .filter_map(|record| record.compression(lang, privacy))
         .collect();
     for name in names {
         let n = failed
             .iter()
             .filter(|record| record.kind == FailKind::UnsupportedCompression)
-            .filter(|record| record.compression(lang).as_ref() == Some(&name))
+            .filter(|record| record.compression(lang, privacy).as_ref() == Some(&name))
             .count();
         let message = sentence(
             lang,

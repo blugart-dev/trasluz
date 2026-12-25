@@ -24,6 +24,8 @@ impl McpServer {
         let path = self.resolve_input_path(&directory)?;
         let mut options = DoctorOptions::new(lang, self.show_free_text);
         options.salt = self.salt;
+        // `list_series` shows them too, and the other tools ask for them.
+        options.show_uids = true;
         let report = diagnose_path(&path, &options).map_err(|err| {
             if self.show_free_text {
                 return err.to_string();

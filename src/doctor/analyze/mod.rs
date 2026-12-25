@@ -28,7 +28,7 @@ use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
-use scan::{Content, previews, scan_files};
+use scan::{Content, PreviewSource, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
 
 /// ZIP files inside the copy that are opened to see what they hold.
@@ -252,7 +252,7 @@ fn build_study(
     uid: Option<&str>,
     draft: &StudyDraft,
     shared: &BTreeSet<&str>,
-) -> (StudyReport, Vec<Vec<(usize, usize)>>) {
+) -> (StudyReport, Vec<PreviewSource>) {
     let (lang, privacy) = (context.lang, context.privacy);
     let mut built = Vec::new();
     let only_secondary = !draft.series.values().any(SeriesDraft::is_original_stack);
@@ -293,7 +293,7 @@ fn build_study(
     let mut issues: Vec<Issue> = identity_issue(&draft.identities, lang)
         .into_iter()
         .collect();
-    issues.extend(failure_issues(&draft.orphans, lang));
+    issues.extend(failure_issues(&draft.orphans, lang, privacy));
     let inconsistent = draft.identities.worst() != Match::Same;
     let usable = series.iter().any(|series| series.usable);
     let status = Status::new(
@@ -396,11 +396,7 @@ fn number_and_recommend(studies: &mut [StudyReport]) -> Vec<String> {
         .collect()
 }
 
-fn add_previews(
-    media: &MediaInput,
-    studies: &mut [StudyReport],
-    candidates: &[Vec<(usize, usize)>],
-) {
+fn add_previews(media: &MediaInput, studies: &mut [StudyReport], candidates: &[PreviewSource]) {
     let max_side = if candidates.len() > MANY_SERIES {
         96
     } else {
@@ -461,8 +457,9 @@ fn copy_issues(
     unknown: &[FailedRecord],
     objects: usize,
     lang: Language,
+    privacy: &Privacy,
 ) -> Vec<Issue> {
-    let mut issues = failure_issues(unknown, lang);
+    let mut issues = failure_issues(unknown, lang, privacy);
     // Within one study it is said there; here, only between studies.
     let mut everyone = Identities::default();
     for study in studies.values() {
@@ -569,7 +566,7 @@ pub(crate) fn analyze_media(
 
     let (studies, unknown) = group(images, failed, &object_records);
     let mut issues = media_issues.clone();
-    issues.extend(copy_issues(&studies, &unknown, objects, lang));
+    issues.extend(copy_issues(&studies, &unknown, objects, lang, &privacy));
     let mut seen = BTreeSet::new();
     let shared: BTreeSet<&str> = studies
         .values()
@@ -640,6 +637,7 @@ pub(crate) fn analyze_media(
     DoctorReport {
         tool: "voxel-doctor".to_string(),
         schema_version: 2,
+        uids_replaced: !privacy.show_uids,
         language: lang.code().to_string(),
         verdict_level: level.clone(),
         verdict_code: status,

@@ -93,6 +93,14 @@ fn script(name: &str) -> Script {
     }
 }
 
+/// Whether one name has all the words of the other, as when a hospital
+/// leaves out the second surname.
+fn extends(a: &str, b: &str) -> bool {
+    let words = |name: &str| -> BTreeSet<String> { name.split(' ').map(String::from).collect() };
+    let (a, b) = (words(a), words(b));
+    a.is_subset(&b) || b.is_subset(&a)
+}
+
 fn differ(a: &Option<String>, b: &Option<String>) -> Option<bool> {
     Some(a.as_ref()? != b.as_ref()?)
 }
@@ -107,17 +115,22 @@ impl Person {
     }
 
     pub(super) fn compare(&self, other: &Self) -> Match {
-        let mut name = differ(&self.name, &other.name);
-        // "Wang" and its Chinese form cannot be told equal or different.
-        let incomparable = matches!(
-            (&self.name, &other.name),
-            (Some(a), Some(b)) if script(a) != script(b)
-        );
-        if incomparable {
-            name = None;
-        }
+        let name = differ(&self.name, &other.name);
         let id = differ(&self.id, &other.id);
         let birth = differ(&self.birth_date, &other.birth_date);
+        if let (Some(a), Some(b), Some(true)) = (&self.name, &other.name, name) {
+            // "Wang" and its Chinese form cannot be told equal or different.
+            let incomparable = script(a) != script(b);
+            if incomparable || extends(a, b) {
+                // It may be one person, unless something else says otherwise.
+                return match (id, birth) {
+                    (Some(false), Some(false)) if incomparable => Match::Same,
+                    (Some(false), _) => Match::Unclear,
+                    (_, Some(true)) => Match::Different,
+                    _ => Match::Unclear,
+                };
+            }
+        }
         let differing = [name, id, birth]
             .iter()
             .filter(|field| **field == Some(true))
@@ -127,7 +140,6 @@ impl Person {
             .filter(|field| **field == Some(false))
             .count();
         match (differing, agreeing) {
-            (0 | 1, 0 | 1) if incomparable => Match::Unclear,
             (0, _) => Match::Same,
             // Each hospital has its own patient numbers.
             (1, 2) if id == Some(true) => Match::Same,
@@ -236,6 +248,10 @@ mod tests {
             ("García López^Ana", "HOSP-9", "19800101", Match::Same),
             ("Garci\u{301}a Lo\u{301}pez^Ana", "123", "", Match::Same),
             ("García^Ana", "123", "19800101", Match::Unclear),
+            ("García^Ana", "", "", Match::Unclear),
+            ("García^Ana", "456", "19800101", Match::Unclear),
+            ("García^Ana", "456", "19700101", Match::Different),
+            ("García^Eva", "", "", Match::Different),
             ("García López^Ana", "123", "19810101", Match::Unclear),
             ("Pérez^Luis", "456", "19800101", Match::Different),
             ("Pérez^Luis", "123", "19700101", Match::Different),

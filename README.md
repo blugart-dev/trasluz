@@ -233,15 +233,15 @@ series first and the rest folded. Previews come from the middle slice, or
 another if that one shows nothing. It is not a medical device and gives no
 medical interpretation; the JSON always says that completeness is unknown.
 
-Privacy defaults match the MCP server's allow-list: descriptions, file names,
-paths, raw DICOMDIR references, invalid UIDs/modalities and raw parser details
-are omitted by default; valid DICOM UIDs/modality codes and allow-listed body
-parts remain visible in the collapsed technical details (body parts are shown
-with plain-language names). Patient identity values are never emitted, even with
-`--show-free-text` (aliases `--expose-free-text`, `--allow-free-text`,
+By default the report omits descriptions, file names, paths, raw DICOMDIR
+references, UIDs (which may contain a patient number; the JSON has replacements
+and says so in `uids_replaced`), invalid modalities and raw parser details.
+Modality codes and allow-listed body parts remain visible (body parts are shown
+with plain-language names). The name, ID and birth date fields are never
+emitted, even with `--show-free-text` (aliases `--expose-free-text`, `--allow-free-text`,
 `--include-free-text`, `--free-text`, `--show-real-text`,
-`--show-private-text`, `--show-paths`), which shows the other free text and
-paths. Thumbnails are rendered from pixels and may contain burned-in text.
+`--show-private-text`, `--show-paths`), which shows the other free text,
+paths and UIDs as they are: these may repeat the name. Thumbnails are rendered from pixels and may contain burned-in text.
 
 ## MCP server (AI agents)
 

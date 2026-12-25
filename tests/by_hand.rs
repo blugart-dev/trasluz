@@ -105,7 +105,11 @@ fn the_report_is_never_written_on_the_copy() {
     // The user folder is inside what is being checked.
     let (_, said) = run(&media, &[media.path().to_str().unwrap()], "");
     assert_eq!(files_under(media.path()), before, "{said}");
-    // It went to the temporary folder instead; leave nothing behind.
+    remove_temporary_report(&said);
+}
+
+/// The report went to a temporary folder: leave nothing behind.
+fn remove_temporary_report(said: &str) {
     let saved = said
         .lines()
         .map(str::trim)
@@ -154,4 +158,16 @@ fn mistakes_are_explained_in_the_chosen_language() {
         assert!(!said.contains("error:"), "{args:?}: {said}");
     }
     assert!(files_under(home.path()).is_empty());
+}
+
+#[test]
+fn dropping_the_index_of_a_disc_does_not_write_on_it_either() {
+    let media = TempDir::new("hand-index");
+    study(&media);
+    media.write("DICOMDIR", &dicomdir_bytes(&[]));
+    let before = files_under(media.path());
+    let index = media.path().join("DICOMDIR");
+    let (_, said) = run(&media, &[index.to_str().unwrap()], "");
+    assert_eq!(files_under(media.path()), before, "{said}");
+    remove_temporary_report(&said);
 }

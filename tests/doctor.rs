@@ -453,7 +453,7 @@ fn doctor_recommends_clean_3d_and_reports_spacing_and_duplicates() {
     dup_spec2.ipp = [0.0, 0.0, 1.0];
     dir.write("dup_c.dcm", &image_bytes(&dup_spec2));
 
-    let (json, _, output) = doctor(dir.path(), &["--lang", "en"]);
+    let (json, _, output) = doctor(dir.path(), &["--lang", "en", "--show-free-text"]);
     assert!(
         output.status.success(),
         "stderr: {}",

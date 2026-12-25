@@ -413,9 +413,11 @@ impl Page {
             });
         }
         for study in &report.studies {
-            if let Some(uid) = &study.uid {
-                self.element("p", &format!("{} · UID {uid}", study.what_it_is));
+            let mut title = study.what_it_is.clone();
+            if let Some(uid) = study.uid.as_ref().filter(|_| !report.uids_replaced) {
+                title.push_str(&format!(" · UID {uid}"));
             }
+            self.element("p", &title);
             self.file_issues(&study.file_issues);
             self.raw("<ul>");
             for series in &study.series {
@@ -429,7 +431,9 @@ impl Page {
                 if let Some([slice, row, col]) = series.spacing_mm {
                     facts.push(format!("{col:.3}×{row:.3}×{slice:.3} mm"));
                 }
-                facts.push(format!("UID {}", series.uid));
+                if !report.uids_replaced {
+                    facts.push(format!("UID {}", series.uid));
+                }
                 self.raw("<li>");
                 self.raw(&esc(&facts.join(" · ")));
                 self.file_issues(&series.file_issues);
