@@ -1,6 +1,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::doctor::{InputProblem, Language};
+
 /// Public error type for parsing, assembly, rendering, and CLI operations.
 #[derive(Debug)]
 pub enum Error {
@@ -18,6 +20,10 @@ pub enum Error {
     Geometry(String),
     Render(String),
     Usage(String),
+    /// An input the study check cannot start with.
+    Input(InputProblem),
+    /// A finished sentence in the user's language, shown as it is.
+    Localized(String),
 }
 
 impl Error {
@@ -40,6 +46,8 @@ impl fmt::Display for Error {
             Error::Geometry(message) => write!(f, "geometry error: {message}"),
             Error::Render(message) => write!(f, "render error: {message}"),
             Error::Usage(message) => write!(f, "usage error: {message}"),
+            Error::Input(problem) => f.write_str(problem.message(Language::En)),
+            Error::Localized(message) => f.write_str(message),
         }
     }
 }

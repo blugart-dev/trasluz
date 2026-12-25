@@ -236,6 +236,13 @@ pub(super) fn decode_ds_list(
     Ok(values)
 }
 
+/// An element without a value says the same as an absent one.
+pub(super) fn is_blank(value: &[u8]) -> bool {
+    value
+        .iter()
+        .all(|byte| *byte == 0 || byte.is_ascii_whitespace())
+}
+
 pub(super) fn decode_optional_ds(value: &[u8], name: &str) -> Result<Option<f64>, Error> {
     let text =
         std::str::from_utf8(value).map_err(|_| parse_error(format!("{name} is not valid text")))?;

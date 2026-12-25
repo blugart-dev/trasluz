@@ -82,10 +82,21 @@ fn build_palette(fields: &RawFields) -> Result<PaletteColorLut, Error> {
     })
 }
 
+/// Whether an image must say where it lies in the patient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Geometry {
+    /// Grayscale images without position, orientation or spacing are errors.
+    Required,
+    /// Read the picture only; `has_geometry` is false. For radiographs and
+    /// other images that are complete without a position.
+    Ignored,
+}
+
 pub(super) fn validate_image_fields(
     transfer_syntax: TransferSyntax,
     fields: RawFields,
     validate_payload_structure: bool,
+    geometry: Geometry,
     memory_budget_bytes: usize,
     data: &[u8],
 ) -> Result<ValidatedImage, Error> {
@@ -566,16 +577,22 @@ pub(super) fn validate_image_fields(
     let mut logical_cols = cols;
     let mut logical_number_of_frames = number_of_frames;
     let mut mosaic = None;
-    let has_geometry = !is_color
-        || (fields.pixel_spacing.is_some()
-            && fields.image_position.is_some()
-            && fields.image_orientation.is_some());
+    let ignore_geometry = geometry == Geometry::Ignored;
+    let may_lack_geometry = is_color || ignore_geometry;
+    let has_geometry = !ignore_geometry
+        && (!is_color
+            || (fields.pixel_spacing.is_some()
+                && fields.image_position.is_some()
+                && fields.image_orientation.is_some()));
     let frame_metadata = if has_functional_groups {
-        resolve_enhanced_frames(&fields, number_of_frames, is_color)?
+        resolve_enhanced_frames(&fields, number_of_frames, may_lack_geometry)?
     } else {
-        let template =
-            frame_metadata_from_group(&top_level_functional_group(&fields), None, is_color)?;
-        let detected_mosaic = if is_color {
+        let template = frame_metadata_from_group(
+            &top_level_functional_group(&fields),
+            None,
+            may_lack_geometry,
+        )?;
+        let detected_mosaic = if may_lack_geometry {
             None
         } else {
             detect_mosaic(&fields, rows, cols, number_of_frames, &template)?

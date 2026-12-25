@@ -410,7 +410,7 @@ fn qcc_before_qcd_overrides_the_default_quantization() {
     let (stream, raw) = fixture("10_lossy97_64.j2k");
     let rebuilt = rewrite_main_qcd(&stream, |payload| {
         let mut other = vec![payload[0]];
-        for pair in payload[1..].chunks_exact(2) {
+        for pair in payload[1..].as_chunks::<2>().0 {
             let value = u16::from_be_bytes([pair[0], pair[1]]) ^ 0x0400;
             other.extend_from_slice(&value.to_be_bytes());
         }

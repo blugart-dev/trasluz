@@ -152,7 +152,7 @@ fn big_endian_8bit_bytes(
             logical.push(0);
         }
         let mut swapped = Vec::with_capacity(logical.len());
-        for pair in logical.chunks_exact(2) {
+        for pair in logical.as_chunks::<2>().0 {
             swapped.push(pair[1]);
             swapped.push(pair[0]);
         }

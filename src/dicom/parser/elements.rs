@@ -293,6 +293,9 @@ pub(super) fn parse_defined_element(
         }
         TAG_PIXEL_SPACING => {
             expect_vr(header, &[*b"DS"])?;
+            if is_blank(value) {
+                return Ok(());
+            }
             let values = decode_ds_list(value, 2, "PixelSpacing")?;
             RawFields::set(
                 &mut fields.pixel_spacing,
@@ -303,6 +306,9 @@ pub(super) fn parse_defined_element(
         }
         TAG_IPP => {
             expect_vr(header, &[*b"DS"])?;
+            if is_blank(value) {
+                return Ok(());
+            }
             let values = decode_ds_list(value, 3, "ImagePositionPatient")?;
             RawFields::set(
                 &mut fields.image_position,
@@ -313,6 +319,9 @@ pub(super) fn parse_defined_element(
         }
         TAG_IOP => {
             expect_vr(header, &[*b"DS"])?;
+            if is_blank(value) {
+                return Ok(());
+            }
             let values = decode_ds_list(value, 6, "ImageOrientationPatient")?;
             RawFields::set(
                 &mut fields.image_orientation,

@@ -192,13 +192,18 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
     let series = study["series"].as_array().expect("series");
     assert!(series.len() >= 5, "series: {series:?}");
 
-    let primary_missing_or_dup = series.iter().any(|entry| {
-        entry["missing_slices"].as_u64().unwrap_or(0) > 0
-            || entry["duplicate_slices"].as_u64().unwrap_or(0) > 0
-    });
+    // Two different images at one position: readable, but not a 3D series.
+    let unordered = series
+        .iter()
+        .find(|entry| entry["role"] == "Images without 3D order")
+        .unwrap_or_else(|| panic!("ambiguous series missing: {series:?}"));
+    assert_eq!(unordered["use_for_3d"], false);
+    assert_eq!(unordered["images_without_geometry"], 0);
     assert!(
-        primary_missing_or_dup,
-        "expected missing/duplicate signals: {series:?}"
+        unordered["issues"][1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("same position")
     );
     assert!(
         series
@@ -264,8 +269,8 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
         request.to_lowercase().contains("corrupt") || request.to_lowercase().contains("truncated"),
         "{request}"
     );
-    assert!(request.to_lowercase().contains("jpeg 2000"), "{request}");
-    assert!(request.to_lowercase().contains("completeness"), "{request}");
+    // A format voxel cannot read is not the clinic's fault.
+    assert!(!request.to_lowercase().contains("jpeg 2000"), "{request}");
     assert!(
         !request.contains("DOE") && !request.contains("OTHER"),
         "{request}"
@@ -506,7 +511,8 @@ fn doctor_recommends_clean_3d_and_reports_spacing_and_duplicates() {
     let request = json["request_text"].as_str().unwrap().to_lowercase();
     assert!(request.contains("missing"), "{request}");
     assert!(request.contains("irregular"), "{request}");
-    assert!(request.contains("duplicate"), "{request}");
+    // An identical duplicate does no harm.
+    assert!(!request.contains("duplicate"), "{request}");
 }
 
 #[test]
@@ -667,10 +673,12 @@ fn doctor_reports_dicomdir_missing_unreferenced_and_missing_geometry() {
         .iter()
         .find(|entry| entry["images_without_geometry"].as_u64().unwrap_or(0) > 0)
         .expect("no-geometry series");
-    assert_eq!(no_geom_series["usable"], false);
+    // It can be viewed, though not used in 3D.
+    assert_eq!(no_geom_series["usable"], true);
+    assert_eq!(no_geom_series["use_for_3d"], false);
     assert_eq!(no_geom_series["geometry_available"], false);
     assert!(
-        no_geom_series["usable_reason"]
+        no_geom_series["issues"][0]["message"]
             .as_str()
             .unwrap_or("")
             .to_lowercase()
@@ -694,7 +702,7 @@ fn doctor_reports_dicomdir_missing_unreferenced_and_missing_geometry() {
 #[test]
 fn doctor_mcp_tool_matches_health_check_and_privacy() {
     let root = TempDir::new("doctor-mcp");
-    let mut good = ImageSpec::new("1.2.3.50.1", 1, 1, vec![1]);
+    let mut good = ImageSpec::new("1.2.3.50.1", 2, 2, vec![1, 2, 3, 4]);
     good.ipp = [0.0, 0.0, 0.0];
     tag_study_and_identity(
         &mut good,
@@ -727,13 +735,8 @@ fn doctor_mcp_tool_matches_health_check_and_privacy() {
     assert_eq!(payload["language"], "en");
     assert_eq!(payload["completeness"], "unknown");
     assert_eq!(payload["studies"].as_array().unwrap().len(), 1, "{payload}");
-    assert!(
-        payload["request_text"]
-            .as_str()
-            .unwrap_or("")
-            .to_lowercase()
-            .contains("study")
-    );
+    assert_eq!(payload["verdict_code"], "ok", "{payload}");
+    assert_eq!(payload["request_text"], "");
     assert!(
         payload["html_report"]
             .as_str()

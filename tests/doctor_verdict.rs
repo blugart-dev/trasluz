@@ -12,7 +12,7 @@ fn s(value: &str) -> String {
 }
 
 fn ct_chest_spec(uid: &str, study: &str, z: f64) -> ImageSpec {
-    let mut spec = ImageSpec::new(uid, 4, 4, vec![10; 16]);
+    let mut spec = ImageSpec::new(uid, 4, 4, (0..16).map(|p| p * 20).collect());
     spec.modality = "CT".to_string();
     spec.ipp = [0.0, 0.0, z];
     tag_study_and_identity(
@@ -65,10 +65,9 @@ fn doctor_one_bad_file_is_usable_with_problems_spanish_phone_report() {
     let json_text = stdout.to_lowercase();
     let html_lower = html.to_lowercase();
     let verdict = json["verdict"].as_str().expect("verdict sentence");
-    assert!(
-        verdict.to_lowercase().contains("se puede usar"),
-        "verdict: {verdict}"
-    );
+    assert_eq!(json["verdict_code"], "problem", "verdict: {verdict}");
+    assert!(verdict.contains("2 de 3 imágenes"), "verdict: {verdict}");
+    assert_eq!(json["verdict_level"], "Se puede usar, con problemas");
     assert!(
         json["summary"]["status"]
             .as_str()
@@ -105,7 +104,6 @@ fn doctor_one_bad_file_is_usable_with_problems_spanish_phone_report() {
     for forbidden in [
         "viewer_executable",
         "\"pdf\"",
-        "primary_volume",
         "\"kind\":\"folder\"",
         "\"status\":\"unusable\"",
         "\"role\":\"unusable\"",
@@ -128,31 +126,26 @@ fn doctor_one_bad_file_is_usable_with_problems_spanish_phone_report() {
         );
     }
     assert!(html.contains("lang=\"es\""));
-    let topline = html
-        .find("No es un dispositivo médico")
-        .expect("top line disclaimer");
-    let verdict_at = html.find(verdict).expect("verdict in HTML");
-    let wrong_at = html.find("Qué está mal").expect("what is wrong section");
-    let todo_at = html.find("Qué hacer").expect("what to do section");
-    let inside_at = html.find("Qué hay dentro").expect("what is inside section");
-    let tech_at = html
-        .find("Detalles técnicos")
-        .expect("technical details section");
-    let footer_at = html.rfind("No es un dispositivo médico").unwrap();
-    assert!(topline < verdict_at, "top line must precede verdict");
-    assert!(verdict_at < wrong_at, "verdict must precede what is wrong");
-    assert!(wrong_at < todo_at, "what is wrong must precede what to do");
-    assert!(
-        todo_at < inside_at,
-        "what to do must precede what is inside"
-    );
-    assert!(
-        inside_at < tech_at,
-        "series cards must precede technical details"
-    );
-    assert!(
-        tech_at < footer_at,
-        "disclaimers must follow technical details"
+    let places: Vec<usize> = [
+        verdict,
+        "Qué está mal",
+        "Qué hacer",
+        "Cómo ver las imágenes",
+        "Qué hay dentro",
+        "Detalles técnicos",
+        "No es un dispositivo médico",
+    ]
+    .iter()
+    .map(|text| {
+        html.find(text)
+            .unwrap_or_else(|| panic!("{text:?} is missing"))
+    })
+    .collect();
+    assert!(places.is_sorted(), "sections out of order: {places:?}");
+    assert_eq!(
+        html.matches("No es un dispositivo médico").count(),
+        1,
+        "the caveat is said once"
     );
     assert!(html.contains("TAC de tórax"), "plain series name missing");
     assert!(html.contains("data:image/png;base64,"), "thumbnail missing");
@@ -189,7 +182,6 @@ fn doctor_english_clean_series_has_plain_name_and_no_empty_sections() {
     for forbidden in [
         "viewer_executable",
         "\"pdf\"",
-        "primary_volume",
         "usable_with_problems",
         "archivo",
         "carpeta",
@@ -200,25 +192,25 @@ fn doctor_english_clean_series_has_plain_name_and_no_empty_sections() {
             "English JSON exposed {forbidden}: {stdout}"
         );
     }
-    assert!(
-        json["verdict"]
-            .as_str()
-            .unwrap_or("")
-            .to_lowercase()
-            .contains("complete as far as can be known")
-    );
+    assert_eq!(json["verdict_code"], "ok");
+    assert_eq!(json["verdict_level"], "Complete as far as can be known");
+    assert!(json["verdict"].as_str().unwrap().contains("no problems"));
     let series = &json["studies"][0]["series"][0];
     assert_eq!(series["plain_name"], "CT of the chest");
     assert_eq!(series["usable"], true);
     assert_eq!(series["three_d_affected"], false);
     assert!(!html.contains("Qué está mal"));
     assert!(!html.contains("Qué hacer"));
-    assert!(html.contains("What is wrong") || html.contains("No problems were found"));
-    assert!(html.contains("What to do"));
+    // Nothing to complain about: no list of problems and nothing to ask for.
+    assert_eq!(json["request_text"], "");
+    assert_eq!(json["what_to_do"].as_array().unwrap().len(), 0);
+    for absent in ["What is wrong", "What to do", "<textarea", "Copy request"] {
+        assert!(!html.contains(absent), "healthy report contains {absent:?}");
+    }
+    assert!(html.contains("How to see the images"));
     assert!(html.contains("What is inside"));
     assert!(html.contains("Technical details"));
     assert!(!html.contains(">0<") && !html.contains("> 0 "));
-    assert!(html.contains("Copy request"));
     assert!(html_lang_is(&html, "en"));
 }
 
@@ -234,10 +226,7 @@ fn doctor_all_bad_files_is_cannot_be_used_without_empty_sections() {
     dir.write("only.dcm", &bad);
     let (json, html, stdout) = run_doctor(dir.path(), &["--lang", "en"]);
     let verdict = json["verdict"].as_str().expect("verdict");
-    assert!(
-        verdict.to_lowercase().contains("cannot be used"),
-        "{verdict}"
-    );
+    assert_eq!(json["verdict_code"], "unusable", "{verdict}");
     assert!(
         json["summary"]["status"]
             .as_str()
@@ -253,13 +242,8 @@ fn doctor_all_bad_files_is_cannot_be_used_without_empty_sections() {
     let dir2 = TempDir::new("doctor-verdict-nodcm");
     dir2.write("readme.pdf", b"%PDF-1.4");
     let (json2, html2, _) = run_doctor(dir2.path(), &["--lang", "en"]);
-    assert!(
-        json2["verdict"]
-            .as_str()
-            .unwrap_or("")
-            .to_lowercase()
-            .contains("cannot be used")
-    );
+    assert_eq!(json2["verdict"], "No studies here.");
+    assert_eq!(json2["verdict_code"], "no_studies");
     assert!(!html2.contains("What is inside"));
     assert!(!html2.contains(">0<") && !html2.contains("> 0 "));
 }

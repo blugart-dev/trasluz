@@ -17,7 +17,7 @@ use super::tags::{
     UNDEFINED_LENGTH,
 };
 use super::types::{DicomImage, RawFields, TransferSyntax};
-use super::validate::validate_image_fields;
+use super::validate::{Geometry, validate_image_fields};
 use crate::dicom::deflate::{InflateLease, inflate_raw_with_progress, lock_inflate};
 
 const DEFLATE_STOP_SENTINEL: &str = "\0voxel-deflate-early-stop";
@@ -320,6 +320,7 @@ pub fn parse_dicom_with_memory_limit(
         parsed.transfer_syntax,
         parsed.fields,
         false,
+        Geometry::Required,
         memory_budget_bytes,
         dataset,
     )?;
@@ -353,6 +354,14 @@ pub(crate) fn parse_dicom_selected_frames(
     data: &[u8],
     requested: &[usize],
 ) -> Result<(DicomImage, CompactDecodedFrames), Error> {
+    parse_selected_frames_with(data, requested, Geometry::Required)
+}
+
+pub(crate) fn parse_selected_frames_with(
+    data: &[u8],
+    requested: &[usize],
+    geometry: Geometry,
+) -> Result<(DicomImage, CompactDecodedFrames), Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
     let parsed = parse_part10_fields(data, memory_budget_bytes)?;
     let dataset = parsed.dataset.as_ref();
@@ -360,6 +369,7 @@ pub(crate) fn parse_dicom_selected_frames(
         parsed.transfer_syntax,
         parsed.fields,
         false,
+        geometry,
         memory_budget_bytes,
         dataset,
     )?;
@@ -410,12 +420,17 @@ pub(crate) fn parse_dicom_selected_frames(
 /// Parse and validate DICOM metadata and pixel-payload structure without
 /// decoding pixel samples. The returned image has an empty `frames` vector.
 pub(crate) fn parse_dicom_metadata(data: &[u8]) -> Result<DicomImage, Error> {
+    parse_metadata_with(data, Geometry::Required)
+}
+
+pub(crate) fn parse_metadata_with(data: &[u8], geometry: Geometry) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
     let parsed = parse_part10_fields(data, memory_budget_bytes)?;
     let validated = validate_image_fields(
         parsed.transfer_syntax,
         parsed.fields,
         true,
+        geometry,
         memory_budget_bytes,
         parsed.dataset.as_ref(),
     )?;

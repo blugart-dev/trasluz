@@ -32,7 +32,12 @@ fn run_doctor(path: &Path, extra: &[&str]) -> (Value, String, String) {
 }
 
 fn ct_slice(_uid: &str, study: &str, series: &str, instance: usize, z: f64) -> Vec<u8> {
-    let mut spec = ImageSpec::new(series, 4, 4, vec![10 + instance as i32; 16]);
+    let mut spec = ImageSpec::new(
+        series,
+        4,
+        4,
+        (0..16).map(|p| instance as i32 + p * 20).collect(),
+    );
     spec.modality = "CT".to_string();
     spec.ipp = [0.0, 0.0, z];
     spec.instance_number = instance as i32;
@@ -118,15 +123,13 @@ fn doctor_reports_damaged_files_without_dcm_extension() {
             dir.write(&format!("IM{k:04}"), payload);
         }
         let (json, _, _) = run_doctor(dir.path(), &["--lang", "en"]);
-        let verdict = json["verdict"].as_str().unwrap_or("").to_lowercase();
-        assert!(
-            !verdict.contains("complete as far as can be known"),
-            "{label}: damaged non-.dcm files must not be ignored: {verdict}"
+        assert_eq!(
+            json["verdict_code"], "problem",
+            "{label}: damaged non-.dcm files must not be ignored: {}",
+            json["verdict"]
         );
-        assert!(
-            verdict.contains("usable with problems") || verdict.contains("cannot be used"),
-            "{label}: unexpected verdict: {verdict}"
-        );
+        assert_eq!(json["summary"]["open_image_count"], 8, "{label}");
+        assert_eq!(json["summary"]["image_file_count"], 10, "{label}");
         assert_eq!(
             json["non_dicom"].as_array().unwrap().len(),
             2,
@@ -197,9 +200,9 @@ fn doctor_decodes_every_image_and_reports_progress() {
         dir.write(&format!("IM{k:04}.dcm"), &bytes);
     }
     let (json, _, stderr) = run_doctor(dir.path(), &["--lang", "en"]);
-    let verdict = json["verdict"].as_str().unwrap_or("").to_lowercase();
+    let verdict = json["verdict_code"].as_str().unwrap();
     assert!(
-        verdict.contains("usable with problems") || verdict.contains("cannot be used"),
+        matches!(verdict, "problem" | "unusable"),
         "corrupt pixel data must change the verdict: {verdict}"
     );
     assert_eq!(
@@ -221,12 +224,8 @@ fn doctor_decodes_every_image_and_reports_progress() {
     );
     let stderr_lower = stderr.to_lowercase();
     assert!(
-        stderr_lower.contains("decod") && stderr_lower.contains("10"),
+        stderr_lower.contains("checking 10/10 (100%)"),
         "progress must be shown on stderr: {stderr:?}"
-    );
-    assert!(
-        stderr_lower.contains("1/10") || stderr_lower.contains("10/10"),
-        "progress should include counts: {stderr:?}"
     );
 }
 
@@ -269,11 +268,7 @@ fn doctor_checks_every_dicomdir() {
         issues.contains("missing") && issues.contains("dicomdir"),
         "missing files from second DICOMDIR must be reported: {issues}"
     );
-    let verdict = json["verdict"].as_str().unwrap_or("").to_lowercase();
-    assert!(
-        !verdict.contains("complete as far as can be known"),
-        "{verdict}"
-    );
+    assert_eq!(json["verdict_code"], "problem");
 }
 
 #[test]
@@ -297,11 +292,10 @@ fn doctor_treats_normal_media_content_as_not_a_problem() {
     dir.write("AUTORUN.INF", b"[autorun]\nopen=VIEWER.EXE\n");
     dir.write("README.TXT", b"normal media readme");
     let (json, _, _) = run_doctor(dir.path(), &["--lang", "en"]);
-    let verdict = json["verdict"].as_str().unwrap_or("").to_lowercase();
-    assert!(
-        verdict.contains("complete as far as can be known"),
-        "normal media files must not make the copy defective: {verdict}; problems: {}",
-        json["media"]["problems"]
+    assert_eq!(
+        json["verdict_code"], "ok",
+        "normal media files must not make the copy defective: {}",
+        json["issues"]
     );
     assert_eq!(
         json["media"]["dicomdir"]["unreferenced_count"], 0,
@@ -323,7 +317,7 @@ fn doctor_treats_normal_media_content_as_not_a_problem() {
 fn doctor_reports_multiple_patients_without_identities() {
     let dir = TempDir::new("doctor-review6-patients");
     for k in 0..5usize {
-        let mut spec = ImageSpec::new("1.2.3.40.2", 4, 4, vec![1; 16]);
+        let mut spec = ImageSpec::new("1.2.3.40.2", 4, 4, (0..16).collect());
         spec.ipp = [0.0, 0.0, k as f64];
         tag_study_and_identity(
             &mut spec,
@@ -335,7 +329,7 @@ fn doctor_reports_multiple_patients_without_identities() {
         dir.write(&format!("A{k:04}.dcm"), &image_bytes(&spec));
     }
     for k in 0..5usize {
-        let mut spec = ImageSpec::new("1.2.3.41.2", 4, 4, vec![2; 16]);
+        let mut spec = ImageSpec::new("1.2.3.41.2", 4, 4, (3..19).collect());
         spec.ipp = [0.0, 0.0, k as f64];
         tag_study_and_identity(
             &mut spec,
@@ -347,11 +341,7 @@ fn doctor_reports_multiple_patients_without_identities() {
         dir.write(&format!("B{k:04}.dcm"), &image_bytes(&spec));
     }
     let (json, html, _) = run_doctor(dir.path(), &["--lang", "en"]);
-    let verdict = json["verdict"].as_str().unwrap_or("").to_lowercase();
-    assert!(
-        !verdict.contains("complete as far as can be known"),
-        "multiple patients must be reported: {verdict}"
-    );
+    assert_eq!(json["verdict_code"], "problem");
     let issues = all_issues_text(&json).to_lowercase();
     assert!(
         issues.contains("more than one patient")

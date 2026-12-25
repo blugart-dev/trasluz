@@ -15,7 +15,10 @@ mod tags;
 mod types;
 mod validate;
 
-pub(crate) use api::{extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames};
+pub(crate) use api::{
+    extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames, parse_metadata_with,
+    parse_selected_frames_with,
+};
 pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
 pub(crate) use dicomdir::parse_dicomdir;
 pub(crate) use primitives::{configured_decode_memory_budget, pack_raw_sample};
@@ -25,3 +28,4 @@ pub use types::{
     DicomImage, DimensionIndexDefinition, Frame, FrameMetadata, PaletteChannel, PaletteColorLut,
     PhotometricInterpretation, TransferSyntax,
 };
+pub(crate) use validate::Geometry;

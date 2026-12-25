@@ -1,1002 +1,657 @@
+//! Turns the files of a copy into a report.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Condvar, Mutex, OnceLock};
-
-use crate::dicom::{
-    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DicomSummary, configured_decode_memory_budget,
-    parse_dicom_metadata, parse_dicom_with_memory_limit, scan_dicom_summary,
-};
-use crate::error::Error;
 
 use super::media::{InputKind, MediaInput};
-use super::report::{build_request_text, disclaimers};
-use super::zip::MAX_DICOM_FILE_BYTES;
+use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
+use super::text::sentence;
 use super::{
     DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry, Privacy,
-    StudyReport, SummaryReport,
+    Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
 };
 
-mod dicomdir;
+mod compression;
 mod failures;
+mod files;
+mod identity;
+mod media_checks;
 mod names;
+mod scan;
 mod series;
-mod series_meta;
 
-use dicomdir::{audit_dicomdir, media_issues};
-use failures::{
-    FailedRecord, classify_failure, failure_from_read_error, is_suspicious_category,
-    non_dicom_category, non_dicom_label, non_dicom_message,
-};
-use names::{
-    body_part_label, non_dicom_category_label, open_images_clause, status_cannot, status_complete,
-    status_problems,
-};
-use series::{build_series_reports, study_body_part, study_modality_label};
-use series_meta::identity_field_label;
+use failures::{FailKind, FailedRecord, failure_issues};
+use files::{Category, categorize, extension, is_dicomdir};
+use identity::{Identities, Match, Person, field_label};
+use media_checks::{audit_index, listing_issues};
+use names::body_part_label;
+use scan::{Content, previews, scan_files};
+use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
 
-pub(super) const MAX_IMAGE_BYTES: usize = MAX_DICOM_FILE_BYTES;
-
-fn is_dicom_extension(key: &str) -> bool {
-    key.rsplit('.')
-        .next()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("dcm") || ext.eq_ignore_ascii_case("dicom"))
-}
+/// ZIP files inside the copy that are opened to see what they hold.
+const MAX_NESTED_ZIPS: usize = 20;
+/// With more series than this, previews are smaller to keep the report light.
+const MANY_SERIES: usize = 40;
 
 #[derive(Debug, Default)]
-struct IdentitySet {
-    patient_name: BTreeSet<String>,
-    patient_id: BTreeSet<String>,
-    patient_birth_date: BTreeSet<String>,
-    accession_number: BTreeSet<String>,
-}
-
-impl IdentitySet {
-    fn add_image(&mut self, image: &DicomImage) {
-        for (slot, value) in [
-            (&mut self.patient_name, &image.patient_name),
-            (&mut self.patient_id, &image.patient_id),
-            (&mut self.patient_birth_date, &image.patient_birth_date),
-            (&mut self.accession_number, &image.accession_number),
-        ] {
-            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
-                slot.insert(value.clone());
-            }
-        }
-    }
-
-    fn add_summary(&mut self, summary: &DicomSummary) {
-        for (slot, value) in [
-            (&mut self.patient_name, &summary.patient_name),
-            (&mut self.patient_id, &summary.patient_id),
-            (&mut self.patient_birth_date, &summary.patient_birth_date),
-            (&mut self.accession_number, &summary.accession_number),
-        ] {
-            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
-                slot.insert(value.clone());
-            }
-        }
-    }
-
-    fn inconsistent_fields(&self) -> Vec<&'static str> {
-        let mut fields = Vec::new();
-        if self.patient_name.len() > 1 {
-            fields.push("patient_name");
-        }
-        if self.patient_id.len() > 1 {
-            fields.push("patient_id");
-        }
-        if self.patient_birth_date.len() > 1 {
-            fields.push("patient_birth_date");
-        }
-        if self.accession_number.len() > 1 {
-            fields.push("accession_number");
-        }
-        fields
-    }
-
-    fn inconsistent_patient_fields(&self) -> Vec<&'static str> {
-        let mut fields = Vec::new();
-        if self.patient_name.len() > 1 {
-            fields.push("patient_name");
-        }
-        if self.patient_id.len() > 1 {
-            fields.push("patient_id");
-        }
-        if self.patient_birth_date.len() > 1 {
-            fields.push("patient_birth_date");
-        }
-        fields
-    }
-}
-
-fn summary_from_image(image: &DicomImage) -> DicomSummary {
-    DicomSummary {
-        series_uid: Some(image.series_uid.clone()),
-        study_uid: image.study_uid.clone(),
-        modality: Some(image.modality.clone()),
-        image_type: image.image_type.clone(),
-        transfer_syntax_uid: Some(image.transfer_syntax.uid().to_string()),
-        patient_name: image.patient_name.clone(),
-        patient_id: image.patient_id.clone(),
-        patient_birth_date: image.patient_birth_date.clone(),
-        accession_number: image.accession_number.clone(),
-    }
-}
-
-fn estimated_decode_bytes(image: &DicomImage) -> usize {
-    let pixels = image.rows.saturating_mul(image.cols);
-    let channels = if image.is_color() { 3usize } else { 1usize };
-    let frames = image.number_of_frames.max(1);
-    pixels
-        .saturating_mul(channels)
-        .saturating_mul(frames)
-        .saturating_mul(4)
-        .saturating_add(frames.saturating_mul(1024))
-}
-
-struct DecodeState {
-    next: usize,
-    active: usize,
-    in_flight: usize,
-    done: usize,
-}
-
-fn decode_candidates(
-    media: &MediaInput,
-    candidates: Vec<(usize, String, DicomImage)>,
-    options: &DoctorOptions,
-    lang: Language,
-    privacy: &Privacy,
-) -> (Vec<(usize, String, DicomImage)>, Vec<FailedRecord>) {
-    if candidates.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let total = candidates.len();
-    let mut jobs: Vec<(usize, String)> = Vec::with_capacity(total);
-    let mut images: Vec<DicomImage> = Vec::with_capacity(total);
-    let mut estimates: Vec<usize> = Vec::with_capacity(total);
-    for (file_index, key, image) in candidates {
-        estimates.push(estimated_decode_bytes(&image));
-        jobs.push((file_index, key));
-        images.push(image);
-    }
-    let budget = configured_decode_memory_budget().unwrap_or(DEFAULT_DECODE_MEMORY_BUDGET_BYTES);
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(total)
-        .max(1);
-    let state = Mutex::new(DecodeState {
-        next: 0,
-        active: 0,
-        in_flight: 0,
-        done: 0,
-    });
-    let ready = Condvar::new();
-    let progress_lock = Mutex::new(());
-    let results: Vec<OnceLock<Result<(), FailedRecord>>> =
-        (0..total).map(|_| OnceLock::new()).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let selected = {
-                        let mut state = state.lock().expect("decode state lock");
-                        loop {
-                            if state.next >= total {
-                                break None;
-                            }
-                            let estimate = estimates[state.next].max(1);
-                            let fits = state.active == 0
-                                || (state.active < workers
-                                    && state.in_flight.saturating_add(estimate) <= budget);
-                            if fits {
-                                let index = state.next;
-                                state.next += 1;
-                                state.active += 1;
-                                state.in_flight = state.in_flight.saturating_add(estimate);
-                                break Some(index);
-                            }
-                            state = ready.wait(state).expect("decode state wait");
-                        }
-                    };
-                    let Some(index) = selected else {
-                        break;
-                    };
-                    let (file_index, key) = &jobs[index];
-                    let outcome = match media.read_full(&media.files[*file_index], MAX_IMAGE_BYTES)
-                    {
-                        Ok(bytes) => match parse_dicom_with_memory_limit(&bytes, budget) {
-                            Ok(decoded) => {
-                                drop(decoded);
-                                Ok(())
-                            }
-                            Err(err) => {
-                                let summary = summary_from_image(&images[index]);
-                                Err(classify_failure(
-                                    *file_index,
-                                    key,
-                                    &err,
-                                    &summary,
-                                    lang,
-                                    privacy,
-                                ))
-                            }
-                        },
-                        Err(err) => Err(failure_from_read_error(
-                            *file_index,
-                            key,
-                            &err,
-                            true,
-                            lang,
-                            privacy,
-                        )),
-                    };
-                    let _ = results[index].set(outcome);
-                    let done = {
-                        let mut state = state.lock().expect("decode state lock");
-                        state.active -= 1;
-                        state.in_flight = state.in_flight.saturating_sub(estimates[index].max(1));
-                        state.done += 1;
-                        ready.notify_all();
-                        state.done
-                    };
-                    if options.progress {
-                        let step = (total / 20).max(1);
-                        if done == 1 || done == total || done % step == 0 {
-                            let _guard = progress_lock.lock().expect("progress lock");
-                            eprintln!("doctor: decoded {done}/{total}");
-                        }
-                    }
-                }
-            });
-        }
-    });
-    let mut parsed = Vec::with_capacity(total);
-    let mut failed = Vec::new();
-    for (((file_index, key), image), slot) in jobs.into_iter().zip(images).zip(results) {
-        let outcome = slot.into_inner().unwrap_or_else(|| {
-            Err(failure_from_read_error(
-                file_index,
-                &key,
-                &super::media::ReadError::Io,
-                true,
-                lang,
-                privacy,
-            ))
-        });
-        match outcome {
-            Ok(()) => parsed.push((file_index, key, image)),
-            Err(record) => failed.push(record),
-        }
-    }
-    (parsed, failed)
-}
-
-#[derive(Debug)]
-struct SeriesDraft {
-    pub(super) raw_series_uid: String,
-    pub(super) raw_modality: String,
-    pub(super) raw_body_part: Option<String>,
-    pub(super) raw_description: Option<String>,
-    pub(super) image_types: BTreeSet<String>,
-    pub(super) parsed: Vec<(String, DicomImage)>,
-    pub(super) failed: Vec<FailedRecord>,
-}
-
-impl SeriesDraft {
-    fn from_image(raw_series_uid: String, image: &DicomImage) -> Self {
-        let mut image_types = BTreeSet::new();
-        for token in &image.image_type {
-            image_types.insert(token.to_ascii_uppercase());
-        }
-        Self {
-            raw_series_uid,
-            raw_modality: image.modality.clone(),
-            raw_body_part: image.body_part.clone(),
-            raw_description: image.series_description.clone(),
-            image_types,
-            parsed: Vec::new(),
-            failed: Vec::new(),
-        }
-    }
-
-    fn from_summary(raw_series_uid: String, summary: &DicomSummary) -> Self {
-        let mut image_types = BTreeSet::new();
-        for token in &summary.image_type {
-            image_types.insert(token.to_ascii_uppercase());
-        }
-        Self {
-            raw_series_uid,
-            raw_modality: summary.modality.clone().unwrap_or_else(|| "OT".to_string()),
-            raw_body_part: None,
-            raw_description: None,
-            image_types,
-            parsed: Vec::new(),
-            failed: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug)]
 struct StudyDraft {
-    pub(super) raw_uid: Option<String>,
-    pub(super) description: Option<String>,
-    pub(super) body_part: Option<String>,
-    pub(super) identities: IdentitySet,
-    pub(super) series: BTreeMap<String, SeriesDraft>,
-    pub(super) orphan_failures: Vec<FailedRecord>,
+    first_file: usize,
+    description: Option<String>,
+    identities: Identities,
+    series: BTreeMap<String, SeriesDraft>,
+    /// Damaged files that say their study but not their series.
+    orphans: Vec<FailedRecord>,
 }
 
-fn push_non_dicom_entry(
-    non_dicom: &mut Vec<NonDicomEntry>,
-    suspicious_count: &mut usize,
-    index: usize,
-    key: &str,
-    prefix: &[u8],
-    lang: Language,
-    privacy: &Privacy,
-) {
-    let category = non_dicom_category(key, prefix);
-    let suspicious = is_suspicious_category(category);
-    if suspicious {
-        *suspicious_count += 1;
+type Studies = BTreeMap<Option<String>, StudyDraft>;
+
+fn folder_of(key: &str) -> &str {
+    key.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// Groups images by study and series. Also returns the failures that belong
+/// to no known study.
+fn group(images: Vec<ParsedImage>, failed: Vec<FailedRecord>) -> (Studies, Vec<FailedRecord>) {
+    let mut studies = Studies::new();
+    fn study(studies: &mut Studies, uid: Option<String>, file: usize) -> &mut StudyDraft {
+        let draft = studies.entry(uid).or_insert_with(|| StudyDraft {
+            first_file: file,
+            ..StudyDraft::default()
+        });
+        draft.first_file = draft.first_file.min(file);
+        draft
     }
-    non_dicom.push(NonDicomEntry {
-        category: non_dicom_category_label(category, lang),
-        label: non_dicom_label(lang, index),
-        message: non_dicom_message(category, lang),
-        file: privacy.file(key),
-        suspicious,
-    });
-}
-
-impl StudyDraft {
-    fn new(raw_uid: Option<String>) -> Self {
-        Self {
-            raw_uid,
-            description: None,
-            body_part: None,
-            identities: IdentitySet::default(),
-            series: BTreeMap::new(),
-            orphan_failures: Vec::new(),
+    for parsed in images {
+        let image = &parsed.image;
+        let draft = study(&mut studies, image.study_uid.clone(), parsed.file_index);
+        if draft.description.is_none() {
+            draft.description.clone_from(&image.study_description);
+        }
+        draft.identities.add(
+            Person::new(
+                image.patient_name.as_deref(),
+                image.patient_id.as_deref(),
+                image.patient_birth_date.as_deref(),
+            ),
+            image.accession_number.as_deref(),
+        );
+        let series = draft.series.entry(image.series_uid.clone()).or_default();
+        series.describe(
+            Some(&image.modality),
+            image.body_part.as_deref(),
+            image.series_description.as_deref(),
+            &image.image_type,
+        );
+        series.parsed.push(parsed);
+    }
+    // A damaged file may only say its series: that names its study.
+    let owners: BTreeMap<String, Option<String>> = studies
+        .iter()
+        .flat_map(|(uid, draft)| draft.series.keys().map(|key| (key.clone(), uid.clone())))
+        .collect();
+    let mut unknown = Vec::new();
+    for record in failed {
+        let summary = &record.summary;
+        let study_uid = match (&summary.study_uid, &summary.series_uid) {
+            (None, None) => {
+                unknown.push(record);
+                continue;
+            }
+            (None, Some(series)) => owners.get(series).cloned().flatten(),
+            (some, _) => some.clone(),
+        };
+        let draft = study(&mut studies, study_uid, record.file_index);
+        draft.identities.add(
+            Person::new(
+                summary.patient_name.as_deref(),
+                summary.patient_id.as_deref(),
+                summary.patient_birth_date.as_deref(),
+            ),
+            summary.accession_number.as_deref(),
+        );
+        if let Some(series_uid) = summary.series_uid.clone() {
+            let series = draft.series.entry(series_uid).or_default();
+            series.describe(summary.modality.as_deref(), None, None, &summary.image_type);
+            series.failed.push(record);
+        } else {
+            draft.orphans.push(record);
         }
     }
+    (studies, unknown)
+}
+
+/// Everything in the copy that is not a DICOM file.
+struct OtherFiles {
+    entries: Vec<NonDicomEntry>,
+    damaged: usize,
+    zeroed: usize,
+    zips_with_images: usize,
+    has_viewer: bool,
+}
+
+fn describe_other_files(
+    media: &MediaInput,
+    others: &[(usize, Vec<u8>)],
+    image_keys: &BTreeSet<String>,
+    listed: &BTreeSet<String>,
+    lang: Language,
+    privacy: &Privacy,
+) -> OtherFiles {
+    let extensions: BTreeSet<String> = image_keys
+        .iter()
+        .map(|key| extension(key))
+        .filter(|ext| !ext.is_empty())
+        .collect();
+    let image_folders: BTreeSet<&str> = image_keys
+        .iter()
+        .chain(listed)
+        .map(|key| folder_of(key))
+        .collect();
+    let mut out = OtherFiles {
+        entries: Vec::with_capacity(others.len()),
+        damaged: 0,
+        zeroed: 0,
+        zips_with_images: 0,
+        has_viewer: false,
+    };
+    let mut nested = 0usize;
+    for (index, prefix) in others {
+        let file = &media.files[*index];
+        let expected = listed.contains(&file.key);
+        let mut category = categorize(&file.key, prefix, expected, &extensions);
+        // The index says which files are images. One it does not name, away
+        // from the images, is part of the viewer.
+        if category.is_damage()
+            && !expected
+            && !listed.is_empty()
+            && !image_folders.contains(folder_of(&file.key))
+        {
+            category = Category::Other;
+        }
+        if category == Category::Archive && nested < MAX_NESTED_ZIPS {
+            nested += 1;
+            if media.nested_zip_has_images(file) == Some(true) {
+                out.zips_with_images += 1;
+            }
+        }
+        out.damaged += usize::from(category.is_damage());
+        out.zeroed += usize::from(category == Category::Zeroed);
+        out.has_viewer |= matches!(category, Category::Viewer | Category::Autorun);
+        out.entries.push(NonDicomEntry {
+            category: category.label(lang).to_string(),
+            label: match lang {
+                Language::Es => format!("archivo {}", index + 1),
+                Language::En => format!("file {}", index + 1),
+            },
+            message: category.message(lang).to_string(),
+            file: privacy.file(&file.key),
+            suspicious: category.is_damage(),
+        });
+    }
+    out
+}
+
+fn identity_issue(identities: &Identities, lang: Language) -> Option<Issue> {
+    let fields: Vec<String> = identities
+        .differing_fields()
+        .into_iter()
+        .map(|field| field_label(lang, field).to_string())
+        .collect();
+    let fields = fields.join(", ");
+    match identities.worst() {
+        Match::Same => None,
+        Match::Unclear => Some(Issue::new(
+            "identity_unclear",
+            Severity::Notice,
+            match lang {
+                Language::Es => format!(
+                    "Los datos del paciente no coinciden en todas las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras; compruébelo."
+                ),
+                Language::En => format!(
+                    "The patient data differ between images ({fields}). It may be one person written in two ways; check it."
+                ),
+            },
+        )),
+        Match::Different => Some(Issue::new(
+            "multiple_patients",
+            Severity::Defect,
+            match lang {
+                Language::Es => {
+                    format!("Hay imágenes de más de un paciente (cambia: {fields}).")
+                }
+                Language::En => {
+                    format!("There are images of more than one patient (differing: {fields}).")
+                }
+            },
+        )),
+    }
+}
+
+fn build_study(
+    context: &SeriesContext<'_>,
+    uid: Option<&str>,
+    draft: &StudyDraft,
+    shared: &BTreeSet<&str>,
+) -> (StudyReport, Vec<Vec<(usize, usize)>>) {
+    let (lang, privacy) = (context.lang, context.privacy);
+    let mut built = Vec::new();
+    let only_secondary = !draft.series.values().any(SeriesDraft::is_original_stack);
+    for (series_uid, series_draft) in &draft.series {
+        let mut parts = build_series(context, series_uid, series_draft, only_secondary);
+        if shared.contains(series_uid.as_str()) {
+            for part in &mut parts {
+                let report = &mut part.report;
+                report.issues.push(Issue::new(
+                    "series_across_studies",
+                    Severity::Notice,
+                    lang.pick(
+                        "Esta serie está repartida entre dos estudios; algunos programas la mostrarán a trozos.",
+                        "This series is spread over two studies; some programs will show it in pieces.",
+                    )
+                    .to_string(),
+                ));
+                report.status_code = Status::new(&report.issues, report.usable);
+                report.status = report.status_code.label(lang).to_string();
+            }
+        }
+        built.extend(parts);
+    }
+    built.sort_by_key(|part| (part.role, three_d_rank(&part.report)));
+    let (series, candidates): (Vec<SeriesReport>, Vec<_>) = built
+        .into_iter()
+        .map(|part| (part.report, part.preview))
+        .unzip();
+
+    let mut issues: Vec<Issue> = identity_issue(&draft.identities, lang)
+        .into_iter()
+        .collect();
+    issues.extend(failure_issues(&draft.orphans, lang));
+    let inconsistent = draft.identities.worst() != Match::Same;
+    let usable = series.iter().any(|series| series.usable);
+    let status = Status::new(
+        issues
+            .iter()
+            .chain(series.iter().flat_map(|series| &series.issues)),
+        usable,
+    );
+    let image_count = series.iter().map(|series| series.image_count).sum();
+    let mut modalities: Vec<String> = Vec::new();
+    for entry in &series {
+        if !modalities.contains(&entry.modality) {
+            modalities.push(entry.modality.clone());
+        }
+    }
+    let raw_body_part = draft
+        .series
+        .values()
+        .find_map(|series| privacy.body_part(series.body_part.as_deref()));
+    let report = StudyReport {
+        study_id: String::new(),
+        uid: uid.map(|uid| privacy.uid(uid)),
+        description: privacy.free_text(draft.description.as_deref()),
+        what_it_is: study_summary(lang, &series, image_count),
+        status: status.label(lang).to_string(),
+        status_code: status,
+        modality: (!modalities.is_empty()).then(|| modalities.join(", ")),
+        body_part: body_part_label(lang, raw_body_part.as_deref()),
+        image_count,
+        series_count: series.len(),
+        usable,
+        usable_reason: match status {
+            Status::Ok => lang.pick(
+                "No he encontrado problemas en este estudio.",
+                "I found no problems in this study.",
+            ),
+            Status::Unusable | Status::Unchecked | Status::NoStudies => lang.pick(
+                "No se abre ninguna imagen de este estudio.",
+                "No image of this study can be opened.",
+            ),
+            Status::Notice | Status::Problem => lang.pick(
+                "Se puede usar; mire los avisos de cada serie.",
+                "It can be used; see the notes of each series.",
+            ),
+        }
+        .to_string(),
+        identity_inconsistent: inconsistent,
+        identity_inconsistent_fields: if inconsistent {
+            draft
+                .identities
+                .differing_fields()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        },
+        recommended_series_ids: Vec::new(),
+        issues,
+        file_issues: draft
+            .orphans
+            .iter()
+            .map(|record| {
+                let key = &context.media.files[record.file_index].key;
+                record.file_issue(lang, privacy, key)
+            })
+            .collect(),
+        series,
+    };
+    (report, candidates)
+}
+
+/// Numbers everything and marks the series to use in 3D. Returns their ids,
+/// best first.
+fn number_and_recommend(studies: &mut [StudyReport]) -> Vec<String> {
+    let mut next = 1usize;
+    for (index, study) in studies.iter_mut().enumerate() {
+        study.study_id = format!("study-{}", index + 1);
+        // Series are sorted: the first volume is the best of its study.
+        let mut preferred = true;
+        for series in &mut study.series {
+            series.series_id = format!("series-{next}");
+            series.study_id.clone_from(&study.study_id);
+            next += 1;
+            if series.use_for_3d {
+                series.preferred_for_3d = std::mem::take(&mut preferred);
+                study.recommended_series_ids.push(series.series_id.clone());
+            }
+        }
+    }
+    let mut candidates: Vec<&SeriesReport> = studies
+        .iter()
+        .flat_map(|study| &study.series)
+        .filter(|series| series.use_for_3d)
+        .collect();
+    candidates.sort_by_key(|series| three_d_rank(series));
+    candidates
+        .into_iter()
+        .map(|series| series.series_id.clone())
+        .collect()
+}
+
+fn add_previews(
+    media: &MediaInput,
+    studies: &mut [StudyReport],
+    candidates: &[Vec<(usize, usize)>],
+) {
+    let max_side = if candidates.len() > MANY_SERIES {
+        96
+    } else {
+        240
+    };
+    let images = previews(media, candidates, max_side);
+    let series = studies.iter_mut().flat_map(|study| &mut study.series);
+    for (series, image) in series.zip(images) {
+        series.thumbnail_data_uri = image;
+    }
+}
+
+fn other_file_issues(files: &OtherFiles, lang: Language) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if files.damaged > 0 {
+        issues.push(Issue::counted(
+            "damaged_files",
+            Severity::Defect,
+            files.damaged,
+            sentence(
+                lang,
+                files.damaged,
+                (
+                    "1 archivo que debería ser una imagen está vacío, cortado o dañado.",
+                    "{} archivos que deberían ser imágenes están vacíos, cortados o dañados.",
+                ),
+                (
+                    "1 file that should be an image is empty, truncated or damaged.",
+                    "{} files that should be images are empty, truncated or damaged.",
+                ),
+            ),
+        ));
+    }
+    if files.zips_with_images > 0 {
+        issues.push(Issue::counted(
+            "nested_zip",
+            Severity::Notice,
+            files.zips_with_images,
+            sentence(
+                lang,
+                files.zips_with_images,
+                (
+                    "Dentro hay un ZIP con más imágenes, que no se han comprobado. Arrastre ese ZIP para comprobarlas.",
+                    "Dentro hay {} ZIP con más imágenes, que no se han comprobado. Arrástrelos de uno en uno para comprobarlas.",
+                ),
+                (
+                    "There is a ZIP inside with more images, which were not checked. Drop that ZIP to check them.",
+                    "There are {} ZIP files inside with more images, which were not checked. Drop them one by one to check them.",
+                ),
+            ),
+        ));
+    }
+    issues
+}
+
+fn copy_issues(
+    studies: &Studies,
+    unknown: &[FailedRecord],
+    objects: usize,
+    lang: Language,
+) -> Vec<Issue> {
+    let mut issues = failure_issues(unknown, lang);
+    // Within one study it is said there; here, only between studies.
+    let mut everyone = Identities::default();
+    for study in studies.values() {
+        everyone
+            .people
+            .extend(study.identities.people.iter().cloned());
+    }
+    let already = studies
+        .values()
+        .map(|study| study.identities.worst())
+        .max()
+        .unwrap_or(Match::Same);
+    if everyone.worst() > already {
+        issues.extend(identity_issue(&everyone, lang));
+    }
+    if objects > 0 {
+        issues.push(Issue::counted(
+            "non_image_objects",
+            Severity::Info,
+            objects,
+            sentence(
+                lang,
+                objects,
+                (
+                    "Hay 1 archivo DICOM que no es una imagen (un informe o unas marcas); es normal.",
+                    "Hay {} archivos DICOM que no son imágenes (informes o marcas); es normal.",
+                ),
+                (
+                    "There is 1 DICOM file that is not an image (a report or annotations); this is normal.",
+                    "There are {} DICOM files that are not images (reports or annotations); this is normal.",
+                ),
+            ),
+        ));
+    }
+    issues
 }
 
 pub(crate) fn analyze_media(
     media: &MediaInput,
     options: &DoctorOptions,
     path: &Path,
-) -> Result<DoctorReport, Error> {
+    progress: &Progress,
+) -> DoctorReport {
     let lang = options.lang;
     let privacy = Privacy::new(options);
-    let (dicomdir_report, dicomdir_issues, dicomdir_keys) = audit_dicomdir(media, lang, &privacy);
-    let (mut all_media_issues, zip_report) = media_issues(media, lang, &privacy);
-    all_media_issues.extend(dicomdir_issues);
 
-    let mut parsed: Vec<(usize, String, DicomImage)> = Vec::new();
+    let wanted: Vec<usize> = (0..media.files.len())
+        .filter(|&index| !is_dicomdir(&media.files[index].key))
+        .collect();
+    let mut images: Vec<ParsedImage> = Vec::new();
     let mut failed: Vec<FailedRecord> = Vec::new();
-    let mut non_dicom: Vec<NonDicomEntry> = Vec::new();
-    let mut suspicious_count = 0usize;
-    for (index, file) in media.files.iter().enumerate() {
-        if dicomdir_keys.contains(&file.key) {
-            continue;
-        }
-        let prefix = match media.read_prefix(file, 132) {
-            Ok(prefix) => prefix,
-            Err(error) => {
-                failed.push(failure_from_read_error(
-                    index, &file.key, &error, false, lang, &privacy,
-                ));
-                continue;
-            }
-        };
-        if prefix.len() < 132 {
-            if is_dicom_extension(&file.key) {
-                let error = Error::Parse("truncated DICOM prefix".to_string());
-                failed.push(classify_failure(
-                    index,
-                    &file.key,
-                    &error,
-                    &DicomSummary::default(),
-                    lang,
-                    &privacy,
-                ));
-                continue;
-            }
-            push_non_dicom_entry(
-                &mut non_dicom,
-                &mut suspicious_count,
-                index,
-                &file.key,
-                &prefix,
-                lang,
-                &privacy,
-            );
-            continue;
-        }
-        if prefix.get(128..132) != Some(b"DICM") {
-            if is_dicom_extension(&file.key) {
-                let error = Error::Parse("corrupt DICOM magic".to_string());
-                failed.push(classify_failure(
-                    index,
-                    &file.key,
-                    &error,
-                    &DicomSummary::default(),
-                    lang,
-                    &privacy,
-                ));
-                continue;
-            }
-            push_non_dicom_entry(
-                &mut non_dicom,
-                &mut suspicious_count,
-                index,
-                &file.key,
-                &prefix,
-                lang,
-                &privacy,
-            );
-            continue;
-        }
-        let bytes = match media.read_full(file, MAX_IMAGE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                failed.push(failure_from_read_error(
-                    index, &file.key, &error, true, lang, &privacy,
-                ));
-                continue;
-            }
-        };
-        match parse_dicom_metadata(&bytes) {
-            Ok(image) => parsed.push((index, file.key.clone(), image)),
-            Err(err) => {
-                let summary = scan_dicom_summary(&bytes).unwrap_or_default();
-                failed.push(classify_failure(
-                    index, &file.key, &err, &summary, lang, &privacy,
-                ));
-            }
+    let mut others: Vec<(usize, Vec<u8>)> = Vec::new();
+    for (file_index, content) in scan_files(media, &wanted, lang, progress) {
+        match content {
+            Content::Image {
+                image,
+                blank_frames,
+            } => images.push(ParsedImage {
+                file_index,
+                image: *image,
+                blank_frames,
+            }),
+            Content::Failed(record) => failed.push(*record),
+            Content::Other(prefix) => others.push((file_index, prefix)),
         }
     }
-    if suspicious_count > 0 {
-        all_media_issues.push(Issue {
-            code: "suspicious_unrecognized_files".to_string(),
-            severity: "error".to_string(),
-            message: match lang {
-                Language::En => format!(
-                    "{suspicious_count} file(s) are empty, blank, truncated or unrecognized and could not be identified as valid DICOM or normal media content."
-                ),
-                Language::Es => format!(
-                    "{suspicious_count} archivo(s) están vacíos, en blanco, truncados o no reconocidos y no se pudieron identificar como DICOM válido ni como contenido normal del soporte."
-                ),
-            },
-            count: Some(suspicious_count),
-        });
-    }
-    let (parsed, decode_failures) = decode_candidates(media, parsed, options, lang, &privacy);
-    failed.extend(decode_failures);
-
-    let mut studies: BTreeMap<Option<String>, StudyDraft> = BTreeMap::new();
-    for (_index, key, image) in parsed {
-        let study_key = image.study_uid.clone();
-        let study = studies
-            .entry(study_key.clone())
-            .or_insert_with(|| StudyDraft::new(study_key.clone()));
-        if study.description.is_none() {
-            study.description = image.study_description.clone();
-        }
-        if study.body_part.is_none() {
-            study.body_part = image.body_part.clone();
-        }
-        study.identities.add_image(&image);
-        let series_uid = image.series_uid.clone();
-        let series = study
-            .series
-            .entry(series_uid.clone())
-            .or_insert_with(|| SeriesDraft::from_image(series_uid, &image));
-        for token in &image.image_type {
-            series.image_types.insert(token.to_ascii_uppercase());
-        }
-        series.parsed.push((key, image));
-    }
-    let mut global_orphans: Vec<FailedRecord> = Vec::new();
-    for failed_record in failed {
-        let summary = failed_record.summary.clone();
-        if let Some(series_uid) = summary.series_uid.clone() {
-            let mut study_key = summary.study_uid.clone();
-            if study_key
-                .as_ref()
-                .is_none_or(|key| !studies.contains_key(&Some(key.clone())))
-                && let Some(found) = studies
-                    .iter()
-                    .find(|(_, study)| study.series.contains_key(&series_uid))
-                    .map(|(key, _)| key.clone())
-            {
-                study_key = found;
-            }
-            let study = studies
-                .entry(study_key.clone())
-                .or_insert_with(|| StudyDraft::new(study_key.clone()));
-            study.identities.add_summary(&summary);
-            let series = study
-                .series
-                .entry(series_uid.clone())
-                .or_insert_with(|| SeriesDraft::from_summary(series_uid.clone(), &summary));
-            for token in &summary.image_type {
-                series.image_types.insert(token.to_ascii_uppercase());
-            }
-            series.failed.push(failed_record);
-        } else if let Some(study_uid) = summary.study_uid.clone() {
-            let study = studies
-                .entry(Some(study_uid.clone()))
-                .or_insert_with(|| StudyDraft::new(Some(study_uid)));
-            study.identities.add_summary(&summary);
-            study.orphan_failures.push(failed_record);
-        } else {
-            global_orphans.push(failed_record);
-        }
-    }
-    let mut medium_identities = IdentitySet::default();
-    for study in studies.values() {
-        medium_identities
-            .patient_name
-            .extend(study.identities.patient_name.iter().cloned());
-        medium_identities
-            .patient_id
-            .extend(study.identities.patient_id.iter().cloned());
-        medium_identities
-            .patient_birth_date
-            .extend(study.identities.patient_birth_date.iter().cloned());
-    }
-    let multiple_patient_fields = medium_identities.inconsistent_patient_fields();
-    if !multiple_patient_fields.is_empty() {
-        all_media_issues.push(Issue {
-            code: "multiple_patients".to_string(),
-            severity: "error".to_string(),
-            message: lang
-                .pick(
-                    "Hay archivos de más de un paciente en este soporte (no se muestran los valores de identidad).",
-                    "Files from more than one patient are present on this media (patient identity values are not shown).",
-                )
-                .to_string(),
-            count: Some(multiple_patient_fields.len()),
-        });
-    }
-
-    let cross_study_uids: BTreeSet<String> = {
-        let mut owners: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
-        for (study_key, study) in &studies {
-            for series_uid in study.series.keys() {
-                owners
-                    .entry(series_uid.clone())
-                    .or_default()
-                    .insert(study_key.clone());
-            }
-        }
-        owners
-            .into_iter()
-            .filter(|(_, keys)| keys.len() > 1)
-            .map(|(uid, _)| uid)
-            .collect()
-    };
-
-    let mut study_reports = Vec::new();
-    let mut series_counter = 1usize;
-    let mut global_issues = all_media_issues.clone();
-    for failed in &global_orphans {
-        global_issues.push(Issue {
-            code: failed.issue.kind.clone(),
-            severity: "error".to_string(),
-            message: failed.issue.message.clone(),
-            count: None,
-        });
-    }
-    for (study_index, (_study_key, study_draft)) in studies.into_iter().enumerate() {
-        let StudyDraft {
-            raw_uid,
-            description: study_description,
-            body_part: stored_study_body_part,
-            identities,
-            series,
-            orphan_failures,
-        } = study_draft;
-        let study_id = format!("study-{}", study_index + 1);
-        let identity_fields = identities.inconsistent_fields();
-        let mut study_issues = Vec::new();
-        let mut study_file_issues = Vec::new();
-        if !identity_fields.is_empty() {
-            let labels: Vec<&str> = identity_fields
-                .iter()
-                .map(|field| identity_field_label(lang, field))
-                .collect();
-            study_issues.push(Issue {
-                code: "identity_inconsistent".to_string(),
-                severity: "error".to_string(),
-                message: match lang {
-                    Language::En => format!(
-                        "Patient identification data is inconsistent within this study (conflicting fields: {}). Identity values are not shown.",
-                        labels.join(", ")
-                    ),
-                    Language::Es => format!(
-                        "Los datos de identificación del paciente no son coherentes dentro de este estudio (campos con valores distintos: {}). No se muestran los valores de identidad.",
-                        labels.join(", ")
-                    ),
-                },
-                count: Some(identity_fields.len()),
-            });
-        }
-        for orphan in &orphan_failures {
-            study_file_issues.push(orphan.issue.clone());
-            study_issues.push(Issue {
-                code: orphan.issue.kind.clone(),
-                severity: "error".to_string(),
-                message: orphan.issue.message.clone(),
-                count: None,
-            });
-        }
-        let mut series_reports = Vec::new();
-        for (series_uid, series_draft) in series {
-            let mut reports = build_series_reports(
-                &mut series_counter,
-                &study_id,
-                series_draft,
-                lang,
-                &privacy,
-                media,
-            );
-            if cross_study_uids.contains(&series_uid) {
-                for report in &mut reports {
-                    report.issues.push(Issue {
-                        code: "series_across_studies".to_string(),
-                        severity: "error".to_string(),
-                        message: lang
-                            .pick(
-                                "El mismo identificador de serie aparece en más de un estudio; los datos de identificación no son coherentes.",
-                                "The same series identifier appears in more than one study; identification data is inconsistent.",
-                            )
-                            .to_string(),
-                        count: None,
-                    });
-                    report.status = status_problems(lang).to_string();
-                    if report.usable {
-                        report.usable_reason = format!(
-                            "{} {}",
-                            report.usable_reason,
-                            lang.pick(
-                                "La identificación de la serie es incoherente entre estudios.",
-                                "Series identification is inconsistent across studies.",
-                            )
-                        );
-                    }
-                }
-            }
-            series_reports.extend(reports);
-        }
-        let image_count: usize = series_reports.iter().map(|series| series.image_count).sum();
-        let series_count = series_reports.len();
-        let usable_series = series_reports.iter().filter(|series| series.usable).count();
-        let usable = usable_series > 0;
-        let modality = study_modality_label(&series_reports);
-        let body_part = study_body_part(&series_reports);
-        let recommended: Vec<String> = series_reports
-            .iter()
-            .filter(|series| series.use_for_3d)
-            .map(|series| series.series_id.clone())
-            .collect();
-        let study_has_problem_issues = study_issues
-            .iter()
-            .any(|issue| issue.severity == "error" || issue.severity == "warning");
-        let series_have_problems = series_reports.iter().any(|series| {
-            !series.usable
-                || series
-                    .issues
-                    .iter()
-                    .any(|issue| issue.severity == "error" || issue.severity == "warning")
-        });
-        let study_status = if !usable {
-            status_cannot(lang)
-        } else if usable_series < series_count || study_has_problem_issues || series_have_problems {
-            status_problems(lang)
-        } else {
-            status_complete(lang)
-        };
-        let usable_reason = if !usable {
-            lang.pick(
-                "No se encontraron series utilizables en este estudio.",
-                "No usable series were found in this study.",
-            )
-            .to_string()
-        } else if study_status == status_complete(lang) {
-            lang.pick(
-                "No se encontraron problemas en lo que se puede comprobar de este estudio.",
-                "No problems were found in what can be checked in this study.",
-            )
-            .to_string()
-        } else {
-            lang.pick(
-                "El estudio se puede usar, pero tiene problemas; consulte la lista.",
-                "The study can be used, but has problems; see the list.",
-            )
-            .to_string()
-        };
-        let what_it_is = match lang {
-            Language::En => format!(
-                "{} study with {} series and {} image(s)",
-                modality.as_deref().unwrap_or("DICOM"),
-                series_count,
-                image_count
-            ),
-            Language::Es => format!(
-                "Estudio {} con {} serie(s) y {} imagen(es)",
-                modality.as_deref().unwrap_or("DICOM"),
-                series_count,
-                image_count
-            ),
-        };
-        let study_body_part = privacy
-            .body_part(stored_study_body_part.as_deref().or(body_part.as_deref()))
-            .and_then(|part| body_part_label(lang, Some(&part)).map(Some).unwrap_or(None));
-        study_reports.push(StudyReport {
-            study_id,
-            uid: raw_uid.as_deref().map(|uid| privacy.uid(uid)),
-            description: privacy.free_text(study_description.as_deref()),
-            what_it_is,
-            status: study_status.to_string(),
-            modality,
-            body_part: study_body_part,
-            image_count,
-            series_count,
-            usable,
-            usable_reason,
-            identity_inconsistent: !identity_fields.is_empty(),
-            identity_inconsistent_fields: identity_fields
-                .into_iter()
-                .map(ToOwned::to_owned)
-                .collect(),
-            recommended_series_ids: recommended,
-            issues: study_issues,
-            file_issues: study_file_issues,
-            series: series_reports,
-        });
-    }
-
-    // Rank usable 3D series deterministically: fewer missing/irregular issues
-    // first, then larger series, then stable ID.
-    let mut candidates: Vec<(usize, usize, usize, bool, usize, String)> = Vec::new();
-    for (study_index, study) in study_reports.iter().enumerate() {
-        for series in &study.series {
-            if series.use_for_3d {
-                let lossy = series
-                    .issues
-                    .iter()
-                    .any(|issue| issue.code == "lossy_compression");
-                candidates.push((
-                    series.missing_slices,
-                    usize::from(series.irregular_spacing),
-                    series.duplicate_slices,
-                    lossy,
-                    study_index,
-                    series.series_id.clone(),
-                ));
-            }
-        }
-    }
-    candidates.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(a.1.cmp(&b.1))
-            .then(a.2.cmp(&b.2))
-            .then(a.3.cmp(&b.3))
-            .then(a.4.cmp(&b.4))
-            .then(a.5.cmp(&b.5))
-    });
-    let recommended_series: Vec<String> = candidates.iter().map(|item| item.5.clone()).collect();
-    let preferred_id = recommended_series.first().cloned();
-    for study in &mut study_reports {
-        for series in &mut study.series {
-            series.preferred_for_3d = preferred_id.as_deref() == Some(series.series_id.as_str());
-        }
-        study.recommended_series_ids = recommended_series
-            .iter()
-            .filter(|id| study.series.iter().any(|series| &series.series_id == *id))
-            .cloned()
-            .collect();
-    }
-
-    let series_total: usize = study_reports.iter().map(|study| study.series.len()).sum();
-    let usable_series_total: usize = study_reports
+    let objects = failed
         .iter()
-        .flat_map(|study| &study.series)
-        .filter(|series| series.usable)
+        .filter(|record| record.kind == FailKind::NonImage)
         .count();
-    let unusable_series_total = series_total.saturating_sub(usable_series_total);
-    let image_file_count = study_reports.iter().map(|study| study.image_count).sum();
-    let open_image_count: usize = study_reports
+    failed.retain(|record| record.kind != FailKind::NonImage);
+    let failed_count = failed.len();
+
+    let image_keys: BTreeSet<String> = images
         .iter()
-        .flat_map(|study| &study.series)
-        .map(|series| series.readable_image_count)
-        .sum();
-    let dicomdir_missing_count = dicomdir_report.as_ref().map_or(0, |dir| dir.missing_count);
-    let dicomdir_unreferenced_count = dicomdir_report
-        .as_ref()
-        .map_or(0, |dir| dir.unreferenced_count);
-    if study_reports.is_empty() {
-        global_issues.push(Issue {
-            code: "no_dicom_images".to_string(),
-            severity: "warning".to_string(),
-            message: lang
-                .pick(
-                    "No se encontraron imágenes DICOM utilizables en la entrada.",
-                    "No usable DICOM images were found in the input.",
-                )
-                .to_string(),
-            count: None,
-        });
+        .map(|image| image.file_index)
+        .chain(failed.iter().map(|record| record.file_index))
+        .map(|index| media.files[index].key.clone())
+        .collect();
+    let index = audit_index(media, &image_keys, lang, &privacy);
+    let (mut media_issues, zip_report) = listing_issues(media, lang, &privacy);
+    let mut other_files =
+        describe_other_files(media, &others, &image_keys, &index.listed, lang, &privacy);
+    // Without any trace of a study, odd files are just files.
+    let no_studies = image_keys.is_empty()
+        && objects == 0
+        && index.report.is_none()
+        && other_files.zeroed == 0
+        && media_issues.is_empty();
+    if no_studies {
+        other_files.damaged = 0;
+        other_files.entries.clear();
     }
-    let any_usable = usable_series_total > 0;
-    let any_problem = study_reports.iter().any(|study| {
-        study.status != status_complete(lang)
-            || study
-                .issues
-                .iter()
-                .any(|issue| issue.severity == "error" || issue.severity == "warning")
-            || study.series.iter().any(|series| {
-                !series.usable
-                    || series.status != status_complete(lang)
-                    || series
-                        .issues
-                        .iter()
-                        .any(|issue| issue.severity == "error" || issue.severity == "warning")
-            })
-    }) || all_media_issues
+    media_issues.extend(index.issues);
+    media_issues.extend(other_file_issues(&other_files, lang));
+
+    let (studies, unknown) = group(images, failed);
+    let mut issues = media_issues.clone();
+    issues.extend(copy_issues(&studies, &unknown, objects, lang));
+    let mut seen = BTreeSet::new();
+    let shared: BTreeSet<&str> = studies
+        .values()
+        .flat_map(|study| study.series.keys())
+        .map(String::as_str)
+        .filter(|uid| !seen.insert(*uid))
+        .collect();
+    let context = SeriesContext {
+        lang,
+        privacy: &privacy,
+        media,
+    };
+    let mut ordered: Vec<_> = studies.iter().collect();
+    ordered.sort_by_key(|(_, draft)| draft.first_file);
+    let mut reports = Vec::new();
+    let mut candidates = Vec::new();
+    for (uid, draft) in ordered {
+        let (report, preview) = build_study(&context, uid.as_deref(), draft, &shared);
+        reports.push(report);
+        candidates.extend(preview);
+    }
+    let recommended = number_and_recommend(&mut reports);
+    add_previews(media, &mut reports, &candidates);
+
+    let all_series = || reports.iter().flat_map(|study| &study.series);
+    let opened: usize = all_series().map(|series| series.readable_image_count).sum();
+    let total = opened + failed_count + other_files.damaged;
+    if opened == 0 && total == 0 && !no_studies && media_issues.is_empty() {
+        issues.push(Issue::new(
+            "no_images",
+            Severity::Defect,
+            lang.pick(
+                "Hay archivos de un estudio, pero ninguna imagen.",
+                "There are files of a study, but no images.",
+            )
+            .to_string(),
+        ));
+    }
+    let usable_series = all_series().filter(|series| series.usable).count();
+    let every_issue = issues
         .iter()
-        .any(|issue| issue.severity == "error" || issue.severity == "warning")
-        || global_issues
-            .iter()
-            .any(|issue| issue.severity == "error" || issue.severity == "warning")
-        || dicomdir_missing_count > 0
-        || dicomdir_unreferenced_count > 0;
-    let three_d_affected = study_reports.iter().any(|study| {
-        study
-            .series
-            .iter()
-            .any(|series| series.use_for_3d && series.three_d_affected)
-    });
-    let verdict_level = if !any_usable {
-        status_cannot(lang)
-    } else if any_problem {
-        status_problems(lang)
+        .chain(reports.iter().flat_map(|study| &study.issues))
+        .chain(all_series().flat_map(|series| &series.issues));
+    let status = if no_studies {
+        Status::NoStudies
     } else {
-        status_complete(lang)
-    }
-    .to_string();
-    let verdict = if !any_usable {
-        if image_file_count == 0 {
-            lang.pick(
-                "No se puede usar: no se encontraron imágenes DICOM que se puedan abrir en este estudio.",
-                "Cannot be used: no DICOM images that can be opened were found in this study.",
-            )
-            .to_string()
-        } else {
-            lang.pick(
-                "No se puede usar: no se encontró ninguna serie que se pueda abrir en este estudio.",
-                "Cannot be used: no series that can be opened was found in this study.",
-            )
-            .to_string()
-        }
-    } else if !any_problem {
-        lang.pick(
-            "Completo hasta donde se puede comprobar: no se encontraron problemas en lo que se puede revisar de este estudio (la integridad total no se puede confirmar).",
-            "Complete as far as can be known: no problems were found in what can be checked in this study (full completeness cannot be confirmed).",
-        )
-        .to_string()
-    } else {
-        let open_clause = open_images_clause(lang, open_image_count, image_file_count);
-        let mut sentence = match lang {
-            Language::Es => format!("Se puede usar, con problemas en este estudio: {open_clause}"),
-            Language::En => format!("Usable with problems in this study: {open_clause}"),
-        };
-        if unusable_series_total > 0 {
-            sentence.push_str(&match lang {
-                Language::Es => format!("; {unusable_series_total} serie(s) no se puede(n) usar"),
-                Language::En => format!("; {unusable_series_total} series cannot be used"),
-            });
-        }
-        if recommended_series.is_empty() {
-            sentence.push_str(match lang {
-                Language::Es => "; no hay ninguna serie adecuada para 3D",
-                Language::En => "; no series is suitable for 3D",
-            });
-        } else if three_d_affected {
-            sentence.push_str(match lang {
-                Language::Es => "; el trabajo en 3D se ve afectado",
-                Language::En => "; 3D work is affected",
-            });
-        } else {
-            sentence.push_str(match lang {
-                Language::Es => "; las series para 3D no parecen afectadas",
-                Language::En => "; 3D series do not appear to be affected",
-            });
-        }
-        sentence.push('.');
-        sentence
+        Status::new(every_issue, usable_series > 0)
     };
-    let source = if privacy.show_free_text {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .map(ToOwned::to_owned)
-    } else {
-        None
+    let findings = Findings {
+        lang,
+        status,
+        opened,
+        total,
+        issues: &issues,
+        studies: &reports,
     };
-    let input_kind = match (media.kind, lang) {
-        (InputKind::Folder, Language::Es) => "carpeta",
-        (InputKind::Folder, Language::En) => "folder",
-        (InputKind::Zip, Language::Es) => "ZIP",
-        (InputKind::Zip, Language::En) => "zip",
+    let verdict = verdict(&findings);
+    let level = status.label(lang).to_string();
+    let request_text = request_text(&findings);
+    let what_to_do = what_to_do(&findings);
+    let how_to_view = how_to_view(&findings, other_files.has_viewer);
+    let kind = match media.kind {
+        InputKind::Folder => lang.pick("carpeta", "folder"),
+        InputKind::Zip => lang.pick("ZIP", "zip"),
     };
-    let media_report = MediaReport {
-        kind: input_kind.to_string(),
-        file_count: media.files.len(),
-        dicomdir: dicomdir_report,
-        zip: zip_report,
-        problems: all_media_issues,
-    };
-    let disclaimer = disclaimers(lang, privacy.show_free_text);
-    let thumbnails_warning = disclaimer.thumbnails.clone();
-    let mut report = DoctorReport {
+    let disclaimers = disclaimers(lang, privacy.show_free_text);
+    let index_count = |of: fn(&super::DicomDirReport) -> usize| index.report.as_ref().map_or(0, of);
+    DoctorReport {
         tool: "voxel-doctor".to_string(),
-        schema_version: 1,
+        schema_version: 2,
         language: lang.code().to_string(),
-        verdict: verdict.clone(),
-        verdict_level: verdict_level.clone(),
+        verdict_level: level.clone(),
+        verdict_code: status,
         input: InputReport {
-            kind: input_kind.to_string(),
+            kind: kind.to_string(),
             file_count: media.files.len(),
-            source,
+            source: path
+                .file_name()
+                .filter(|_| privacy.show_free_text)
+                .map(|name| name.to_string_lossy().into_owned()),
         },
         completeness: lang.pick("no se puede determinar", "unknown").to_string(),
         summary: SummaryReport {
-            status: verdict_level,
-            headline: verdict,
-            study_count: study_reports.len(),
-            series_count: series_total,
-            image_file_count,
-            usable_series_count: usable_series_total,
-            unusable_series_count: unusable_series_total,
-            recommended_series: recommended_series.clone(),
-            non_dicom_count: non_dicom.len(),
-            dicomdir_missing_count,
-            dicomdir_unreferenced_count,
-            open_image_count,
-            three_d_affected,
+            headline: if no_studies {
+                verdict.clone()
+            } else {
+                format!("{level}. {verdict}")
+            },
+            status: level,
+            study_count: reports.len(),
+            series_count: all_series().count(),
+            image_file_count: total,
+            usable_series_count: usable_series,
+            unusable_series_count: all_series().count() - usable_series,
+            recommended_series: recommended.clone(),
+            non_dicom_count: other_files.entries.len(),
+            dicomdir_missing_count: index_count(|dir| dir.missing_count),
+            dicomdir_unreferenced_count: index_count(|dir| dir.unreferenced_count),
+            open_image_count: opened,
+            three_d_affected: all_series().any(|series| series.three_d_affected),
         },
-        media: media_report,
-        non_dicom,
-        studies: study_reports,
-        issues: global_issues,
-        recommended_for_3d_series: recommended_series.clone(),
-        recommended_series,
-        request_text: String::new(),
-        thumbnails_warning,
-        disclaimers: disclaimer,
-    };
-    let extras: Vec<Issue> = report
-        .issues
-        .iter()
-        .filter(|issue| {
-            !report.media.problems.iter().any(|media_issue| {
-                media_issue.code == issue.code && media_issue.message == issue.message
-            })
-        })
-        .cloned()
-        .collect();
-    report.request_text = build_request_text(
-        lang,
-        &report.studies,
-        &report.media,
-        &extras,
-        &report.non_dicom,
-        report.media.dicomdir.as_ref(),
-    );
-    Ok(report)
+        verdict,
+        media: MediaReport {
+            kind: kind.to_string(),
+            file_count: media.files.len(),
+            dicomdir: index.report,
+            zip: zip_report,
+            problems: media_issues,
+        },
+        non_dicom: other_files.entries,
+        issues,
+        recommended_for_3d_series: recommended.clone(),
+        recommended_series: recommended,
+        what_to_do,
+        request_text,
+        how_to_view,
+        thumbnails_warning: disclaimers.thumbnails.clone(),
+        disclaimers,
+        studies: reports,
+    }
 }

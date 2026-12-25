@@ -1,604 +1,809 @@
+//! One report per series: what it is, whether it opens and what for.
+
+use std::collections::BTreeSet;
+
 use crate::dicom::DicomImage;
 use crate::doctor::media::MediaInput;
-use crate::doctor::thumbnail::thumbnail_data_uri;
+use crate::doctor::text::{count, images, join, sentence};
+use crate::doctor::thumbnail::slices_to_try;
+use crate::doctor::{Issue, Language, Privacy, SeriesReport, Severity, Status};
 use crate::error::Error;
-use crate::volume::assemble_volumes_from_images;
+use crate::volume::{Volume, assemble_volumes_from_images};
 
-use super::super::{FileIssue, Issue, Language, Privacy, SeriesReport};
-use super::SeriesDraft;
-use super::failures::add_common_failure_issues;
-use super::names::{
-    body_part_label, modality_name, open_images_phrase, plain_series_name, role_label,
-    status_cannot, status_complete, status_problems,
-};
-use super::series_meta::{classify_assembly_error, format_number, series_role, spacing_anomalies};
+use super::failures::{FailKind, FailedRecord, failure_issues};
+use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 
-fn role_reason(lang: Language, role_code: &str, geometry_available: bool) -> String {
-    match (role_code, lang) {
-        ("localizer", Language::Es) => {
-            "Se puede ver, pero no se usa para 3D porque parece una serie localizadora.".to_string()
+/// Slice positions are written with few decimals and some scanners jitter by
+/// a few hundredths of a millimetre. Gaps this close to the nominal one, as a
+/// part of it, are even for any practical use.
+const EVEN_SPACING_TOLERANCE: f64 = 0.05;
+/// Slices further apart than this give a stepped 3D model.
+const COARSE_SPACING_MM: f64 = 2.5;
+/// Fewer slices than this are not a useful volume when others are available.
+const FEW_SLICES: usize = 20;
+const LOCALIZER_TYPES: &[&str] = &["LOCALIZER", "SCOUT", "TOPOGRAM", "SURVIEW", "SCANOGRAM"];
+
+/// In the order in which they are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Role {
+    Volume,
+    /// Images with position that do not form one ordered stack.
+    Unordered,
+    /// Images without position in the patient.
+    Loose,
+    Color,
+    Single,
+    Derived,
+    Localizer,
+    Unusable,
+}
+
+impl Role {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Volume => "primary_volume",
+            Self::Localizer => "localizer",
+            Self::Derived => "derived",
+            Self::Single => "single_image",
+            Self::Color => "color",
+            Self::Loose => "separate_images",
+            Self::Unordered => "unordered",
+            Self::Unusable => "unusable",
         }
-        ("localizer", Language::En) => {
-            "It can be viewed, but it is not used for 3D because it looks like a localizer series.".to_string()
+    }
+
+    fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Volume => lang.pick("Volumen 3D", "3D volume"),
+            Self::Localizer => lang.pick("Localizador", "Localizer"),
+            Self::Derived => lang.pick("Serie derivada", "Derived series"),
+            Self::Single => lang.pick("Imagen única", "Single image"),
+            Self::Color => lang.pick("Serie en color", "Colour series"),
+            Self::Loose => lang.pick("Imágenes sueltas", "Separate images"),
+            Self::Unordered => lang.pick("Imágenes sin orden 3D", "Images without 3D order"),
+            Self::Unusable => lang.pick("No se abre", "Does not open"),
         }
-        ("derived", Language::Es) => {
-            "Se puede ver, pero no se usa para 3D porque es una serie derivada; use la adquisición original si existe.".to_string()
+    }
+
+    fn why_not_3d(self, lang: Language) -> &'static str {
+        match self {
+            Self::Volume => "",
+            Self::Localizer => lang.pick(
+                "Es la imagen de referencia con la que el técnico planifica la prueba; no sirve para 3D.",
+                "It is the reference image the technician plans the scan with; it is not for 3D.",
+            ),
+            Self::Derived => lang.pick(
+                "Está calculada a partir de otra serie; para 3D es mejor la original, si está.",
+                "It was computed from another series; for 3D the original is better, if present.",
+            ),
+            Self::Single => lang.pick(
+                "Es una sola imagen; no sirve para 3D.",
+                "It is a single image; it is not for 3D.",
+            ),
+            Self::Color => lang.pick(
+                "Son imágenes en color; se ven una a una, no en 3D.",
+                "These are colour images; they are viewed one by one, not in 3D.",
+            ),
+            Self::Loose => lang.pick(
+                "Se ven una a una. No llevan su posición en el cuerpo, así que no sirven para 3D.",
+                "They are viewed one by one. They carry no position in the body (geometry), so they are not for 3D.",
+            ),
+            Self::Unordered => lang.pick(
+                "Los archivos se leen, pero no forman una serie ordenada; no sirve para 3D tal como está.",
+                "The files can be read, but they do not form one ordered series; it is not for 3D as it is.",
+            ),
+            Self::Unusable => lang.pick("No se puede usar en 3D.", "It cannot be used in 3D."),
         }
-        ("derived", Language::En) => {
-            "It can be viewed, but it is not used for 3D because it is a derived series; use the original acquisition if available.".to_string()
-        }
-        ("single_image", Language::Es) => {
-            "Se puede ver, pero no se usa para 3D porque solo tiene una imagen.".to_string()
-        }
-        ("single_image", Language::En) => {
-            "It can be viewed, but it is not used for 3D because it has only one image.".to_string()
-        }
-        ("color", Language::Es) if geometry_available => {
-            "Se puede ver corte a corte, pero no se usa para 3D porque es una serie en color.".to_string()
-        }
-        ("color", Language::En) if geometry_available => {
-            "It can be viewed slice by slice, but it is not used for 3D because it is a colour series.".to_string()
-        }
-        ("color", Language::Es) => {
-            "Se puede ver corte a corte, pero no se usa para 3D porque no tiene geometría DICOM.".to_string()
-        }
-        ("color", Language::En) => {
-            "It can be viewed slice by slice, but it is not used for 3D because it has no DICOM geometry.".to_string()
-        }
-        (_, Language::Es) => "No se usa para 3D.".to_string(),
-        (_, Language::En) => "Not used for 3D.".to_string(),
     }
 }
 
-fn what_it_is_text(lang: Language, plain_name: &str, image_count: usize) -> String {
-    match (lang, image_count) {
-        (Language::Es, 0) => format!("{plain_name} (sin imágenes)"),
-        (Language::En, 0) => format!("{plain_name} (no images)"),
-        (Language::Es, count) => format!("{plain_name}, {count} imagen(es)"),
-        (Language::En, count) => format!("{plain_name}, {count} image(s)"),
+#[derive(Debug)]
+pub(super) struct ParsedImage {
+    pub(super) file_index: usize,
+    pub(super) image: DicomImage,
+    pub(super) blank_frames: Vec<usize>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SeriesDraft {
+    pub(super) modality: String,
+    pub(super) body_part: Option<String>,
+    pub(super) description: Option<String>,
+    pub(super) image_types: BTreeSet<String>,
+    pub(super) parsed: Vec<ParsedImage>,
+    pub(super) failed: Vec<FailedRecord>,
+}
+
+impl SeriesDraft {
+    pub(super) fn describe(
+        &mut self,
+        modality: Option<&str>,
+        body_part: Option<&str>,
+        description: Option<&str>,
+        image_types: &[String],
+    ) {
+        if self.modality.is_empty() {
+            self.modality = modality.unwrap_or_default().to_string();
+        }
+        self.body_part = self.body_part.take().or(body_part.map(str::to_string));
+        self.description = self.description.take().or(description.map(str::to_string));
+        self.image_types
+            .extend(image_types.iter().map(|token| token.to_ascii_uppercase()));
+    }
+
+    fn typed(&self, words: &[&str]) -> bool {
+        self.image_types
+            .iter()
+            .any(|token| words.iter().any(|word| token.contains(word)))
+    }
+
+    /// `DERIVED` alone also marks original images that were merely compressed
+    /// or filtered.
+    fn is_secondary(&self) -> bool {
+        self.typed(&["DERIVED"]) && self.typed(&["SECONDARY"])
+    }
+
+    /// Whether this may be the scan the other series were computed from.
+    pub(super) fn is_original_stack(&self) -> bool {
+        let images: usize = self
+            .parsed
+            .iter()
+            .map(|parsed| parsed.image.number_of_frames.max(1))
+            .sum();
+        images >= FEW_SLICES && !self.is_secondary() && !self.typed(LOCALIZER_TYPES)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn three_d_affected_text(
-    lang: Language,
-    missing: usize,
-    duplicate: usize,
-    irregular: bool,
-    truncated_corrupt: usize,
-    failed_image_count: usize,
-    unsupported_names: &[String],
-    no_geometry_count: usize,
-    lossy: bool,
-) -> Option<String> {
-    let mut reasons = Vec::new();
+pub(super) struct SeriesContext<'a> {
+    pub(super) lang: Language,
+    pub(super) privacy: &'a Privacy,
+    pub(super) media: &'a MediaInput,
+}
+
+/// A report plus the images its preview may be taken from.
+pub(super) struct BuiltSeries {
+    pub(super) role: Role,
+    pub(super) report: SeriesReport,
+    pub(super) preview: Vec<(usize, usize)>,
+}
+
+fn classify_role(draft: &SeriesDraft, color: bool, slices: usize, only_secondary: bool) -> Role {
+    let description = draft
+        .description
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let described = |words: &[&str]| words.iter().any(|word| description.contains(word));
+    if draft.typed(LOCALIZER_TYPES)
+        || described(&["localizer", "scout", "topogram", "surview", "scanogram"])
+    {
+        return Role::Localizer;
+    }
+    // Some machines, dental ones among them, call their main scan secondary:
+    // with nothing better in the study, it is the one to use.
+    let main_scan = only_secondary && slices >= FEW_SLICES;
+    if (draft.is_secondary() && !main_scan)
+        || draft.typed(&["PROJECTION IMAGE", "REFORMATTED", "SUBTRACT"])
+        || described(&["reformat", "subtraction", "fusion"])
+        || description
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "mip" | "minip" | "mpr"))
+    {
+        return Role::Derived;
+    }
+    match (color, slices) {
+        (true, _) => Role::Color,
+        (false, 0..=1) => Role::Single,
+        _ => Role::Volume,
+    }
+}
+
+/// Slices missing between the observed ones, and whether the rest is uneven.
+fn spacing_anomalies(volume: &Volume) -> (usize, bool) {
+    let nominal = volume.spacing_mm[0];
+    if !volume.has_geometry || !nominal.is_finite() || nominal <= 0.0 {
+        return (0, false);
+    }
+    let mut missing = 0usize;
+    let mut uneven = false;
+    for pair in volume.z_positions_mm.windows(2) {
+        let ratio = (pair[1] - pair[0]) / nominal;
+        let nearest = ratio.round();
+        if nearest >= 1.0 && (ratio - nearest).abs() <= EVEN_SPACING_TOLERANCE {
+            missing += nearest as usize - 1;
+        } else {
+            uneven = true;
+        }
+    }
+    (missing, uneven)
+}
+
+fn millimetres(lang: Language, value: f64) -> String {
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
     match lang {
-        Language::Es => {
-            if missing > 0 {
-                reasons.push(format!("faltan {missing} corte(s)"));
-            }
-            if duplicate > 0 {
-                reasons.push(format!("se descartaron {duplicate} corte(s) duplicado(s)"));
-            }
-            if irregular {
-                reasons.push("el espaciado es irregular".to_string());
-            }
-            if truncated_corrupt > 0 {
-                reasons.push(format!("{truncated_corrupt} archivo(s) están dañados"));
-            } else if failed_image_count > 0 {
-                reasons.push("uno o más archivos no se pueden leer".to_string());
-            }
-            if !unsupported_names.is_empty() {
-                reasons.push(format!(
-                    "hay compresión no compatible ({})",
-                    unsupported_names.join(", ")
-                ));
-            }
-            if no_geometry_count > 0 {
-                reasons.push(format!(
-                    "{no_geometry_count} imagen(es) no tienen geometría"
-                ));
-            }
-            if lossy {
-                reasons.push("la imagen tiene compresión con pérdida".to_string());
-            }
-            if reasons.is_empty() {
-                None
-            } else {
-                Some(format!(
-                    "El trabajo en 3D se ve afectado: {}.",
-                    reasons.join(", ")
-                ))
-            }
-        }
-        Language::En => {
-            if missing > 0 {
-                reasons.push(format!("{missing} slice(s) are missing"));
-            }
-            if duplicate > 0 {
-                reasons.push(format!("{duplicate} duplicate slice(s) were dropped"));
-            }
-            if irregular {
-                reasons.push("spacing is irregular".to_string());
-            }
-            if truncated_corrupt > 0 {
-                reasons.push(format!("{truncated_corrupt} file(s) are damaged"));
-            } else if failed_image_count > 0 {
-                reasons.push("one or more files cannot be read".to_string());
-            }
-            if !unsupported_names.is_empty() {
-                reasons.push(format!(
-                    "unsupported compression is present ({})",
-                    unsupported_names.join(", ")
-                ));
-            }
-            if no_geometry_count > 0 {
-                reasons.push(format!("{no_geometry_count} image(s) have no geometry"));
-            }
-            if lossy {
-                reasons.push("the image is lossily compressed".to_string());
-            }
-            if reasons.is_empty() {
-                None
-            } else {
-                Some(format!("3D work is affected: {}.", reasons.join(", ")))
-            }
-        }
+        Language::Es => text.replace('.', ","),
+        Language::En => text.to_string(),
     }
 }
 
-pub(super) fn build_series_reports(
-    series_counter: &mut usize,
-    study_id: &str,
-    draft: SeriesDraft,
-    lang: Language,
-    privacy: &Privacy,
-    media: &MediaInput,
-) -> Vec<SeriesReport> {
-    let SeriesDraft {
-        raw_series_uid,
-        raw_modality,
-        raw_body_part,
-        raw_description,
-        image_types,
-        parsed,
-        failed,
-    } = draft;
-    let first_series_id = {
-        let id = format!("series-{}", *series_counter);
-        *series_counter += 1;
-        id
+fn unordered_reason(error: &Error, lang: Language) -> &'static str {
+    let lower = error.to_string().to_ascii_lowercase();
+    if lower.contains("duplicate slice") {
+        lang.pick(
+            "Hay varias imágenes distintas en la misma posición.",
+            "Several different images are at the same position.",
+        )
+    } else if lower.contains("dimensions") {
+        lang.pick(
+            "Las imágenes tienen tamaños distintos.",
+            "The images have different sizes.",
+        )
+    } else if lower.contains("orientation") {
+        lang.pick(
+            "Las imágenes están tomadas en direcciones distintas.",
+            "The images were taken in different directions.",
+        )
+    } else if lower.contains("modality") {
+        lang.pick(
+            "Las imágenes son de tipos de prueba distintos.",
+            "The images are of different kinds of scan.",
+        )
+    } else if lower.contains("pixelspacing") || lower.contains("spacing") {
+        lang.pick(
+            "Las imágenes tienen escalas distintas.",
+            "The images have different scales.",
+        )
+    } else if lower.contains("memory budget") {
+        lang.pick(
+            "La serie es demasiado grande para montarla en 3D aquí.",
+            "The series is too large to assemble in 3D here.",
+        )
+    } else {
+        lang.pick(
+            "Las posiciones de las imágenes no encajan entre sí.",
+            "The positions of the images do not fit together.",
+        )
+    }
+}
+
+fn issue(code: &'static str, severity: Severity, lang: Language, es: &str, en: &str) -> Issue {
+    Issue::new(code, severity, lang.pick(es, en).to_string())
+}
+
+/// Notes the assembler leaves as warnings, in plain words.
+fn assembly_notes(volume: &Volume, lang: Language) -> Vec<Issue> {
+    let warned = |needle: &str| {
+        volume
+            .warnings
+            .iter()
+            .any(|warning| warning.to_ascii_lowercase().contains(needle))
     };
-    let modality_label = modality_name(lang, &raw_modality);
-    let modality = modality_label.clone();
-    let raw_body_part_value = privacy.body_part(raw_body_part.as_deref());
-    let body_part = body_part_label(lang, raw_body_part_value.as_deref());
-    let description = privacy.free_text(raw_description.as_deref());
-    let plain_name = plain_series_name(lang, &raw_modality, raw_body_part_value.as_deref());
-    let parsed_keys: Vec<String> = parsed.iter().map(|(key, _)| key.clone()).collect();
-    let parsed_images: Vec<DicomImage> = parsed.into_iter().map(|(_, image)| image).collect();
-    let parsed_file_count = parsed_images.len();
-    let parsed_image_count: usize = parsed_images
+    let mut notes = Vec::new();
+    if warned("lossy") {
+        notes.push(issue(
+            "lossy_compression",
+            Severity::Notice,
+            lang,
+            "Las imágenes se guardaron con compresión que pierde detalle; para medir o para 3D es mejor la versión original.",
+            "The images were saved with lossy compression; for measuring or 3D the original version is better.",
+        ));
+    }
+    if warned("gantry tilt") {
+        notes.push(issue(
+            "gantry_tilt",
+            Severity::Info,
+            lang,
+            "El escáner estaba inclinado; algunos programas 3D deforman estas series si no lo corrigen.",
+            "The scanner was tilted; some 3D programs distort these series unless they correct it.",
+        ));
+    }
+    let repeated = volume
+        .warnings
         .iter()
-        .map(|image| image.number_of_frames.max(1))
-        .sum();
-    let failed_image_count = failed.iter().filter(|failed| failed.image_like).count();
-    let file_count = parsed_file_count + failed.len();
-    let file_issues: Vec<FileIssue> = failed.iter().map(|failed| failed.issue.clone()).collect();
-    let thumbnail = parsed_keys
-        .first()
-        .and_then(|key| media.files.iter().find(|file| &file.key == key))
-        .and_then(|file| thumbnail_data_uri(media, file));
-    let mut base = SeriesReport {
-        series_id: first_series_id,
-        study_id: study_id.to_string(),
-        uid: String::new(),
-        modality,
-        modality_label: modality_label.clone(),
-        body_part,
-        description,
-        what_it_is: what_it_is_text(lang, &plain_name, parsed_image_count + failed_image_count),
-        plain_name: plain_name.clone(),
-        status: status_cannot(lang).to_string(),
-        image_count: parsed_image_count + failed_image_count,
-        readable_image_count: parsed_image_count,
-        file_count,
-        usable: false,
-        usable_reason: String::new(),
-        role: role_label(lang, "unusable"),
-        role_code: "unusable".to_string(),
-        use_for_3d: false,
-        preferred_for_3d: false,
-        three_d_affected: false,
-        three_d_impact: String::new(),
-        not_for_3d_reason: None,
-        rows: None,
-        cols: None,
-        spacing_mm: None,
-        geometry_available: false,
-        missing_slices: 0,
-        duplicate_slices: 0,
-        irregular_spacing: false,
-        truncated_or_corrupt_files: 0,
-        unsupported_compression: Vec::new(),
-        images_without_geometry: 0,
-        issues: Vec::new(),
-        file_issues,
-        thumbnail_data_uri: thumbnail.clone(),
-        thumbnail_warning: lang
-            .pick(
-                "Las miniaturas pueden contener texto grabado en la imagen.",
-                "Thumbnails may contain burned-in text.",
+        .filter(|warning| warning.contains("dropped duplicate slice"))
+        .count();
+    if repeated > 0 {
+        notes.push(Issue::counted(
+            "duplicate_slices",
+            Severity::Info,
+            repeated,
+            sentence(
+                lang,
+                repeated,
+                (
+                    "1 imagen está repetida, idéntica; no molesta.",
+                    "{} imágenes están repetidas, idénticas; no molestan.",
+                ),
+                (
+                    "1 image is an identical duplicate; it does no harm.",
+                    "{} images are identical duplicates; they do no harm.",
+                ),
+            ),
+        ));
+    }
+    notes
+}
+
+fn blank_issue(lang: Language, slices: &[bool]) -> Option<Issue> {
+    let blank = slices.iter().filter(|blank| **blank).count();
+    if blank == 0 {
+        return None;
+    }
+    let total = slices.len();
+    // Slices past the end of the body are often left empty.
+    let inside = {
+        let first = slices.iter().position(|blank| !blank).unwrap_or(0);
+        let last = slices.iter().rposition(|blank| !blank).unwrap_or(0);
+        slices[first..=last].contains(&true)
+    };
+    let (severity, es, en) = if blank >= total {
+        (
+            Severity::Defect,
+            (
+                "La imagen está vacía: toda de un solo tono.",
+                "Todas las imágenes ({}) están vacías: de un solo tono.",
+            ),
+            (
+                "The image is blank: a single flat tone.",
+                "All images ({}) are blank: a single flat tone.",
+            ),
+        )
+    } else if !inside {
+        (
+            Severity::Info,
+            (
+                "1 imagen del extremo está vacía; suele ser normal.",
+                "{} imágenes de los extremos están vacías; suele ser normal.",
+            ),
+            (
+                "1 image at the end is blank; this is usually normal.",
+                "{} images at the ends are blank; this is usually normal.",
+            ),
+        )
+    } else {
+        (
+            Severity::Notice,
+            (
+                "1 imagen está vacía: toda de un solo tono.",
+                "{} imágenes están vacías: de un solo tono.",
+            ),
+            (
+                "1 image is blank: a single flat tone.",
+                "{} images are blank: a single flat tone.",
+            ),
+        )
+    };
+    Some(Issue::counted(
+        "blank_images",
+        severity,
+        blank,
+        sentence(lang, blank, es, en),
+    ))
+}
+
+/// A set of readable images that the report shows as one card.
+struct Stack {
+    role: Role,
+    /// Position in `SeriesDraft::parsed` and frame of every slice, in order.
+    slices: Vec<(usize, usize)>,
+    volume: Option<Volume>,
+    issues: Vec<Issue>,
+}
+
+fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) -> Vec<Stack> {
+    let (ordered, loose): (Vec<usize>, Vec<usize>) = (0..draft.parsed.len()).partition(|&at| {
+        let image = &draft.parsed[at].image;
+        image.has_geometry || image.is_color()
+    });
+    let all_frames = |positions: &[usize]| -> Vec<(usize, usize)> {
+        let mut positions = positions.to_vec();
+        positions.sort_by_key(|&at| draft.parsed[at].image.instance_number);
+        positions
+            .into_iter()
+            .flat_map(|at| {
+                let frames = draft.parsed[at].image.number_of_frames.max(1);
+                (0..frames).map(move |frame| (at, frame))
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    if !ordered.is_empty() {
+        let images: Vec<DicomImage> = ordered
+            .iter()
+            .map(|&at| draft.parsed[at].image.clone())
+            .collect();
+        match assemble_volumes_from_images(&images) {
+            Ok(volumes) if !volumes.is_empty() => {
+                for (volume, sources) in volumes {
+                    let role = classify_role(draft, volume.color, volume.slices, only_secondary);
+                    let mut issues = assembly_notes(&volume, lang);
+                    if role == Role::Volume {
+                        issues.extend(spacing_issues(&volume, lang));
+                    }
+                    out.push(Stack {
+                        role,
+                        slices: sources
+                            .into_iter()
+                            .map(|(image, frame)| (ordered[image], frame))
+                            .collect(),
+                        volume: Some(volume),
+                        issues,
+                    });
+                }
+            }
+            result => {
+                let error = result
+                    .err()
+                    .unwrap_or_else(|| Error::Geometry("empty series".to_string()));
+                let role = match classify_role(draft, false, ordered.len(), only_secondary) {
+                    // Reference images are taken in several directions.
+                    Role::Localizer => Role::Localizer,
+                    _ => Role::Unordered,
+                };
+                let severity = if role == Role::Localizer {
+                    Severity::Info
+                } else {
+                    Severity::Notice
+                };
+                out.push(Stack {
+                    role,
+                    slices: all_frames(&ordered),
+                    volume: None,
+                    issues: vec![Issue::new(
+                        "unordered_series",
+                        severity,
+                        unordered_reason(&error, lang).to_string(),
+                    )],
+                });
+            }
+        }
+    }
+    if !loose.is_empty() {
+        let slices = all_frames(&loose);
+        // Scans made of slices should say where each slice lies; radiographs,
+        // ultrasound and scanned documents are complete without it.
+        let expected = matches!(draft.modality.as_str(), "CT" | "MR" | "PT" | "NM");
+        let issues = expected.then(|| {
+            Issue::counted(
+                "no_geometry",
+                Severity::Notice,
+                slices.len(),
+                sentence(
+                    lang,
+                    slices.len(),
+                    (
+                        "1 imagen no lleva su posición en el cuerpo; se ve, pero no sirve para 3D.",
+                        "{} imágenes no llevan su posición en el cuerpo; se ven, pero no sirven para 3D.",
+                    ),
+                    (
+                        "1 image carries no position in the body (geometry); it can be viewed, but not used in 3D.",
+                        "{} images carry no position in the body (geometry); they can be viewed, but not used in 3D.",
+                    ),
+                ),
+            )
+        });
+        out.push(Stack {
+            role: match classify_role(draft, false, slices.len(), only_secondary) {
+                Role::Volume | Role::Color => Role::Loose,
+                role => role,
+            },
+            slices,
+            volume: None,
+            issues: issues.into_iter().collect(),
+        });
+    }
+    out
+}
+
+fn spacing_issues(volume: &Volume, lang: Language) -> Vec<Issue> {
+    let (missing, uneven) = spacing_anomalies(volume);
+    let mut issues = Vec::new();
+    if missing > 0 {
+        let every = millimetres(lang, volume.spacing_mm[0]);
+        issues.push(Issue::counted(
+            "missing_slices",
+            Severity::Defect,
+            missing,
+            sentence(
+                lang,
+                missing,
+                (
+                    "Falta 1 corte en medio de la serie (hay uno cada {mm} mm).",
+                    "Faltan {} cortes en medio de la serie (hay uno cada {mm} mm).",
+                ),
+                (
+                    "1 slice is missing in the middle of the series (one every {mm} mm).",
+                    "{} slices are missing in the middle of the series (one every {mm} mm).",
+                ),
+            )
+            .replace("{mm}", &every),
+        ));
+    }
+    if uneven {
+        issues.push(issue(
+            "irregular_spacing",
+            Severity::Defect,
+            lang,
+            "Los cortes no están a distancias iguales; pueden faltar imágenes.",
+            "The spacing between slices is irregular; images may be missing.",
+        ));
+    }
+    issues
+}
+
+/// What the series is good for in 3D, for a dentist or a technician.
+fn three_d_impact(
+    lang: Language,
+    issues: &[Issue],
+    failed: usize,
+    spacing_mm: f64,
+) -> (bool, String) {
+    let has = |code: &str| issues.iter().find(|issue| issue.code == code);
+    let mut reasons = Vec::new();
+    if let Some(missing) = has("missing_slices").and_then(|issue| issue.count) {
+        reasons.push(sentence(
+            lang,
+            missing,
+            ("falta 1 corte", "faltan {} cortes"),
+            ("1 slice is missing", "{} slices are missing"),
+        ));
+    }
+    if has("irregular_spacing").is_some() {
+        reasons.push(
+            lang.pick(
+                "los cortes no están a distancias iguales",
+                "slice spacing is irregular",
             )
             .to_string(),
-    };
-    let failures = failed;
-    let mut common_issues = Vec::new();
-    let mut truncated_corrupt = 0usize;
-    let mut no_geometry_count = 0usize;
-    let mut unsupported_names = Vec::new();
-    add_common_failure_issues(
-        &failures,
-        lang,
-        &mut common_issues,
-        &mut truncated_corrupt,
-        &mut no_geometry_count,
-        &mut unsupported_names,
-    );
-    let has_parsed = !parsed_images.is_empty();
-    if !has_parsed {
-        base.uid = privacy.uid(&raw_series_uid);
-        base.image_count = failed_image_count;
-        base.readable_image_count = 0;
-        base.truncated_or_corrupt_files = truncated_corrupt;
-        base.unsupported_compression = unsupported_names.clone();
-        base.images_without_geometry = no_geometry_count;
-        base.issues = common_issues;
-        base.what_it_is = what_it_is_text(lang, &plain_name, failed_image_count);
-        if no_geometry_count > 0 {
-            return return_no_usable(
-                base,
-                lang,
-                lang.pick(
-                    "Las imágenes no tienen geometría DICOM.",
-                    "The images have no DICOM geometry.",
-                ),
-            );
-        }
-        if truncated_corrupt > 0 {
-            return return_no_usable(
-                base,
-                lang,
-                lang.pick(
-                    "Uno o más archivos están truncados o corruptos.",
-                    "One or more files are truncated or corrupt.",
-                ),
-            );
-        }
-        if !unsupported_names.is_empty() {
-            let reason = match lang {
-                Language::Es => format!(
-                    "Compresión no compatible ({}).",
-                    unsupported_names.join(", ")
-                ),
-                Language::En => format!(
-                    "Unsupported compression ({}).",
-                    unsupported_names.join(", ")
-                ),
-            };
-            return return_no_usable(base, lang, &reason);
-        }
-        return return_no_usable(
-            base,
-            lang,
-            lang.pick(
-                "No se encontraron imágenes legibles.",
-                "No readable images were found.",
-            ),
         );
     }
-    match assemble_volumes_from_images(&parsed_images) {
-        Ok(volumes) if !volumes.is_empty() => {
-            let mut reports = Vec::with_capacity(volumes.len());
-            for (volume_index, volume) in volumes.into_iter().enumerate() {
-                let mut report = if volume_index == 0 {
-                    base.clone()
-                } else {
-                    let mut extra = base.clone();
-                    extra.series_id = format!("series-{}", *series_counter);
-                    *series_counter += 1;
-                    extra.image_count = volume.slices;
-                    extra.readable_image_count = volume.slices;
-                    extra.thumbnail_data_uri = thumbnail.clone();
-                    extra
-                };
-                report.uid = privacy.uid(&volume.series_uid);
-                report.rows = Some(volume.rows);
-                report.cols = Some(volume.cols);
-                report.geometry_available = volume.has_geometry;
-                report.spacing_mm = Some(if volume.color && !volume.has_geometry {
-                    [0.0, 0.0, 0.0]
-                } else {
-                    volume.spacing_mm
-                });
-                report.readable_image_count = volume.slices;
-                report.image_count = volume.slices
-                    + if volume_index == 0 {
-                        failed_image_count
-                    } else {
-                        0
-                    };
-                report.what_it_is = what_it_is_text(lang, &plain_name, report.image_count);
-                report.truncated_or_corrupt_files = truncated_corrupt;
-                report.unsupported_compression = unsupported_names.clone();
-                report.images_without_geometry = no_geometry_count;
-                let mut issues = common_issues.clone();
-                let (missing, mut irregular) = spacing_anomalies(&volume);
-                let mut duplicate = 0usize;
-                let mut no_geom_volume = !volume.has_geometry;
-                for warning in &volume.warnings {
-                    let lower = warning.to_ascii_lowercase();
-                    if lower.contains("dropped duplicate slice") {
-                        duplicate += 1;
-                    } else if lower.contains("non-uniform slice spacing") {
-                        irregular = true;
-                    } else if lower.contains("no dicom geometry") {
-                        no_geom_volume = true;
-                    } else if lower.contains("tilted") {
-                        issues.push(Issue {
-                            code: "tilted".to_string(),
-                            severity: "info".to_string(),
-                            message: lang
-                                .pick(
-                                    "La serie está inclinada respecto a los ejes del paciente.",
-                                    "The series is tilted relative to the patient axes.",
-                                )
-                                .to_string(),
-                            count: None,
-                        });
-                    } else if lower.contains("gantry tilt") {
-                        issues.push(Issue {
-                            code: "gantry_tilt".to_string(),
-                            severity: "info".to_string(),
-                            message: lang
-                                .pick(
-                                    "La serie tiene inclinación de gantry; las vistas no axiales se corrigen por cizallamiento.",
-                                    "The series has a gantry tilt; non-axial views are shear-corrected.",
-                                )
-                                .to_string(),
-                            count: None,
-                        });
-                    } else if lower.contains("lossy") {
-                        issues.push(Issue {
-                            code: "lossy_compression".to_string(),
-                            severity: "warning".to_string(),
-                            message: lang
-                                .pick(
-                                    "Los datos de imagen se comprimieron con pérdida; los valores son aproximados.",
-                                    "The image data was lossily compressed; reconstructed values are approximate.",
-                                )
-                                .to_string(),
-                            count: None,
-                        });
-                    } else if lower.contains("burned-in") {
-                        issues.push(Issue {
-                            code: "burned_in_text".to_string(),
-                            severity: "info".to_string(),
-                            message: lang
-                                .pick(
-                                    "Las imágenes pueden contener texto grabado; no se interpreta ni se oculta.",
-                                    "Images may contain burned-in text; it is not interpreted or redacted.",
-                                )
-                                .to_string(),
-                            count: None,
-                        });
-                    }
-                }
-                if missing > 0 {
-                    report.missing_slices = missing;
-                    issues.push(Issue {
-                        code: "missing_slices".to_string(),
-                        severity: "warning".to_string(),
-                        message: match lang {
-                            Language::En => format!(
-                                "{missing} slice(s) are missing between observed slices (expected spacing {} mm).",
-                                format_number(volume.spacing_mm[0])
-                            ),
-                            Language::Es => format!(
-                                "Faltan {missing} corte(s) entre los cortes observados (espaciado esperado {} mm).",
-                                format_number(volume.spacing_mm[0])
-                            ),
-                        },
-                        count: Some(missing),
-                    });
-                }
-                if irregular {
-                    report.irregular_spacing = true;
-                    issues.push(Issue {
-                        code: "irregular_spacing".to_string(),
-                        severity: "warning".to_string(),
-                        message: lang
-                            .pick(
-                                "El espaciado entre los cortes observados no es uniforme.",
-                                "Slice spacing is irregular between the observed slices.",
-                            )
-                            .to_string(),
-                        count: None,
-                    });
-                }
-                if duplicate > 0 {
-                    report.duplicate_slices = duplicate;
-                    issues.push(Issue {
-                        code: "duplicate_slices".to_string(),
-                        severity: "warning".to_string(),
-                        message: match lang {
-                            Language::En => format!(
-                                "{duplicate} duplicate slice(s) with identical pixels were dropped."
-                            ),
-                            Language::Es => format!(
-                                "Se descartaron {duplicate} corte(s) duplicado(s) con píxeles idénticos."
-                            ),
-                        },
-                        count: Some(duplicate),
-                    });
-                }
-                if no_geom_volume {
-                    report.geometry_available = false;
-                    report.images_without_geometry =
-                        report.images_without_geometry.max(volume.slices);
-                    if !issues.iter().any(|issue| issue.code == "no_geometry") {
-                        issues.push(Issue {
-                            code: "no_geometry".to_string(),
-                            severity: "warning".to_string(),
-                            message: lang
-                                .pick(
-                                    "Las imágenes no tienen geometría DICOM (posición, orientación o espaciado de píxel); solo se pueden ver corte a corte.",
-                                    "Images have no DICOM geometry (position, orientation or pixel spacing); they can only be viewed slice by slice.",
-                                )
-                                .to_string(),
-                            count: None,
-                        });
-                    }
-                }
-                let usable = true;
-                report.usable = usable;
-                let role_code = series_role(
-                    raw_description.as_deref(),
-                    &image_types,
-                    usable,
-                    volume.color,
-                    report.geometry_available,
-                    report.image_count,
-                );
-                report.role_code = role_code.to_string();
-                report.role = role_label(lang, role_code);
-                report.use_for_3d = role_code == "primary_volume";
-                let has_problems = issues
-                    .iter()
-                    .any(|issue| issue.severity == "error" || issue.severity == "warning");
-                report.status = if has_problems {
-                    status_problems(lang)
-                } else {
-                    status_complete(lang)
-                }
-                .to_string();
-                let open_phrase =
-                    open_images_phrase(lang, report.readable_image_count, report.image_count);
-                if report.use_for_3d {
-                    let lossy = issues.iter().any(|issue| issue.code == "lossy_compression");
-                    let impact = three_d_affected_text(
-                        lang,
-                        missing,
-                        duplicate,
-                        irregular,
-                        truncated_corrupt,
-                        failed_image_count,
-                        &unsupported_names,
-                        no_geometry_count,
-                        lossy,
-                    );
-                    report.three_d_affected = impact.is_some();
-                    report.three_d_impact = impact.unwrap_or_else(|| {
-                        lang.pick(
-                            "El trabajo en 3D no parece afectado.",
-                            "3D work does not appear to be affected.",
-                        )
-                        .to_string()
-                    });
-                    report.usable_reason = format!("{} {}", open_phrase, report.three_d_impact);
-                } else {
-                    report.three_d_affected = false;
-                    let reason = role_reason(lang, role_code, report.geometry_available);
-                    report.three_d_impact = reason.clone();
-                    report.not_for_3d_reason = Some(reason.clone());
-                    report.usable_reason = format!("{} {}", open_phrase, reason);
-                }
-                report.issues = issues;
-                reports.push(report);
-            }
-            reports
-        }
-        other => {
-            let problem = match other {
-                Err(err) => classify_assembly_error(&err, lang),
-                Ok(_) => classify_assembly_error(
-                    &Error::Geometry("cannot assemble an empty series".to_string()),
-                    lang,
+    if failed > 0 {
+        reasons.push(sentence(
+            lang,
+            failed,
+            ("1 imagen no se abre", "{} imágenes no se abren"),
+            ("1 image does not open", "{} images do not open"),
+        ));
+    }
+    if !reasons.is_empty() {
+        let reasons = join(lang, &reasons);
+        return (
+            true,
+            match lang {
+                Language::Es => format!(
+                    "Para el dentista o el técnico: {reasons}; la reconstrucción en 3D puede salir mal."
                 ),
-            };
-            base.uid = privacy.uid(&raw_series_uid);
-            base.image_count = parsed_image_count + failed_image_count;
-            base.readable_image_count = parsed_image_count;
-            base.truncated_or_corrupt_files = truncated_corrupt;
-            base.unsupported_compression = unsupported_names;
-            base.images_without_geometry = no_geometry_count
-                + if problem.no_geometry {
-                    parsed_image_count
-                } else {
-                    0
-                };
-            if problem.duplicate {
-                base.duplicate_slices = 1;
-            }
-            if problem.irregular {
-                base.irregular_spacing = true;
-            }
-            if problem.no_geometry {
-                base.geometry_available = false;
-            }
-            base.issues.push(Issue {
-                code: problem.code.to_string(),
-                severity: "error".to_string(),
-                message: problem.message.clone(),
-                count: None,
-            });
-            base.issues.extend(common_issues);
-            base.usable = false;
-            base.status = status_cannot(lang).to_string();
-            let open_phrase = open_images_phrase(lang, base.readable_image_count, base.image_count);
-            base.usable_reason = format!("{} {}", open_phrase, problem.message);
-            base.role = role_label(lang, "unusable");
-            base.role_code = "unusable".to_string();
-            base.use_for_3d = false;
-            base.three_d_affected = false;
-            base.three_d_impact = lang
-                .pick(
-                    "No hay un volumen 3D utilizable.",
-                    "No usable 3D volume is available.",
-                )
-                .to_string();
-            base.not_for_3d_reason = Some(problem.message);
-            vec![base]
-        }
+                Language::En => {
+                    format!("For the dentist or technician: {reasons}; the 3D model may be wrong.")
+                }
+            },
+        );
+    }
+    if spacing_mm > COARSE_SPACING_MM {
+        let every = millimetres(lang, spacing_mm);
+        return (
+            false,
+            match lang {
+                Language::Es => format!(
+                    "Se puede montar en 3D, pero con poco detalle: hay un corte cada {every} mm."
+                ),
+                Language::En => {
+                    format!("It can be used in 3D, with little detail: one slice every {every} mm.")
+                }
+            },
+        );
+    }
+    (
+        false,
+        lang.pick("Sirve para trabajar en 3D.", "Good for 3D work.")
+            .to_string(),
+    )
+}
+
+pub(super) fn build_series(
+    context: &SeriesContext<'_>,
+    raw_uid: &str,
+    draft: &SeriesDraft,
+    only_secondary: bool,
+) -> Vec<BuiltSeries> {
+    let lang = context.lang;
+    let mut stacks = stacks(draft, lang, only_secondary);
+    if stacks.is_empty() {
+        stacks.push(Stack {
+            role: Role::Unusable,
+            slices: Vec::new(),
+            volume: None,
+            issues: Vec::new(),
+        });
+    }
+    stacks
+        .into_iter()
+        .enumerate()
+        .map(|(position, stack)| {
+            // Files that do not open cannot be assigned to a part of a split
+            // series; they are counted once, with the first one.
+            let failed: &[FailedRecord] = if position == 0 { &draft.failed } else { &[] };
+            build_report(context, raw_uid, draft, stack, failed)
+        })
+        .collect()
+}
+
+fn build_report(
+    context: &SeriesContext<'_>,
+    raw_uid: &str,
+    draft: &SeriesDraft,
+    stack: Stack,
+    failed: &[FailedRecord],
+) -> BuiltSeries {
+    let lang = context.lang;
+    let privacy = context.privacy;
+
+    let mut files: Vec<usize> = stack.slices.iter().map(|&(at, _)| at).collect();
+    files.sort_unstable();
+    files.dedup();
+    let readable = stack.slices.len();
+    let total = readable + failed.len();
+    let blank_slices: Vec<bool> = stack
+        .slices
+        .iter()
+        .map(|&(at, frame)| draft.parsed[at].blank_frames.contains(&frame))
+        .collect();
+    let blank = blank_slices.iter().filter(|blank| **blank).count();
+    let mut issues = failure_issues(failed, lang);
+    issues.extend(blank_issue(lang, &blank_slices));
+    issues.extend(stack.issues);
+    let role = if readable > 0 && blank >= readable {
+        Role::Unusable
+    } else {
+        stack.role
+    };
+    let spacing_mm = stack
+        .volume
+        .as_ref()
+        .filter(|volume| volume.has_geometry)
+        .map(|volume| volume.spacing_mm);
+    let use_for_3d = role == Role::Volume;
+    let without_position = files.iter().any(|&at| !draft.parsed[at].image.has_geometry);
+    let (three_d_affected, impact) = if use_for_3d {
+        three_d_impact(
+            lang,
+            &issues,
+            failed.len(),
+            spacing_mm.map_or(0.0, |mm| mm[0]),
+        )
+    } else {
+        (false, role.why_not_3d(lang).to_string())
+    };
+    let usable = role != Role::Unusable;
+    let status = Status::new(&issues, usable);
+    let modality = modality_name(lang, &draft.modality);
+    let body_part = privacy.body_part(draft.body_part.as_deref());
+    let plain_name = plain_series_name(lang, &draft.modality, body_part.as_deref());
+    let opens = open_images_phrase(lang, readable, total);
+    let issue_count = |code: &str| {
+        issues
+            .iter()
+            .find(|issue| issue.code == code)
+            .and_then(|issue| issue.count)
+            .unwrap_or(0)
+    };
+    let first = files.first().map(|&at| &draft.parsed[at].image);
+    let failed_as = |kinds: &[FailKind]| {
+        failed
+            .iter()
+            .filter(|record| kinds.contains(&record.kind))
+            .count()
+    };
+    let mut compressions: Vec<String> = failed
+        .iter()
+        .filter(|record| record.kind == FailKind::UnsupportedCompression)
+        .filter_map(|record| record.compression(lang))
+        .collect();
+    compressions.sort_unstable();
+    compressions.dedup();
+    let report = SeriesReport {
+        // Numbered once all series are known and sorted.
+        series_id: String::new(),
+        study_id: String::new(),
+        uid: privacy.uid(
+            stack
+                .volume
+                .as_ref()
+                .map_or(raw_uid, |volume| volume.series_uid.as_str()),
+        ),
+        modality: modality.clone(),
+        body_part: body_part_label(lang, body_part.as_deref()),
+        description: privacy.free_text(draft.description.as_deref()),
+        what_it_is: format!("{plain_name}, {}", images(lang, total)),
+        plain_name,
+        modality_label: modality,
+        status: status.label(lang).to_string(),
+        status_code: status,
+        image_count: total,
+        readable_image_count: readable,
+        file_count: files.len() + failed.len(),
+        usable,
+        usable_reason: format!("{opens} {impact}"),
+        role: role.label(lang).to_string(),
+        role_code: role.code(),
+        use_for_3d,
+        preferred_for_3d: false,
+        three_d_affected,
+        not_for_3d_reason: (!use_for_3d).then(|| impact.clone()),
+        three_d_impact: impact,
+        rows: first.map(|image| image.rows),
+        cols: first.map(|image| image.cols),
+        spacing_mm,
+        geometry_available: spacing_mm.is_some(),
+        missing_slices: issue_count("missing_slices"),
+        duplicate_slices: issue_count("duplicate_slices"),
+        irregular_spacing: issues.iter().any(|issue| issue.code == "irregular_spacing"),
+        truncated_or_corrupt_files: failed_as(&[FailKind::Truncated, FailKind::Corrupt]),
+        unsupported_compression: compressions,
+        images_without_geometry: if without_position { readable } else { 0 },
+        issues,
+        file_issues: failed
+            .iter()
+            .map(|record| {
+                let key = &context.media.files[record.file_index].key;
+                record.file_issue(lang, privacy, key)
+            })
+            .collect(),
+        thumbnail_data_uri: None,
+    };
+    BuiltSeries {
+        role,
+        report,
+        preview: slices_to_try(readable)
+            .into_iter()
+            .map(|slice| {
+                let (at, frame) = stack.slices[slice];
+                (draft.parsed[at].file_index, frame)
+            })
+            .collect(),
     }
 }
 
-fn return_no_usable(mut base: SeriesReport, lang: Language, reason: &str) -> Vec<SeriesReport> {
-    let open_phrase = open_images_phrase(lang, 0, 0);
-    base.status = status_cannot(lang).to_string();
-    base.usable = false;
-    base.role = role_label(lang, "unusable");
-    base.role_code = "unusable".to_string();
-    base.use_for_3d = false;
-    base.three_d_affected = false;
-    base.three_d_impact = lang
-        .pick(
-            "No hay un volumen 3D utilizable.",
-            "No usable 3D volume is available.",
-        )
-        .to_string();
-    base.usable_reason = format!("{} {}", open_phrase, reason);
-    base.not_for_3d_reason = Some(base.usable_reason.clone());
-    vec![base]
-}
-
-pub(super) fn study_modality_label(series: &[SeriesReport]) -> Option<String> {
-    series
+/// Order in which series are useful in 3D, best first.
+pub(super) fn three_d_rank(series: &SeriesReport) -> (bool, bool, bool, usize) {
+    let lossy = series
+        .issues
         .iter()
-        .map(|series| series.modality_label.clone())
-        .find(|label| !label.is_empty())
+        .any(|issue| issue.code == "lossy_compression");
+    (
+        series.readable_image_count < FEW_SLICES,
+        series.three_d_affected,
+        lossy,
+        usize::MAX - series.readable_image_count,
+    )
 }
 
-pub(super) fn study_body_part(series: &[SeriesReport]) -> Option<String> {
-    series.iter().find_map(|series| series.body_part.clone())
+pub(super) fn study_summary(
+    lang: Language,
+    series: &[SeriesReport],
+    images_total: usize,
+) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for entry in series {
+        if !names.contains(&entry.plain_name) {
+            names.push(entry.plain_name.clone());
+        }
+    }
+    let more = names.len().saturating_sub(3);
+    names.truncate(3);
+    if more > 0 {
+        names.push(lang.pick("otras", "others").to_string());
+    }
+    format!(
+        "{}: {}, {}",
+        join(lang, &names),
+        count(
+            lang,
+            series.len(),
+            ("serie", "series"),
+            ("series", "series")
+        ),
+        images(lang, images_total)
+    )
 }

@@ -64,6 +64,8 @@ fn doctor_reports_zip_method_and_short_truncated_dicom() {
 
     // A DICOM file cut before the 132-byte preamble is a truncated file, not
     // non-DICOM content.
+    let dir = TempDir::new("doctor-edge-short");
+    dir.write("good.dcm", &dcm);
     dir.write("short.dcm", &dcm[..50]);
     let (json, _) = run_doctor(dir.path(), &["--lang", "en"]);
     assert!(

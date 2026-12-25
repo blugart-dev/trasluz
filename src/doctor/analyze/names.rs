@@ -128,94 +128,17 @@ pub(super) fn plain_series_name(
     }
 }
 
-pub(super) fn role_label(lang: Language, code: &str) -> String {
-    match (code, lang) {
-        ("primary_volume", Language::Es) => "Volumen 3D",
-        ("primary_volume", Language::En) => "3D volume",
-        ("localizer", Language::Es) => "Localizador",
-        ("localizer", Language::En) => "Localizer",
-        ("derived", Language::Es) => "Serie derivada",
-        ("derived", Language::En) => "Derived series",
-        ("single_image", Language::Es) => "Imagen única",
-        ("single_image", Language::En) => "Single image",
-        ("color", Language::Es) => "Serie en color",
-        ("color", Language::En) => "Colour series",
-        (_, Language::Es) => "No se puede usar",
-        (_, Language::En) => "Cannot be used",
-    }
-    .to_string()
-}
-
-pub(super) fn status_complete(lang: Language) -> &'static str {
-    lang.pick(
-        "Completo hasta donde se puede comprobar",
-        "Complete as far as can be known",
-    )
-}
-
-pub(super) fn status_problems(lang: Language) -> &'static str {
-    lang.pick("Se puede usar, con problemas", "Usable with problems")
-}
-
-pub(super) fn status_cannot(lang: Language) -> &'static str {
-    lang.pick("No se puede usar", "Cannot be used")
-}
-
 pub(super) fn open_images_phrase(lang: Language, open: usize, total: usize) -> String {
-    if open == 0 || total == 0 {
-        return lang
-            .pick(
-                "No se puede abrir ninguna imagen.",
-                "No images can be opened.",
-            )
-            .to_string();
+    match (open, total, lang) {
+        (0, _, Language::Es) => "No se abre ninguna imagen.".to_string(),
+        (0, _, Language::En) => "No image can be opened.".to_string(),
+        (1, 1, Language::Es) => "La imagen se abre bien.".to_string(),
+        (1, 1, Language::En) => "The image opens.".to_string(),
+        (_, _, Language::Es) if open >= total => format!("Se abren las {total} imágenes."),
+        (_, _, Language::En) if open >= total => format!("All {total} images open."),
+        (1, _, Language::Es) => format!("Se abre 1 de {total} imágenes."),
+        (1, _, Language::En) => format!("1 of {total} images opens."),
+        (_, _, Language::Es) => format!("Se abren {open} de {total} imágenes."),
+        (_, _, Language::En) => format!("{open} of {total} images open."),
     }
-    if open >= total {
-        return match lang {
-            Language::Es => format!("Se abren {open} de {total} imágenes."),
-            Language::En => format!("{open} of {total} images open."),
-        };
-    }
-    match lang {
-        Language::Es => format!("Se abren {open} de {total} imágenes; el resto no se puede abrir."),
-        Language::En => format!("{open} of {total} images open; the rest cannot be opened."),
-    }
-}
-
-pub(super) fn open_images_clause(lang: Language, open: usize, total: usize) -> String {
-    let phrase = open_images_phrase(lang, open, total);
-    let phrase = phrase.trim_end_matches('.').to_string();
-    let mut chars = phrase.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
-
-pub(super) fn non_dicom_category_label(category: &str, lang: Language) -> String {
-    match (category, lang) {
-        ("autorun", Language::Es) => "archivo de inicio automático",
-        ("autorun", Language::En) => "startup information file",
-        ("text", Language::Es) => "documento de texto",
-        ("text", Language::En) => "text document",
-        ("archive", Language::Es) => "archivo comprimido",
-        ("archive", Language::En) => "archive file",
-        ("empty", Language::Es) => "archivo vacío",
-        ("empty", Language::En) => "empty file",
-        ("truncated", Language::Es) => "archivo truncado o incompleto",
-        ("truncated", Language::En) => "truncated or incomplete file",
-        ("zeroed", Language::Es) => "archivo en blanco o con ceros",
-        ("zeroed", Language::En) => "blank or zero-filled file",
-        ("unrecognized", Language::Es) => "archivo no reconocido",
-        ("unrecognized", Language::En) => "unrecognized file",
-        ("viewer_executable", Language::Es) => "visor o ejecutable",
-        ("viewer_executable", Language::En) => "viewer or executable",
-        ("pdf", Language::Es) => "documento PDF",
-        ("pdf", Language::En) => "PDF document",
-        ("jpeg", Language::Es) => "imagen JPEG",
-        ("jpeg", Language::En) => "JPEG image",
-        (_, Language::Es) => "otro archivo",
-        (_, Language::En) => "other file",
-    }
-    .to_string()
 }

@@ -1,15 +1,21 @@
+//! The files of a study copy, from a folder, a disc or a ZIP.
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 
-use super::zip::{
-    ZipEntryProblem, ZipSource, parse_zip, read_archive, read_entry_full, read_entry_prefix,
-};
+use super::problem::InputProblem;
+use super::zip::{Bytes, ZipEntryProblem, ZipSource, open_zip_bytes, open_zip_file};
+
+pub(crate) use super::zip::ReadError;
 
 const MAX_MEDIA_FILES: usize = 100_000;
 const MAX_WALK_DEPTH: usize = 32;
+/// Largest ZIP inside a ZIP that is opened to see whether it holds images.
+const MAX_NESTED_IN_MEMORY: usize = 64 * 1024 * 1024;
+const NESTED_ENTRIES_TO_TRY: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputKind {
@@ -29,16 +35,11 @@ pub(crate) struct MediaFile {
     pub(crate) source: FileSource,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MediaProblemKind {
-    SymlinkSkipped,
-    NonRegularSkipped,
-    UnsafeZipPath,
-    EncryptedZipEntry,
-    UnsupportedZipMethod(String),
-    UnsupportedZipEntry(String),
-    TooLargeZipEntry,
-    CorruptZipEntry,
+    LinkSkipped,
+    ZipEntry(ZipEntryProblem),
+    ZipCountMismatch,
     ReadProblem,
 }
 
@@ -56,28 +57,22 @@ pub(crate) struct MediaInput {
     pub(crate) zip: Option<ZipSource>,
 }
 
+/// Up to `want` first bytes of a file.
+fn read_file_prefix(path: &Path, want: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(want);
+    fs::File::open(path)?
+        .take(want as u64)
+        .read_to_end(&mut out)?;
+    Ok(out)
+}
+
 impl MediaInput {
     pub(crate) fn read_prefix(&self, file: &MediaFile, want: usize) -> Result<Vec<u8>, ReadError> {
         match &file.source {
-            FileSource::Disk(path) => {
-                let mut handle = fs::File::open(path).map_err(|_| ReadError::Io)?;
-                let mut out = vec![0u8; want];
-                let mut read = 0usize;
-                while read < out.len() {
-                    match handle.read(&mut out[read..]) {
-                        Ok(0) => break,
-                        Ok(count) => read += count,
-                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => return Err(ReadError::Io),
-                    }
-                }
-                out.truncate(read);
-                Ok(out)
-            }
+            FileSource::Disk(path) => read_file_prefix(path, want).map_err(|_| ReadError::Io),
             FileSource::Zip(index) => {
-                let zip = self.zip.as_ref().ok_or(ReadError::Parse)?;
-                let entry = zip.entries.get(*index).ok_or(ReadError::Parse)?;
-                read_entry_prefix(&zip.archive, entry, want).map_err(map_zip_error)
+                let zip = self.zip.as_ref().ok_or(ReadError::Io)?;
+                zip.read_prefix(&zip.entries[*index], want)
             }
         }
     }
@@ -85,68 +80,61 @@ impl MediaInput {
     pub(crate) fn read_full(&self, file: &MediaFile, limit: usize) -> Result<Vec<u8>, ReadError> {
         match &file.source {
             FileSource::Disk(path) => {
-                let metadata = fs::metadata(path).map_err(|_| ReadError::Io)?;
-                if metadata.len() > limit as u64 {
+                let handle = fs::File::open(path).map_err(|_| ReadError::Io)?;
+                let len = handle.metadata().map_err(|_| ReadError::Io)?.len();
+                if len > limit as u64 {
                     return Err(ReadError::TooLarge);
                 }
-                let mut handle = fs::File::open(path).map_err(|_| ReadError::Io)?;
-                let mut bytes = Vec::with_capacity(metadata.len() as usize);
-                let mut extra = Vec::new();
-                (&mut handle)
-                    .take((limit as u64).saturating_add(1))
-                    .read_to_end(&mut extra)
+                let mut bytes = Vec::with_capacity(len as usize);
+                handle
+                    .take(limit as u64 + 1)
+                    .read_to_end(&mut bytes)
                     .map_err(|_| ReadError::Io)?;
-                if extra.len() > limit {
+                if bytes.len() > limit {
                     return Err(ReadError::TooLarge);
                 }
-                bytes.extend_from_slice(&extra);
                 Ok(bytes)
             }
             FileSource::Zip(index) => {
-                let zip = self.zip.as_ref().ok_or(ReadError::Parse)?;
-                let entry = zip.entries.get(*index).ok_or(ReadError::Parse)?;
-                read_entry_full(&zip.archive, entry, limit).map_err(map_zip_error)
+                let zip = self.zip.as_ref().ok_or(ReadError::Io)?;
+                zip.read_full(&zip.entries[*index], limit)
             }
         }
     }
-}
 
-#[derive(Debug, Clone)]
-pub(crate) enum ReadError {
-    TooLarge,
-    Io,
-    Unsupported,
-    Parse,
-}
+    /// Size of the file's content, for memory planning.
+    pub(crate) fn size(&self, file: &MediaFile) -> usize {
+        match &file.source {
+            FileSource::Disk(path) => fs::metadata(path).map_or(0, |data| data.len() as usize),
+            FileSource::Zip(index) => self.zip.as_ref().map_or(0, |zip| {
+                let entry = &zip.entries[*index];
+                // Compressed and expanded bytes coexist while inflating.
+                (entry.uncompressed_size + entry.compressed_size) as usize
+            }),
+        }
+    }
 
-fn map_zip_error(err: Error) -> ReadError {
-    match err {
-        Error::Unsupported(message) => {
-            if message.contains("exceeding the limit") || message.contains("too large") {
-                ReadError::TooLarge
-            } else {
-                ReadError::Unsupported
+    /// Whether a ZIP found inside the copy holds DICOM images. `None` when it
+    /// cannot be told.
+    pub(crate) fn nested_zip_has_images(&self, file: &MediaFile) -> Option<bool> {
+        let nested = match &file.source {
+            FileSource::Disk(path) => open_zip_file(path).ok()?,
+            FileSource::Zip(_) => {
+                let bytes = self.read_full(file, MAX_NESTED_IN_MEMORY).ok()?;
+                open_zip_bytes(Bytes::Memory(bytes)).ok()?
+            }
+        };
+        let mut unreadable = false;
+        for entry in nested.entries.iter().take(NESTED_ENTRIES_TO_TRY) {
+            match nested.read_prefix(entry, 132) {
+                Ok(prefix) if prefix.get(128..132) == Some(b"DICM") => return Some(true),
+                Ok(_) => {}
+                Err(_) => unreadable = true,
             }
         }
-        Error::Parse(_) => ReadError::Parse,
-        Error::Io(_) => ReadError::Io,
-        _ => ReadError::Parse,
+        let all_seen = nested.entries.len() <= NESTED_ENTRIES_TO_TRY;
+        (all_seen && !unreadable).then_some(false)
     }
-}
-
-fn is_link_like(metadata: &fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
 }
 
 fn relative_key(prefix: &str, name: &str) -> String {
@@ -158,87 +146,68 @@ fn relative_key(prefix: &str, name: &str) -> String {
 }
 
 fn walk_folder(
-    root: &Path,
     current: &Path,
     prefix: &str,
     depth: usize,
     files: &mut Vec<MediaFile>,
     problems: &mut Vec<MediaProblem>,
 ) -> Result<(), Error> {
-    if depth > MAX_WALK_DEPTH {
+    let mut problem = |kind: MediaProblemKind, path: String| {
         problems.push(MediaProblem {
-            kind: MediaProblemKind::ReadProblem,
-            path: Some(prefix.to_string()),
+            kind,
+            path: Some(path),
         });
-        return Ok(());
-    }
-    let entries = fs::read_dir(current).map_err(|err| Error::Io(err).with_path(current))?;
+    };
+    let entries = match fs::read_dir(current) {
+        Ok(entries) if depth <= MAX_WALK_DEPTH => entries,
+        Err(error) if depth == 0 => return Err(Error::Input(InputProblem::from_io(&error))),
+        _ => {
+            problem(MediaProblemKind::ReadProblem, prefix.to_string());
+            return Ok(());
+        }
+    };
     let mut items: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|err| Error::Io(err).with_path(current))?;
-        items.push((
-            entry.file_name().to_string_lossy().into_owned(),
-            entry.path(),
-        ));
+        match entry {
+            Ok(entry) => items.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )),
+            Err(_) => problem(MediaProblemKind::ReadProblem, prefix.to_string()),
+        }
     }
     items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut folders = Vec::new();
     for (name, path) in items {
         let key = relative_key(prefix, &name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) => {
-                problems.push(MediaProblem {
-                    kind: MediaProblemKind::ReadProblem,
-                    path: Some(key),
+        // `is_symlink` is also true for Windows junctions, but not for
+        // OneDrive placeholders, which are ordinary files for the reader.
+        match fs::symlink_metadata(&path) {
+            Err(_) => problem(MediaProblemKind::ReadProblem, key),
+            Ok(metadata) if metadata.is_symlink() => problem(MediaProblemKind::LinkSkipped, key),
+            Ok(metadata) if metadata.is_dir() => folders.push((path, key)),
+            Ok(metadata) if metadata.is_file() => {
+                if files.len() >= MAX_MEDIA_FILES {
+                    return Err(Error::Input(InputProblem::TooManyFiles));
+                }
+                files.push(MediaFile {
+                    key,
+                    source: FileSource::Disk(path),
                 });
-                continue;
             }
-        };
-        if is_link_like(&metadata) {
-            problems.push(MediaProblem {
-                kind: MediaProblemKind::SymlinkSkipped,
-                path: Some(key),
-            });
-            continue;
+            Ok(_) => {}
         }
-        if metadata.is_dir() {
-            walk_folder(root, &path, &key, depth + 1, files, problems)?;
-        } else if metadata.is_file() {
-            if files.len() >= MAX_MEDIA_FILES {
-                return Err(Error::Unsupported(format!(
-                    "input contains too many files (maximum {MAX_MEDIA_FILES})"
-                )));
-            }
-            let _ = root;
-            files.push(MediaFile {
-                key,
-                source: FileSource::Disk(path),
-            });
-        } else {
-            problems.push(MediaProblem {
-                kind: MediaProblemKind::NonRegularSkipped,
-                path: Some(key),
-            });
-        }
+    }
+    for (path, key) in folders {
+        walk_folder(&path, &key, depth + 1, files, problems)?;
     }
     Ok(())
 }
 
 fn open_folder(root: &Path) -> Result<MediaInput, Error> {
-    let metadata = fs::symlink_metadata(root).map_err(|err| Error::Io(err).with_path(root))?;
-    if is_link_like(&metadata) {
-        return Err(Error::Usage(
-            "input path is a symbolic link or reparse point; refusing to follow it".to_string(),
-        ));
-    }
-    if !metadata.is_dir() {
-        return Err(Error::Usage(
-            "input path is not a directory or ZIP file".to_string(),
-        ));
-    }
     let mut files = Vec::new();
     let mut problems = Vec::new();
-    walk_folder(root, root, "", 0, &mut files, &mut problems)?;
+    walk_folder(root, "", 0, &mut files, &mut problems)?;
     files.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(MediaInput {
         kind: InputKind::Folder,
@@ -249,57 +218,26 @@ fn open_folder(root: &Path) -> Result<MediaInput, Error> {
 }
 
 fn open_zip(path: &Path) -> Result<MediaInput, Error> {
-    let metadata = fs::symlink_metadata(path).map_err(|err| Error::Io(err).with_path(path))?;
-    if is_link_like(&metadata) {
-        return Err(Error::Usage(
-            "input ZIP is a symbolic link or reparse point; refusing to follow it".to_string(),
-        ));
-    }
-    if !metadata.is_file() {
-        return Err(Error::Usage("input ZIP is not a regular file".to_string()));
-    }
-    let archive = read_archive(path)?;
-    let zip = parse_zip(archive)?;
+    let zip = open_zip_file(path)?;
     let mut files = Vec::new();
     let mut problems = Vec::new();
     for (index, entry) in zip.entries.iter().enumerate() {
         match &entry.problem {
-            None => {
-                if files.len() >= MAX_MEDIA_FILES {
-                    return Err(Error::Unsupported(format!(
-                        "ZIP archive contains too many files (maximum {MAX_MEDIA_FILES})"
-                    )));
-                }
-                files.push(MediaFile {
-                    key: entry.name.clone(),
-                    source: FileSource::Zip(index),
-                });
-            }
-            Some(ZipEntryProblem::UnsafePath) => problems.push(MediaProblem {
-                kind: MediaProblemKind::UnsafeZipPath,
-                path: Some(entry.name.clone()),
+            None => files.push(MediaFile {
+                key: entry.name.clone(),
+                source: FileSource::Zip(index),
             }),
-            Some(ZipEntryProblem::Encrypted) => problems.push(MediaProblem {
-                kind: MediaProblemKind::EncryptedZipEntry,
-                path: Some(entry.name.clone()),
-            }),
-            Some(ZipEntryProblem::UnsupportedMethod(method)) => problems.push(MediaProblem {
-                kind: MediaProblemKind::UnsupportedZipMethod(method.clone()),
-                path: Some(entry.name.clone()),
-            }),
-            Some(ZipEntryProblem::TooLarge) => problems.push(MediaProblem {
-                kind: MediaProblemKind::TooLargeZipEntry,
-                path: Some(entry.name.clone()),
-            }),
-            Some(ZipEntryProblem::Corrupt) => problems.push(MediaProblem {
-                kind: MediaProblemKind::CorruptZipEntry,
-                path: Some(entry.name.clone()),
-            }),
-            Some(ZipEntryProblem::Unsupported(message)) => problems.push(MediaProblem {
-                kind: MediaProblemKind::UnsupportedZipEntry(message.clone()),
+            Some(problem) => problems.push(MediaProblem {
+                kind: MediaProblemKind::ZipEntry(problem.clone()),
                 path: Some(entry.name.clone()),
             }),
         }
+    }
+    if zip.count_mismatch {
+        problems.push(MediaProblem {
+            kind: MediaProblemKind::ZipCountMismatch,
+            path: None,
+        });
     }
     files.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(MediaInput {
@@ -311,29 +249,61 @@ fn open_zip(path: &Path) -> Result<MediaInput, Error> {
 }
 
 pub(crate) fn open_media(path: &Path) -> Result<MediaInput, Error> {
-    let metadata = fs::symlink_metadata(path).map_err(|err| Error::Io(err).with_path(path))?;
-    if is_link_like(&metadata) {
-        return Err(Error::Usage(
-            "input path is a symbolic link or reparse point; refusing to follow it".to_string(),
-        ));
+    let input_problem = |problem| Err(Error::Input(problem));
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return input_problem(InputProblem::from_io(&error)),
+    };
+    if metadata.is_symlink() {
+        return input_problem(InputProblem::Link);
     }
     if metadata.is_dir() {
         return open_folder(path);
     }
-    if metadata.is_file() {
-        let is_zip = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-        if is_zip {
-            return open_zip(path);
-        }
-        return Err(Error::Usage(format!(
-            "input file '{}' is neither a folder nor a .zip archive",
-            path.display()
-        )));
+    if !metadata.is_file() {
+        return input_problem(InputProblem::NotAStudy);
     }
-    Err(Error::Usage(
-        "input path is not a folder or regular ZIP file".to_string(),
-    ))
+    if path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("DICOMDIR"))
+    {
+        // The index of a disc: check the disc.
+        let folder = path.parent().filter(|parent| parent != &Path::new(""));
+        return open_folder(folder.unwrap_or(Path::new(".")));
+    }
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let head = match read_file_prefix(path, 132) {
+        Ok(head) => head,
+        Err(error) => return input_problem(InputProblem::from_io(&error)),
+    };
+    if extension == "zip" || head.starts_with(b"PK\x03\x04") {
+        return open_zip(path);
+    }
+    if head.get(128..132) == Some(b"DICM") || matches!(extension.as_str(), "dcm" | "dicom") {
+        return input_problem(InputProblem::SingleImage);
+    }
+    if extension == "lnk" {
+        return input_problem(InputProblem::Shortcut);
+    }
+    let other_archive = [
+        &b"Rar!"[..],
+        b"7z\xBC\xAF",
+        b"\x1F\x8B",
+        b"BZh",
+        b"\xFD7zXZ",
+    ]
+    .iter()
+    .any(|magic| head.starts_with(magic))
+        || matches!(
+            extension.as_str(),
+            "rar" | "7z" | "iso" | "img" | "nrg" | "tar" | "tgz" | "gz" | "bz2" | "xz"
+        );
+    input_problem(if other_archive {
+        InputProblem::OtherArchive
+    } else {
+        InputProblem::NotAStudy
+    })
 }

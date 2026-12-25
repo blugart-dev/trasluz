@@ -1,9 +1,12 @@
-//! Study health check: inspect a folder or ZIP media copy, report usable
-//! series, explain problems in plain language, and request a correct copy.
+//! Study health check: opens every image of a folder, disc or ZIP, says in
+//! plain language what is usable and what is wrong, and only when something is
+//! wrong writes the text to ask for another copy.
 
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -12,9 +15,13 @@ use crate::error::Error;
 mod analyze;
 mod html;
 mod media;
+mod problem;
 mod report;
+mod text;
 mod thumbnail;
 mod zip;
+
+pub use problem::{InputProblem, explain_error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -63,6 +70,112 @@ impl DoctorOptions {
             show_free_text,
             salt: fresh_salt(),
             progress: false,
+        }
+    }
+}
+
+/// Shows on stderr how far a check has got.
+pub(crate) struct Progress {
+    /// Time of the last update; `None` when nothing is to be shown.
+    last: Option<Mutex<Duration>>,
+    terminal: bool,
+}
+
+impl Progress {
+    fn new(shown: bool) -> Self {
+        Self {
+            last: shown.then(|| Mutex::new(Duration::ZERO)),
+            terminal: std::io::stderr().is_terminal(),
+        }
+    }
+
+    pub(crate) fn note(&self, text: &str) {
+        if self.last.is_some() {
+            // Progress is a courtesy: a closed stderr must not stop the check.
+            let _ = writeln!(std::io::stderr(), "{text}");
+        }
+    }
+
+    pub(crate) fn report(&self, lang: Language, done: usize, total: usize, elapsed: Duration) {
+        let Some(last) = &self.last else {
+            return;
+        };
+        let interval = Duration::from_millis(if self.terminal { 200 } else { 2000 });
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        if done != total && elapsed.saturating_sub(*last) < interval {
+            return;
+        }
+        *last = elapsed;
+        let mut line = match lang {
+            Language::Es => format!("Revisando {done}/{total} ({} %)", done * 100 / total),
+            Language::En => format!("Checking {done}/{total} ({}%)", done * 100 / total),
+        };
+        let left = elapsed.as_secs_f64() / done as f64 * (total - done) as f64;
+        if left >= 5.0 && elapsed.as_secs() >= 3 {
+            line.push_str(&match lang {
+                Language::Es => format!(", quedan unos {left:.0} s"),
+                Language::En => format!(", about {left:.0} s left"),
+            });
+        }
+        let mut stderr = std::io::stderr();
+        let _ = if !self.terminal {
+            writeln!(stderr, "{line}")
+        } else if done == total {
+            writeln!(stderr, "\r{line:<60}")
+        } else {
+            write!(stderr, "\r{line:<60}").and_then(|()| stderr.flush())
+        };
+    }
+}
+
+/// How much a finding matters to the owner of the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// Good to know; nothing is wrong.
+    Info,
+    /// Worth knowing before using the images, but the copy itself is not bad.
+    Notice,
+    /// The copy is bad: a reason to ask for another one.
+    Defect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Ok,
+    Notice,
+    Problem,
+    /// Nothing opens because the copy is bad.
+    Unusable,
+    /// Nothing opens, but the reason may be this program and not the copy.
+    Unchecked,
+    NoStudies,
+}
+
+impl Status {
+    pub(crate) fn new<'a>(issues: impl IntoIterator<Item = &'a Issue>, usable: bool) -> Self {
+        let worst = issues.into_iter().map(|issue| issue.severity).max();
+        match (worst, usable) {
+            (Some(Severity::Defect), false) => Self::Unusable,
+            (_, false) => Self::Unchecked,
+            (Some(Severity::Defect), true) => Self::Problem,
+            (Some(Severity::Notice), true) => Self::Notice,
+            _ => Self::Ok,
+        }
+    }
+
+    pub(crate) fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Ok => lang.pick(
+                "Completo hasta donde se puede comprobar",
+                "Complete as far as can be known",
+            ),
+            Self::Notice => lang.pick("Se puede usar, con avisos", "Usable, with notes"),
+            Self::Problem => lang.pick("Se puede usar, con problemas", "Usable with problems"),
+            Self::Unusable => lang.pick("No se puede usar", "Cannot be used"),
+            Self::Unchecked => lang.pick("No se ha podido comprobar", "Could not be checked"),
+            Self::NoStudies => lang.pick("No hay estudios aquí", "No studies here"),
         }
     }
 }
@@ -166,13 +279,35 @@ pub struct SummaryReport {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Issue {
-    #[serde(skip_serializing)]
-    pub code: String,
-    #[serde(skip_serializing)]
-    pub severity: String,
+    /// Stable name of the finding, for programs.
+    pub code: &'static str,
+    pub severity: Severity,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
+}
+
+impl Issue {
+    pub(crate) fn new(code: &'static str, severity: Severity, message: String) -> Self {
+        Self {
+            code,
+            severity,
+            message,
+            count: None,
+        }
+    }
+
+    pub(crate) fn counted(
+        code: &'static str,
+        severity: Severity,
+        count: usize,
+        message: String,
+    ) -> Self {
+        Self {
+            count: Some(count),
+            ..Self::new(code, severity, message)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,8 +315,6 @@ pub struct FileIssue {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    #[serde(skip_serializing)]
-    pub kind: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compression: Option<String>,
@@ -192,8 +325,6 @@ pub struct MediaPathEntry {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    #[serde(skip_serializing)]
-    pub record_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -254,14 +385,14 @@ pub struct SeriesReport {
     pub plain_name: String,
     pub modality_label: String,
     pub status: String,
+    pub status_code: Status,
     pub image_count: usize,
     pub readable_image_count: usize,
     pub file_count: usize,
     pub usable: bool,
     pub usable_reason: String,
     pub role: String,
-    #[serde(skip_serializing)]
-    pub role_code: String,
+    pub role_code: &'static str,
     pub use_for_3d: bool,
     pub preferred_for_3d: bool,
     pub three_d_affected: bool,
@@ -285,7 +416,6 @@ pub struct SeriesReport {
     pub file_issues: Vec<FileIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbnail_data_uri: Option<String>,
-    pub thumbnail_warning: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -297,6 +427,7 @@ pub struct StudyReport {
     pub description: Option<String>,
     pub what_it_is: String,
     pub status: String,
+    pub status_code: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modality: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -329,6 +460,7 @@ pub struct DoctorReport {
     pub language: String,
     pub verdict: String,
     pub verdict_level: String,
+    pub verdict_code: Status,
     pub input: InputReport,
     pub completeness: String,
     pub summary: SummaryReport,
@@ -338,14 +470,23 @@ pub struct DoctorReport {
     pub issues: Vec<Issue>,
     pub recommended_for_3d_series: Vec<String>,
     pub recommended_series: Vec<String>,
+    pub what_to_do: Vec<String>,
+    /// Message for whoever made the copy; empty unless something is wrong.
     pub request_text: String,
+    pub how_to_view: Vec<String>,
     pub thumbnails_warning: String,
     pub disclaimers: Disclaimers,
 }
 
 pub fn diagnose_path(path: &Path, options: &DoctorOptions) -> Result<DoctorReport, Error> {
+    let progress = Progress::new(options.progress);
+    progress.note(
+        options
+            .lang
+            .pick("Buscando los archivos…", "Looking for the files…"),
+    );
     let media = media::open_media(path)?;
-    analyze::analyze_media(&media, options, path)
+    Ok(analyze::analyze_media(&media, options, path, &progress))
 }
 
 pub fn render_html_report(report: &DoctorReport) -> String {
