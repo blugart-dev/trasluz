@@ -598,3 +598,37 @@ fn line_profile_rejects_points_outside_volume_along_slice_axis() {
     assert_tool_error(&result);
     session.finish();
 }
+
+#[test]
+fn mcp_doctor_checks_a_folder_and_says_why_a_zip_cannot_be_checked() {
+    let root = TempDir::new("mcpdoctor");
+    write_series(
+        &root,
+        "ct/i",
+        "1.2.3.991.1",
+        "CT",
+        16,
+        16,
+        5,
+        [1.0, 1.0],
+        1.0,
+        |x, y, k| (k * 100 + y * 10 + x) as i32,
+    );
+    root.write("SECRETNAME.zip", b"this is not an archive at all");
+    let mut session = Session::start(root.path());
+    session.initialize();
+
+    let healthy = session.call_tool("doctor", json!({ "directory": "ct", "lang": "en" }));
+    assert_ok(&healthy, "doctor");
+    let report = content_json(&healthy);
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["request_text"], "");
+    let html = report["html_report"].as_str().unwrap();
+    assert!(html.contains("<html lang=\"en\""), "{html}");
+
+    let broken = session.call_tool("doctor", json!({ "directory": "SECRETNAME.zip" }));
+    assert_eq!(broken["isError"], true);
+    let said = content_text(&broken);
+    assert!(said.contains("Vuelva a descargarlo"), "{said}");
+    assert!(!said.contains("SECRETNAME"), "{said}");
+}

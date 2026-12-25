@@ -461,7 +461,7 @@ pub(super) fn tools_list() -> Value {
         {
             "name": DOCTOR_TOOL,
             "title": "Study health check",
-            "description": "Check a folder or .zip DICOM media copy and report per-study/per-series usability, missing or irregular slices, corrupt files, unsupported compression by name, missing geometry, identity inconsistencies (without showing identities), DICOMDIR missing/unreferenced files, non-DICOM content, 3D recommendations, a ready-to-send request text, and a self-contained HTML report. Thumbnails may contain burned-in text; completeness cannot be determined and no medical interpretation is provided.",
+            "description": "Check a received DICOM folder, disc or .zip by decoding every image, and report what is inside and what is wrong. verdict_code is ok, notice, problem, unusable, unchecked (voxel cannot read it, which does not mean the copy is bad) or no_studies; each issue has a severity: defect (the copy is bad), notice (worth knowing) or info (normal). Only defects justify asking for another copy, and only then is request_text filled in. Includes advice, how to view the images, and a self-contained HTML report whose previews may contain burned-in text. Identity values are never returned; completeness cannot be determined and no medical interpretation is provided.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

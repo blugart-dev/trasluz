@@ -92,6 +92,8 @@ into focused modules.
 ### CLI and MCP
 
 - `src/cli.rs` parses commands, runs CLI operations, and writes JSON/PNG output.
+- `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
+  paths, double click), and decides where the report goes.
 - `src/mcp.rs` defines shared MCP protocol/session types and public server entry
   points.
 - `src/mcp/protocol.rs` handles JSON-RPC framing, responses, and base64 tool
@@ -111,20 +113,17 @@ into focused modules.
   `region_statistics`, `volume_extrema`, `line_profile`).
 - `src/mcp/args.rs`, `args_render.rs`, `args_probe.rs`, and `args_line.rs`
   parse and validate tool arguments.
-- `src/doctor.rs` defines study-doctor options, localization (`Language`),
-  privacy sanitization, report types, and the `diagnose_path` /
-  `render_html_report` entry points.
-- `src/doctor/media.rs` opens folders recursively (skipping links/reparse
-  points) or reads ZIP archives into memory; `src/doctor/zip.rs` implements
-  bounded central-directory parsing, own-inflater entry reads, CRC checks and
-  path-traversal blocking; `src/doctor/analyze/` classifies files, audits
-  DICOMDIR references, groups studies/series, detects spacing/duplicate/
-  identity issues, classifies localizer/derived/single/colour series, chooses
-  3D recommendations, derives localized plain series/status names, and builds
-  localized issue text.
-- `src/doctor/thumbnail.rs` renders one bounded preview PNG per series and
-  `src/doctor/html.rs` renders the self-contained responsive HTML report;
-  `src/doctor/report.rs` builds disclaimers and the ready-to-send request text.
+- `src/doctor.rs` defines the study check: options, `Language`, privacy,
+  progress, `Severity`, `Status`, the report types and the entry points
+  `diagnose_path` and `render_html_report`.
+  - `problem.rs`: inputs that cannot be checked, in words.
+  - `media.rs`: the files of a folder, disc or ZIP; `zip.rs` reads the archive.
+  - `analyze/mod.rs`: from files to report. `scan.rs` reads and decodes in
+    parallel, `files.rs` classifies what is not DICOM, `failures.rs` what does
+    not open, `media_checks.rs` the ZIP and the `DICOMDIR`, `identity.rs`
+    compares patients, `series.rs` describes each series.
+  - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
+    `html.rs`: the page. `text.rs`: plurals and lists.
 - `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;
   `src/mcp/session.rs` additionally resolves confined folder or `.zip` input
   paths for it.
@@ -142,11 +141,10 @@ into focused modules.
    samples rescaled values, windows them, and optionally encodes PNG.
 5. CLI and MCP formatting expose the same library results; MCP additionally
    applies privacy filtering, opaque directory IDs, and cache limits.
-6. The doctor path opens a folder or bounded in-memory ZIP, parses each file
-   metadata-only, audits DICOMDIR references, assembles series metadata for
-   geometry checks, renders one thumbnail per series, and emits both localized
-   JSON and self-contained HTML from the same report structure. MCP invokes
-   the same library check and returns that JSON plus `html_report`.
+6. The doctor lists the copy, reads and decodes every file once, compares it
+   with the `DICOMDIR`, assembles series from metadata, grades the findings and
+   derives verdict, advice and HTML from the same `DoctorReport`. MCP runs the
+   same check and returns its JSON plus `html_report`.
 
 ## Invariants
 

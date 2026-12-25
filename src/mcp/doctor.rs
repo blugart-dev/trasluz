@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use crate::doctor::{DoctorOptions, Language, diagnose_path, render_html_report};
+use crate::doctor::{DoctorOptions, InputProblem, Language, diagnose_path, render_html_report};
 
 use super::args::{check_allowed_keys, parse_common_directory, string_arg};
 use super::{McpError, McpServer};
@@ -26,10 +26,11 @@ impl McpServer {
         options.salt = self.salt;
         let report = diagnose_path(&path, &options).map_err(|err| {
             if self.show_free_text {
-                err.to_string()
-            } else {
-                "failed to check input".to_string()
+                return err.to_string();
             }
+            InputProblem::behind(&err)
+                .map_or("failed to check input", |problem| problem.message(lang))
+                .to_string()
         })?;
         let html = render_html_report(&report);
         let mut value = serde_json::to_value(&report)

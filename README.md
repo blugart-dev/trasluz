@@ -31,6 +31,21 @@ cargo clippy --offline --all-targets -- -D warnings
 
 The binary is `target/debug/voxel` after `cargo build --offline`.
 
+## Check a disc, folder or ZIP without a terminal
+
+Drop it on the icon of `voxel.exe`. The program opens every image, saves a
+report and opens it in the browser. A double click on the icon explains this
+and waits for something to be dropped on the window.
+
+- The report goes to the user's own folder, never to the disc or folder being
+  checked: `%LOCALAPPDATA%\voxel\informes` on Windows,
+  `~/Library/Application Support/voxel` on macOS, `$XDG_DATA_HOME/voxel` or
+  `~/.local/share/voxel` on Linux. It contains images of the patient.
+- Nothing is changed in the copy and nothing is sent over the internet.
+- The window stays open until Enter is pressed, so errors can be read.
+- Texts are in Spanish; `--lang en` gives English.
+- `VOXEL_NO_BROWSER=1` saves the report without opening it.
+
 ## CLI contract
 
 ```text
@@ -38,7 +53,8 @@ voxel series <dir>
 voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 voxel mip <dir> --series UID --plane P --window C,W --out f.png
 voxel probe <dir> --series UID --voxel x,y,z
-voxel doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
+voxel <folder, disc or ZIP> [--lang es|en]
+voxel doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
 voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
 ```
 
@@ -160,61 +176,57 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   volumes. MIP, region statistics, volume extrema, line profiles, and scalar
   probing are refused for color images with a clear gray-only reason.
 
-### `voxel doctor <path>`
+### `voxel doctor <folder, disc or ZIP>`
 
-Checks a received DICOM copy without needing to open a viewer. `<path>` may be
-a folder (scanned recursively, link-safe), including CD/USB media with a
-`DICOMDIR`, or a `.zip` download. ZIP archives are read in memory with the
-local RFC 1951 inflater: entries, archive size and compressed output are
-bounded, path traversal entries (`..`, absolute/drive paths, NULs) are blocked
-and reported, and nothing is extracted to disk. DICOMDIR indexes are parsed to
-report referenced files that are missing and present files that are
-unreferenced.
+Checks a received copy: opens and decodes every image of a folder (scanned
+recursively, links not followed), a disc, its `DICOMDIR` or a ZIP, and says in
+plain words what is inside and what is wrong.
 
-Writes a compact JSON report to stdout and a self-contained, phone-readable
-HTML report to `--out` (or `voxel-doctor-report.html` in the current directory
-when `--out` is omitted). `--json-out FILE` writes JSON to a file instead of
-stdout. `--lang es|en` selects Spanish (default) or English; both reports use
-the selected language. All failures exit non-zero without writing partial
-JSON; HTML is written only after the input was checked successfully.
+Writes compact JSON to stdout, or to `--json-out FILE`, and a self-contained
+HTML report to `--out`, or to the user's folder described above, whose path is
+then printed on stderr. When stdout is a terminal a short summary is printed
+instead of the JSON. Progress goes to stderr. Failures exit non-zero, write no
+JSON, and are explained in one sentence in the chosen language.
 
-The report includes, per study and series:
+Every finding has a severity, and the verdict (`verdict_code`) follows from the
+worst one:
 
-- a three-level verdict: **complete as far as can be known** / **usable with
-  problems** / **cannot be used**. A few truncated/bad files or missing slices
-  make a series or study "usable with problems" rather than unusable; the report
-  says how many images still open and whether 3D work is affected;
-- a plain-language series name such as "TAC de tórax" / "CT of the chest"
-  derived from modality and allow-listed body part;
-- what the series is (dimensions, spacing, image/file count), and why it is
-  usable or not in plain words;
-- missing slices between observed positions, dropped identical duplicate
-  slices, irregular/non-uniform spacing, refused duplicate positions,
-  truncated/corrupt files, unsupported compression by name, images without
-  DICOM geometry, and non-image DICOM objects;
-- identity inconsistencies inside a study (patient name/ID/birth date and
-  accession number, and a series appearing under multiple studies) reported
-  without ever printing the identity values;
-- non-DICOM content: viewer/executable files, PDFs and JPEGs (other stray
-  files are ignored by the doctor report);
-- a 3D recommendation: primary-volume series are marked `use_for_3d` with
-  the best candidate marked `preferred_for_3d`; localizer/scout, derived,
-  single-image, colour/slice-only and unusable series are explained;
-- a ready-to-send request text for the issuing centre listing the problems
-  found, with no patient data;
-- a per-series preview thumbnail embedded as a PNG data URI and a warning that
-  thumbnails may contain burned-in text.
+| `severity` | Meaning | Examples |
+| --- | --- | --- |
+| `defect` | the copy is bad | truncated, corrupt or blank images; slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
+| `notice` | worth knowing | lossy compression; a format voxel cannot read; images that do not form one ordered series; images missing from the `DICOMDIR` |
+| `info` | normal | identical duplicates; tilted scanner; reports among the images; blank slices at the ends |
 
-The HTML report is ordered for a worried non-expert on a phone: a one-line
-disclaimer at the top, the verdict in one plain sentence, "what is wrong",
-"what to do" with the ready-to-send request and a copy button, "what is inside"
-with one card per series (thumbnail plus plain name), then collapsed "technical
-details" (UIDs, DICOMDIR, ZIP, counts), and short disclaimers at the end. Empty
-sections and zero counters are not rendered. The JSON always states that
-completeness cannot be determined (`"unknown"` in English, `"no se puede
-determinar"` in Spanish); HTML and JSON localize values and prose for the
-chosen language rather than exposing internal codes. It is not a medical device
-and gives no medical interpretation.
+| `verdict_code` | |
+| --- | --- |
+| `ok` | no problems found in what can be checked |
+| `notice` | usable, with notices only |
+| `problem` | usable, with defects |
+| `unusable` | nothing opens, because the copy is bad |
+| `unchecked` | nothing opens, but the reason may be voxel and not the copy |
+| `no_studies` | nothing here looks like a study; the report says only that |
+
+- `request_text`, the message to ask for another copy, is empty unless there is
+  a defect. It has blanks for the name and date, and no patient data.
+- Files without extension, or listed in the `DICOMDIR`, that are empty, cut,
+  zeroed or unrecognizable count as damaged images. Viewers, manuals, licences
+  and system files do not count against the copy.
+- Radiographs and other images without a position in the patient are healthy.
+  In CT, MR, PET and NM a missing position is a notice.
+- Slice gaps within 5 % of the nominal one are even. Missing slices at either
+  end of a series cannot be noticed.
+- Patients are compared by name, ID and birth date, ignoring case, accents and
+  word order. Values are never written, only which fields differ.
+- ZIP: stored and DEFLATE entries, ZIP64 included, are read from disk one at a
+  time and checked against their CRC. Password-protected, split and other
+  methods are explained. Nothing is extracted. A ZIP inside the copy is pointed
+  out, not checked.
+
+The HTML has the verdict, what is wrong, what to do (only when something is
+wrong), how to see the images, and one section per study with the most useful
+series first and the rest folded. Previews come from the middle slice, or
+another if that one shows nothing. It is not a medical device and gives no
+medical interpretation; the JSON always says that completeness is unknown.
 
 Privacy defaults match the MCP server's allow-list: descriptions, file names,
 paths, raw DICOMDIR references, invalid UIDs/modalities and raw parser details
@@ -321,7 +333,7 @@ rest.
 |---|---|---|
 | `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`. Series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings`, allow-listed `body_part`, `study_uid`, `b_value`/`diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`; descriptions are omitted unless `--show-free-text`. `detail=true` adds `skipped`. Metadata only; never decodes pixels |
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
-| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`es` default or `en`) | Same check and JSON schema as `voxel doctor`, plus `html_report` (the self-contained HTML string). Reports usability and plain-language reasons, missing/duplicate/irregular slices, corrupt files, unsupported compression names, geometry gaps, identity inconsistencies without identities, DICOMDIR missing/unreferenced files, non-DICOM content, 3D recommendations, request text and embedded thumbnails. Uses the same privacy allow-list and never emits patient identity values |
+| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`es` default or `en`) | Same check and JSON schema as `voxel doctor`, plus `html_report` (the self-contained HTML string). Decodes every image. If the input cannot be checked, the error says why in the chosen language, without paths. Uses the same privacy allow-list and never emits patient identity values |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale or RGB PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas). Color renders set `color=true`, `measurable=false`, `photometric_interpretation`, and `geometry_available`; geometry-less color series are viewable slice by slice on the axial plane only |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale PNG `image` content plus compact JSON text (`index` is `null`); refused for color images as a gray-only operation |
 | `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel. Color probes return RGB channel arrays (`channels`, aliases, and `value`) and report `patient_mm` only when geometry exists |
@@ -443,7 +455,8 @@ no authentication/TLS. It has no write tool.
   RCT/ICT, 1 and 3 components at 8-16 bits signed/unsigned, multiple layers,
   and fragmented/multi-frame BOT assembly. Code-blocks decode in parallel with
   `std::thread::scope`; unsupported Part 1 features (ROI, POC, packed packet
-  headers, Part 2 MCT) are refused clearly.
+  headers, component subsampling, Part 2) are refused clearly. Lossless streams
+  match OpenJPEG exactly; see `tools/oracle` for the comparison.
   Colour/multi-component, unsupported modes, malformed tables/markers,
   truncation, dimension mismatches, and trailing junk are rejected clearly;
   lossy syntaxes and `LossyImageCompression=01` add a warning.
@@ -539,10 +552,9 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   `DICOMDIR` for selection (`DICOMDIR` is reported skipped by flat scans). The
   doctor's folder/ZIP input is recursive and link-safe; selected-series loading
   remains flat. MCP recursive discovery traverses directories without following
-  links and groups/assembles per folder. Doctor ZIP support covers standard
-  single-disk stored/DEFLATE archives; encrypted, multi-disk, ZIP64 and other
-  ZIP methods are refused/reported, and thumbnails decode the first readable
-  image of each series (so a corrupt later slice is reported but not previewed).
+  links and groups/assembles per folder. The
+  doctor does not read password-protected or split ZIP files, or methods other
+  than stored and DEFLATE.
   There are no network services, cross-patient grouping, private-tag
   dictionaries, deflated datasets, or dictionary-based interpretation of
   defined-length implicit VR sequences (skipped opaquely, sufficient for needed
@@ -572,8 +584,8 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   views; use the documented per-slice drift fallback.
 - **Robustness/privacy:** tests cover every-prefix truncation, random bytes,
   deep nesting, oversized declarations, malformed RLE/JPEG/JPEG-LS/JPEG 2000, hostile
-  functional groups, and memory limits, but there is no exhaustive fuzzing,
-  formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
+  functional groups, and memory limits, and `tools/oracle`
+  mutates JPEG 2000 streams, but there is no coverage-guided fuzzing, formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
   Memory limits are caps, not streaming. Default MCP mode avoids file-content
   and file-system strings by allow-list (not by text rewriting): invalid UIDs
   and modality values are replaced by stable per-run hash tokens, folder ids

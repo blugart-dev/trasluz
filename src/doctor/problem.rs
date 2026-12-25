@@ -101,14 +101,26 @@ impl InputProblem {
             _ => Self::Unreadable,
         }
     }
+
+    /// The problem behind an error, if it is one of these. Their messages are
+    /// fixed, so they never carry a name or a path.
+    pub fn behind(error: &Error) -> Option<Self> {
+        match error {
+            Error::Input(problem) => Some(*problem),
+            Error::Path { source, .. } => Self::behind(source),
+            Error::Io(source) => Some(Self::from_io(source)),
+            _ => None,
+        }
+    }
 }
 
 /// The sentence to show for any error a study check can end with.
 pub fn explain_error(error: &Error, lang: Language) -> String {
+    if let Some(problem) = InputProblem::behind(error) {
+        return problem.message(lang).to_string();
+    }
     match error {
-        Error::Input(problem) => problem.message(lang).to_string(),
         Error::Path { source, .. } => explain_error(source, lang),
-        Error::Io(source) => InputProblem::from_io(source).message(lang).to_string(),
         Error::Localized(message) => message.clone(),
         other => format!(
             "{} ({other})",
