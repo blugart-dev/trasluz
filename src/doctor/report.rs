@@ -175,9 +175,7 @@ pub(crate) fn build_request_text(
     if suspicious_non_dicom > 0 {
         let extra = suspicious_non_dicom;
         problem_lines.push(match lang {
-            Language::En => format!(
-                "- Media: {extra} suspicious or unrecognized file(s) found."
-            ),
+            Language::En => format!("- Media: {extra} suspicious or unrecognized file(s) found."),
             Language::Es => format!(
                 "- Soporte: se encontraron {extra} archivo(s) sospechoso(s) o no reconocido(s)."
             ),

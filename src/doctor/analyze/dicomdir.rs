@@ -5,9 +5,7 @@ use crate::doctor::{DicomDirReport, Issue, Language, MediaPathEntry, Privacy, Zi
 
 use super::super::media::{InputKind, MediaInput, MediaProblemKind};
 use super::MAX_IMAGE_BYTES;
-use super::failures::{
-    is_auxiliary_media_key, reference_label, unreferenced_label, zip_label,
-};
+use super::failures::{is_auxiliary_media_key, reference_label, unreferenced_label, zip_label};
 
 fn safe_record_type(value: &Option<String>, show_free_text: bool) -> Option<String> {
     if show_free_text {
@@ -121,9 +119,7 @@ pub(super) fn audit_dicomdir(
         (candidates.len() == 1).then(|| candidates[0].clone())
     };
     let in_base = |key: &str, base: &str| -> bool {
-        base.is_empty()
-            || (key.starts_with(base)
-                && key.as_bytes().get(base.len()) == Some(&b'/'))
+        base.is_empty() || (key.starts_with(base) && key.as_bytes().get(base.len()) == Some(&b'/'))
     };
     let owner_of = |key: &str| -> Option<&str> {
         bases

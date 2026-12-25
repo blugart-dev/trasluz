@@ -136,11 +136,7 @@ fn big_endian_8bit_bytes(
     out.extend_from_slice(&be_us(TAG_HIGH_BIT, 7));
     out.extend_from_slice(&be_us(TAG_PIXEL_REPRESENTATION, 0));
     out.extend_from_slice(&be_us(TAG_SAMPLES_PER_PIXEL, samples_per_pixel));
-    out.extend_from_slice(&be_elem(
-        (0x0028, 0x0004),
-        "CS",
-        photometric.as_bytes(),
-    ));
+    out.extend_from_slice(&be_elem((0x0028, 0x0004), "CS", photometric.as_bytes()));
     if samples_per_pixel == 3 {
         out.extend_from_slice(&be_us((0x0028, 0x0006), planar));
     }
@@ -178,16 +174,7 @@ fn explicit_vr_big_endian_8bit_ow_is_byte_swapped_but_ob_is_not() {
         .map(|index| ((index * 37 + 11) & 0xFF) as u8)
         .collect();
     for vr in ["OW", "OB"] {
-        let file = big_endian_8bit_bytes(
-            rows,
-            cols,
-            frames,
-            1,
-            0,
-            "MONOCHROME2",
-            vr,
-            &samples,
-        );
+        let file = big_endian_8bit_bytes(rows, cols, frames, 1, 0, "MONOCHROME2", vr, &samples);
         let image = parse_dicom(&file).unwrap_or_else(|err| panic!("{vr}: {err}"));
         let expected: Vec<i32> = samples.iter().map(|&value| i32::from(value)).collect();
         let actual: Vec<i32> = image

@@ -1,4 +1,4 @@
-use super::dwt::{inverse_5_3, inverse_9_7};
+use super::dwt::{Plane, inverse_5_3, inverse_9_7};
 use super::geometry::{ComponentGeometry, Orientation, tile_components};
 use super::markers::Codestream;
 use super::packet::{CodeblockRef, parse_tile_packets};
@@ -8,29 +8,17 @@ use crate::error::Error;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-fn band_capacity(component: &ComponentGeometry) -> Result<usize, Error> {
-    let mut total = 0usize;
-    for resolution in &component.resolutions {
-        for band in &resolution.bands {
-            let count = band
-                .width()
-                .checked_mul(band.height())
-                .ok_or_else(|| j2k_error("subband sample count overflow"))?;
-            total = total
-                .checked_add(count)
-                .ok_or_else(|| j2k_error("tile subband sample total overflow"))?;
-        }
-    }
-    Ok(total)
-}
-
-fn decode_reversible_component(
+/// Decode the code-blocks of a component into subband arrays, one per
+/// resolution and band. `convert` maps a coefficient in half units and the
+/// quantization step of its band to a transform coefficient.
+fn decode_bands<T: Copy + Default>(
     component: &ComponentGeometry,
     refs: &[CodeblockRef],
     component_index: usize,
-) -> Result<Vec<i32>, Error> {
-    let _ = band_capacity(component)?;
-    let mut bands_data: Vec<Vec<Vec<i32>>> = component
+    precision: u8,
+    convert: fn(i32, f32) -> T,
+) -> Result<Vec<Vec<Vec<T>>>, Error> {
+    let mut bands_data: Vec<Vec<Vec<T>>> = component
         .resolutions
         .iter()
         .map(|resolution| {
@@ -40,69 +28,60 @@ fn decode_reversible_component(
                 .map(|band| {
                     band.width()
                         .checked_mul(band.height())
-                        .map(|count| vec![0i32; count])
+                        .map(|count| vec![T::default(); count])
                         .ok_or_else(|| j2k_error("subband sample count overflow"))
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let decoded_blocks = decode_component_codeblocks(component, refs, component_index)?;
-    for decoded_block in decoded_blocks {
+    for decoded_block in decode_component_codeblocks(component, refs, component_index)? {
         let cb_ref = decoded_block.cb_ref;
-        let resolution_geom = component
+        let codeblock = &cb_ref.codeblock;
+        let band = component
             .resolutions
             .get(cb_ref.resolution)
-            .ok_or_else(|| j2k_error("code-block resolution out of range"))?;
-        let band_geom = resolution_geom
-            .bands
-            .get(cb_ref.band)
+            .and_then(|resolution| resolution.bands.get(cb_ref.band))
             .ok_or_else(|| j2k_error("code-block subband out of range"))?;
-        let decoded = decoded_block.values;
-        let offset_x = cb_ref
-            .codeblock
-            .x0
-            .checked_sub(band_geom.x0)
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| j2k_error("code-block lies outside its subband"))?;
-        let offset_y = cb_ref
-            .codeblock
-            .y0
-            .checked_sub(band_geom.y0)
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| j2k_error("code-block lies outside its subband"))?;
-        let width = cb_ref.codeblock.width();
-        let height = cb_ref.codeblock.height();
-        if decoded.len() != width.saturating_mul(height) {
-            return Err(j2k_error(
-                "decoded code-block sample count does not match its dimensions",
-            ));
+        if codeblock.x0 < band.x0
+            || codeblock.y0 < band.y0
+            || codeblock.x1 > band.x1
+            || codeblock.y1 > band.y1
+        {
+            return Err(j2k_error("code-block lies outside its subband"));
         }
-        let band_width = band_geom.width();
-        let band_height = band_geom.height();
-        let band_data = bands_data
-            .get_mut(cb_ref.resolution)
-            .and_then(|bands| bands.get_mut(cb_ref.band))
-            .ok_or_else(|| j2k_error("subband data table out of range"))?;
-        for y in 0..height {
-            for x in 0..width {
-                let dx = offset_x + x;
-                let dy = offset_y + y;
-                if dx >= band_width || dy >= band_height {
-                    return Err(j2k_error("code-block sample exceeds subband bounds"));
-                }
-                band_data[dy * band_width + dx] = decoded[y * width + x];
+        let step = dequant_step(band, precision);
+        let left = (codeblock.x0 - band.x0) as usize;
+        let top = (codeblock.y0 - band.y0) as usize;
+        let width = codeblock.width();
+        let samples = &mut bands_data[cb_ref.resolution][cb_ref.band];
+        for (y, line) in decoded_block.values.chunks_exact(width).enumerate() {
+            let start = (top + y) * band.width() + left;
+            for (slot, &value) in samples[start..start + width].iter_mut().zip(line) {
+                *slot = convert(value, step);
             }
         }
     }
-    let plane = inverse_5_3(component, bands_data)?;
-    if plane.width != (component.x1 - component.x0) as usize
-        || plane.height != (component.y1 - component.y0) as usize
+    Ok(bands_data)
+}
+
+fn check_plane<T>(component: &ComponentGeometry, plane: Plane<T>) -> Result<Vec<T>, Error> {
+    if plane.data.len() != component_plane_size(component)?
+        || plane.width * plane.height != plane.data.len()
     {
         return Err(j2k_error(
             "inverse DWT dimensions do not match tile component",
         ));
     }
     Ok(plane.data)
+}
+
+fn decode_reversible_component(
+    component: &ComponentGeometry,
+    refs: &[CodeblockRef],
+    component_index: usize,
+) -> Result<Vec<i32>, Error> {
+    let bands = decode_bands(component, refs, component_index, 0, |value, _| value / 2)?;
+    check_plane(component, inverse_5_3(component, bands)?)
 }
 
 fn decode_irreversible_component(
@@ -111,81 +90,14 @@ fn decode_irreversible_component(
     component_index: usize,
     precision: u8,
 ) -> Result<Vec<f32>, Error> {
-    let _ = band_capacity(component)?;
-    let mut bands_data: Vec<Vec<Vec<f32>>> = component
-        .resolutions
-        .iter()
-        .map(|resolution| {
-            resolution
-                .bands
-                .iter()
-                .map(|band| {
-                    band.width()
-                        .checked_mul(band.height())
-                        .map(|count| vec![0.0f32; count])
-                        .ok_or_else(|| j2k_error("subband sample count overflow"))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let decoded_blocks = decode_component_codeblocks(component, refs, component_index)?;
-    for decoded_block in decoded_blocks {
-        let cb_ref = decoded_block.cb_ref;
-        let resolution_geom = component
-            .resolutions
-            .get(cb_ref.resolution)
-            .ok_or_else(|| j2k_error("code-block resolution out of range"))?;
-        let band_geom = resolution_geom
-            .bands
-            .get(cb_ref.band)
-            .ok_or_else(|| j2k_error("code-block subband out of range"))?;
-        let decoded = decoded_block.values;
-        let step = dequant_step(band_geom, precision);
-        let offset_x = cb_ref
-            .codeblock
-            .x0
-            .checked_sub(band_geom.x0)
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| j2k_error("code-block lies outside its subband"))?;
-        let offset_y = cb_ref
-            .codeblock
-            .y0
-            .checked_sub(band_geom.y0)
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| j2k_error("code-block lies outside its subband"))?;
-        let width = cb_ref.codeblock.width();
-        let height = cb_ref.codeblock.height();
-        if decoded.len() != width.saturating_mul(height) {
-            return Err(j2k_error(
-                "decoded code-block sample count does not match its dimensions",
-            ));
-        }
-        let band_width = band_geom.width();
-        let band_height = band_geom.height();
-        let band_data = bands_data
-            .get_mut(cb_ref.resolution)
-            .and_then(|bands| bands.get_mut(cb_ref.band))
-            .ok_or_else(|| j2k_error("subband data table out of range"))?;
-        for y in 0..height {
-            for x in 0..width {
-                let dx = offset_x + x;
-                let dy = offset_y + y;
-                if dx >= band_width || dy >= band_height {
-                    return Err(j2k_error("code-block sample exceeds subband bounds"));
-                }
-                band_data[dy * band_width + dx] = decoded[y * width + x] as f32 * step;
-            }
-        }
-    }
-    let plane = inverse_9_7(component, bands_data)?;
-    if plane.width != (component.x1 - component.x0) as usize
-        || plane.height != (component.y1 - component.y0) as usize
-    {
-        return Err(j2k_error(
-            "inverse DWT dimensions do not match tile component",
-        ));
-    }
-    Ok(plane.data)
+    let bands = decode_bands(
+        component,
+        refs,
+        component_index,
+        precision,
+        |value, step| value as f32 * 0.5 * step,
+    )?;
+    check_plane(component, inverse_9_7(component, bands)?)
 }
 
 struct DecodedCodeblock<'a> {
@@ -288,15 +200,16 @@ fn finalize_reversible_sample(
 
 fn finalize_irreversible_sample(value: f32, info: &super::markers::SizComponent) -> i32 {
     if info.signed {
-        let shifted = value.round() as i32;
+        let shifted = value.round_ties_even() as i32;
         let min = -(1i32 << (info.bits - 1));
         let max = (1i32 << (info.bits - 1)) - 1;
         shifted.clamp(min, max)
     } else {
         let shift = 1i32 << (info.bits - 1);
         let max = ((1i64 << info.bits) - 1) as i32;
-        let shifted = value + shift as f32;
-        (shifted.round() as i32).clamp(0, max)
+        (value.round_ties_even() as i32)
+            .saturating_add(shift)
+            .clamp(0, max)
     }
 }
 
@@ -699,9 +612,6 @@ fn write_tile_multi(
 }
 
 fn dequant_step(band: &super::geometry::BandGeometry, precision: u8) -> f32 {
-    if band.quant_exp == 0 && band.quant_mant == 0 {
-        return 1.0;
-    }
     let gain = match band.orientation {
         Orientation::Ll => 0i32,
         Orientation::Hl | Orientation::Lh => 1,

@@ -1,669 +1,351 @@
-use super::geometry::{ComponentGeometry, Orientation};
+//! Inverse wavelet transforms of T.800 Annex F.
+//!
+//! Each level interleaves its four subbands by absolute coordinate parity
+//! (even = low, odd = high) and then runs the lifting steps in place, first
+//! along rows and then along columns, with whole-sample symmetric extension.
+
+use super::geometry::{BandGeometry, ComponentGeometry, Orientation};
 use super::j2k_error;
 use crate::error::Error;
 
-pub(crate) struct PlaneI32 {
-    pub x0: i32,
-    pub y0: i32,
+pub(crate) struct Plane<T> {
     pub width: usize,
     pub height: usize,
-    pub data: Vec<i32>,
+    pub data: Vec<T>,
 }
 
-pub(crate) struct PlaneF32 {
-    pub x0: i32,
-    pub y0: i32,
-    pub width: usize,
-    pub height: usize,
-    pub data: Vec<f32>,
+/// Lifting kernel. Even-numbered steps update even (low-pass) coordinates,
+/// odd-numbered steps update odd (high-pass) ones.
+trait Kernel {
+    type Sample: Copy + Default;
+    const STEPS: usize;
+    fn scale(value: Self::Sample, high: bool) -> Self::Sample;
+    /// A line of length one at an odd coordinate holds twice its sample; at an
+    /// even coordinate it holds the sample itself. No scaling applies (F.3.6).
+    fn halve(value: Self::Sample) -> Self::Sample;
+    fn lift(
+        step: usize,
+        value: Self::Sample,
+        left: Self::Sample,
+        right: Self::Sample,
+    ) -> Self::Sample;
 }
 
-fn clamp_index(value: i32, origin: i32, len: usize) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    let last = origin + len as i32 - 1;
-    let clamped = value.clamp(origin, last);
-    Some((clamped - origin) as usize)
-}
+struct Reversible53;
 
-fn lookup_i32(data: &[i32], origin: i32, value: i32) -> i32 {
-    clamp_index(value, origin, data.len())
-        .and_then(|index| data.get(index).copied())
-        .unwrap_or(0)
-}
+impl Kernel for Reversible53 {
+    type Sample = i32;
+    const STEPS: usize = 2;
 
-fn lookup_f32(data: &[f32], origin: i32, value: i32) -> f32 {
-    clamp_index(value, origin, data.len())
-        .and_then(|index| data.get(index).copied())
-        .unwrap_or(0.0)
-}
-
-fn synth_5_3_1d(
-    low: &[i32],
-    low_origin: i32,
-    high: &[i32],
-    high_origin: i32,
-    full_origin: i32,
-    full_len: usize,
-) -> Vec<i32> {
-    let full_last = full_origin + full_len as i32 - 1;
-    let reflect = |mut value: i32| -> i32 {
-        if full_len <= 1 {
-            return full_origin;
-        }
-        while value < full_origin || value > full_last {
-            if value < full_origin {
-                value = 2 * full_origin - value;
-            }
-            if value > full_last {
-                value = 2 * full_last - value;
-            }
-        }
+    #[inline(always)]
+    fn scale(value: i32, _high: bool) -> i32 {
         value
-    };
-    let even_value = |n: i32| -> i32 {
-        let full_x = 2 * n;
-        let reflected_x = reflect(full_x);
-        let n = reflected_x.div_euclid(2);
-        let l = lookup_i32(low, low_origin, n);
-        if high.is_empty() {
-            l
+    }
+
+    #[inline(always)]
+    fn halve(value: i32) -> i32 {
+        value / 2
+    }
+
+    #[inline(always)]
+    fn lift(step: usize, value: i32, left: i32, right: i32) -> i32 {
+        let sum = left.wrapping_add(right);
+        if step == 0 {
+            value.wrapping_sub(sum.wrapping_add(2) >> 2)
         } else {
-            let left_full = reflect(2 * (n - 1) + 1);
-            let right_full = reflect(2 * n + 1);
-            let h_left = lookup_i32(high, high_origin, left_full.div_euclid(2));
-            let h_right = lookup_i32(high, high_origin, right_full.div_euclid(2));
-            l.wrapping_sub(h_left.wrapping_add(h_right).wrapping_add(2) >> 2)
-        }
-    };
-    let mut out = Vec::with_capacity(full_len);
-    for offset in 0..full_len {
-        let x = full_origin + offset as i32;
-        let n = x.div_euclid(2);
-        if x.rem_euclid(2) == 0 {
-            out.push(even_value(n));
-        } else {
-            let h = lookup_i32(high, high_origin, n);
-            if low.is_empty() {
-                out.push(if full_len == 1 { h >> 1 } else { h });
-            } else {
-                let left = even_value(n);
-                let right = even_value(n + 1);
-                out.push(h.wrapping_add(left.wrapping_add(right) >> 1));
-            }
+            value.wrapping_add(sum >> 1)
         }
     }
-    out
 }
 
+struct Irreversible97;
+
+/// Table F.4. OpenJPEG rounds 2/K to 1.625732422 (1.625786132 is exact), which
+/// moves its own 16-bit lossy output by up to about 4 units from this one.
 const K: f32 = 1.230_174_1;
 const INV_K: f32 = 0.812_893_1;
-const ALPHA: f32 = -1.586_134_3;
-const BETA: f32 = -0.052_980_117;
-const GAMMA: f32 = 0.882_911_1;
-const DELTA: f32 = 0.443_506_85;
+/// delta, gamma, beta, alpha: the forward steps in reverse order.
+const LIFT_97: [f32; 4] = [0.443_506_85, 0.882_911_1, -0.052_980_117, -1.586_134_3];
 
-fn synth_9_7_1d(
-    low: &[f32],
-    low_origin: i32,
-    high: &[f32],
-    high_origin: i32,
-    full_origin: i32,
-    full_len: usize,
-) -> Vec<f32> {
-    let mut low_scaled: Vec<f32> = low.iter().map(|&value| value * K).collect();
-    let mut high_scaled: Vec<f32> = high.iter().map(|&value| value * INV_K).collect();
-    if !low_scaled.is_empty() && !high_scaled.is_empty() {
-        // Undo step 4: low -= delta * (high[n-1] + high[n]).
-        for (index, low_value) in low_scaled.iter_mut().enumerate() {
-            let n = low_origin + index as i32;
-            let left = lookup_f32(&high_scaled, high_origin, n - 1);
-            let right = lookup_f32(&high_scaled, high_origin, n);
-            *low_value -= DELTA * (left + right);
-        }
-        // Undo step 3: high -= gamma * (low[n] + low[n+1]).
-        for (index, high_value) in high_scaled.iter_mut().enumerate() {
-            let n = high_origin + index as i32;
-            let left = lookup_f32(&low_scaled, low_origin, n);
-            let right = lookup_f32(&low_scaled, low_origin, n + 1);
-            *high_value -= GAMMA * (left + right);
-        }
-        // Undo step 2: low -= beta * (high[n-1] + high[n]).
-        for (index, low_value) in low_scaled.iter_mut().enumerate() {
-            let n = low_origin + index as i32;
-            let left = lookup_f32(&high_scaled, high_origin, n - 1);
-            let right = lookup_f32(&high_scaled, high_origin, n);
-            *low_value -= BETA * (left + right);
-        }
-        // Undo step 1: high -= alpha * (low[n] + low[n+1]).
-        for (index, high_value) in high_scaled.iter_mut().enumerate() {
-            let n = high_origin + index as i32;
-            let left = lookup_f32(&low_scaled, low_origin, n);
-            let right = lookup_f32(&low_scaled, low_origin, n + 1);
-            *high_value -= ALPHA * (left + right);
-        }
+impl Kernel for Irreversible97 {
+    type Sample = f32;
+    const STEPS: usize = 4;
+
+    #[inline(always)]
+    fn scale(value: f32, high: bool) -> f32 {
+        value * if high { INV_K } else { K }
     }
-    let mut out = Vec::with_capacity(full_len);
-    for offset in 0..full_len {
-        let x = full_origin + offset as i32;
-        let n = x.div_euclid(2);
-        if x.rem_euclid(2) == 0 {
-            out.push(
-                clamp_index(n, low_origin, low_scaled.len())
-                    .and_then(|index| low_scaled.get(index).copied())
-                    .unwrap_or(0.0),
-            );
-        } else {
-            let value = clamp_index(n, high_origin, high_scaled.len())
-                .and_then(|index| high_scaled.get(index).copied())
-                .unwrap_or(0.0);
-            out.push(if full_len == 1 && full_origin.rem_euclid(2) != 0 {
-                value / 2.0
-            } else {
-                value
-            });
-        }
+
+    #[inline(always)]
+    fn halve(value: f32) -> f32 {
+        value / 2.0
     }
-    out
+
+    #[inline(always)]
+    fn lift(step: usize, value: f32, left: f32, right: f32) -> f32 {
+        value - LIFT_97[step] * (left + right)
+    }
 }
 
-fn take_band<T>(
-    component: &ComponentGeometry,
-    bands: &mut [Vec<T>],
-    level: usize,
-    index: usize,
-) -> Result<(i32, i32, i32, i32, Vec<T>), Error> {
-    let band = component
-        .resolutions
-        .get(level)
-        .and_then(|resolution| resolution.bands.get(index))
-        .ok_or_else(|| j2k_error("subband geometry index out of range"))?;
-    let expected = band
-        .width()
-        .checked_mul(band.height())
-        .ok_or_else(|| j2k_error("subband sample count overflow"))?;
-    let slot = bands
-        .get_mut(index)
-        .ok_or_else(|| j2k_error("subband data index out of range"))?;
-    if slot.len() != expected {
+/// First index of the samples step `step` updates in a line whose first
+/// sample has coordinate parity `parity`.
+fn first_index(step: usize, parity: usize) -> usize {
+    (step + parity) % 2
+}
+
+/// Synthesize one interleaved line in place.
+fn synthesize_line<W: Kernel>(line: &mut [W::Sample], parity: usize) {
+    let len = line.len();
+    if len <= 1 {
+        if parity == 1
+            && let Some(value) = line.first_mut()
+        {
+            *value = W::halve(*value);
+        }
+        return;
+    }
+    for (index, value) in line.iter_mut().enumerate() {
+        *value = W::scale(*value, (index + parity) % 2 == 1);
+    }
+    for step in 0..W::STEPS {
+        for index in (first_index(step, parity)..len).step_by(2) {
+            let left = line[if index == 0 { 1 } else { index - 1 }];
+            let right = line[if index + 1 == len {
+                index - 1
+            } else {
+                index + 1
+            }];
+            line[index] = W::lift(step, line[index], left, right);
+        }
+    }
+}
+
+/// Synthesize every column in place, working on whole rows at a time.
+fn synthesize_columns<W: Kernel>(
+    data: &mut [W::Sample],
+    width: usize,
+    height: usize,
+    parity: usize,
+) {
+    if height <= 1 {
+        if parity == 1 {
+            data.iter_mut().for_each(|value| *value = W::halve(*value));
+        }
+        return;
+    }
+    for (y, row) in data.chunks_exact_mut(width).enumerate() {
+        let high = (y + parity) % 2 == 1;
+        row.iter_mut()
+            .for_each(|value| *value = W::scale(*value, high));
+    }
+    for step in 0..W::STEPS {
+        for y in (first_index(step, parity)..height).step_by(2) {
+            let (above, rest) = data.split_at_mut(y * width);
+            let (row, below) = rest.split_at_mut(width);
+            let (up, down) = match (y, y + 1 == height) {
+                (0, _) => (&below[..width], &below[..width]),
+                (_, true) => {
+                    let up = &above[(y - 1) * width..];
+                    (up, up)
+                }
+                (_, false) => (&above[(y - 1) * width..], &below[..width]),
+            };
+            for ((value, &left), &right) in row.iter_mut().zip(up).zip(down) {
+                *value = W::lift(step, *value, left, right);
+            }
+        }
+    }
+}
+
+/// Copy a subband into its interleaved positions of the level being built.
+fn interleave<T: Copy>(
+    out: &mut [T],
+    (x0, y0, width): (i32, i32, usize),
+    band: &BandGeometry,
+    samples: &[T],
+) {
+    let (odd_x, odd_y) = match band.orientation {
+        Orientation::Ll => (0, 0),
+        Orientation::Hl => (1, 0),
+        Orientation::Lh => (0, 1),
+        Orientation::Hh => (1, 1),
+    };
+    if band.is_empty() {
+        return;
+    }
+    let first_x = (2 * band.x0 + odd_x - x0) as usize;
+    let first_y = (2 * band.y0 + odd_y - y0) as usize;
+    for (row, line) in samples.chunks_exact(band.width()).enumerate() {
+        let start = (first_y + 2 * row) * width + first_x;
+        for (slot, &value) in out[start..].iter_mut().step_by(2).zip(line) {
+            *slot = value;
+        }
+    }
+}
+
+fn check_len<T>(band: &BandGeometry, samples: &[T]) -> Result<(), Error> {
+    if samples.len() != band.width() * band.height() {
         return Err(j2k_error("subband data length does not match geometry"));
     }
-    let data = std::mem::take(slot);
-    Ok((band.x0, band.y0, band.x1, band.y1, data))
+    Ok(())
 }
 
-#[allow(clippy::needless_range_loop)]
+fn inverse<W: Kernel>(
+    component: &ComponentGeometry,
+    levels: Vec<Vec<Vec<W::Sample>>>,
+) -> Result<Plane<W::Sample>, Error> {
+    if levels.len() != component.resolutions.len() {
+        return Err(j2k_error("resolution band table length mismatch"));
+    }
+    // `low` always holds the LL band of the next level.
+    let mut low: Vec<W::Sample> = Vec::new();
+    for (level, (resolution, mut bands)) in component.resolutions.iter().zip(levels).enumerate() {
+        if bands.len() != resolution.bands.len() {
+            return Err(j2k_error("resolution has an unexpected number of subbands"));
+        }
+        for (band, samples) in resolution.bands.iter().zip(&bands) {
+            check_len(band, samples)?;
+        }
+        if level == 0 {
+            low = std::mem::take(&mut bands[0]);
+            continue;
+        }
+        let previous = &component.resolutions[level - 1];
+        let width = (resolution.x1 - resolution.x0).max(0) as usize;
+        let height = (resolution.y1 - resolution.y0).max(0) as usize;
+        if width == 0 || height == 0 {
+            low = Vec::new();
+            continue;
+        }
+        let mut data = vec![W::Sample::default(); width * height];
+        let layout = (resolution.x0, resolution.y0, width);
+        let low_band = BandGeometry {
+            orientation: Orientation::Ll,
+            x0: previous.x0,
+            y0: previous.y0,
+            x1: previous.x1,
+            y1: previous.y1,
+            ..resolution.bands[0].clone()
+        };
+        check_len(&low_band, &low)?;
+        interleave(&mut data, layout, &low_band, &low);
+        for (band, samples) in resolution.bands.iter().zip(&bands) {
+            interleave(&mut data, layout, band, samples);
+        }
+        let parity_x = resolution.x0.rem_euclid(2) as usize;
+        let parity_y = resolution.y0.rem_euclid(2) as usize;
+        for row in data.chunks_exact_mut(width) {
+            synthesize_line::<W>(row, parity_x);
+        }
+        synthesize_columns::<W>(&mut data, width, height, parity_y);
+        low = data;
+    }
+    Ok(Plane {
+        width: (component.x1 - component.x0).max(0) as usize,
+        height: (component.y1 - component.y0).max(0) as usize,
+        data: low,
+    })
+}
+
 pub(crate) fn inverse_5_3(
     component: &ComponentGeometry,
-    mut levels: Vec<Vec<Vec<i32>>>,
-) -> Result<PlaneI32, Error> {
-    let numres = component.resolutions.len();
-    if levels.len() != numres {
-        return Err(j2k_error("resolution band table length mismatch"));
-    }
-    let res0 = &component.resolutions[0];
-    let ll = levels
-        .first_mut()
-        .and_then(|bands| bands.first_mut())
-        .ok_or_else(|| j2k_error("missing LL subband"))?;
-    let expected0 = res0
-        .bands
-        .first()
-        .map(|band| band.width().saturating_mul(band.height()))
-        .unwrap_or(0);
-    if ll.len() != expected0 {
-        return Err(j2k_error("LL subband data length mismatch"));
-    }
-    let mut plane = PlaneI32 {
-        x0: res0.x0,
-        y0: res0.y0,
-        width: (res0.x1 - res0.x0).max(0) as usize,
-        height: (res0.y1 - res0.y0).max(0) as usize,
-        data: levels[0][0].clone(),
-    };
-    for level in 1..numres {
-        let resolution = &component.resolutions[level];
-        if resolution.bands.len() != 3 {
-            return Err(j2k_error("detail resolution does not have three subbands"));
-        }
-        let mut bands_data = std::mem::take(&mut levels[level]);
-        let (hl_x0, hl_y0, hl_x1, hl_y1, hl_data) =
-            take_band(component, &mut bands_data, level, 0)?;
-        let (lh_x0, lh_y0, lh_x1, lh_y1, lh_data) =
-            take_band(component, &mut bands_data, level, 1)?;
-        let (hh_x0, hh_y0, hh_x1, hh_y1, hh_data) =
-            take_band(component, &mut bands_data, level, 2)?;
-        let low_x0 = resolution.x0.div_euclid(2);
-        let low_x1 = low_x0 + (plane.width as i32);
-        let _ = low_x1;
-        let full_width = (resolution.x1 - resolution.x0).max(0) as usize;
-        let full_height = (resolution.y1 - resolution.y0).max(0) as usize;
-        let low_y0 = plane.y0;
-        let low_y1 = plane.y0 + plane.height as i32;
-        let hl_width = (hl_x1 - hl_x0).max(0) as usize;
-        let hl_height = (hl_y1 - hl_y0).max(0) as usize;
-        let lh_width = (lh_x1 - lh_x0).max(0) as usize;
-        let hh_width = (hh_x1 - hh_x0).max(0) as usize;
-        let hh_height = (hh_y1 - hh_y0).max(0) as usize;
-        let _ = (hl_width, hl_height, lh_width, hh_width, hh_height);
-        // Horizontal synthesis of the low-vertical (LL + HL) rows.
-        let mut low_y_rows = Vec::with_capacity(plane.height * full_width);
-        for y in low_y0..low_y1 {
-            let row_low = if y >= plane.y0 && y < plane.y0 + plane.height as i32 {
-                let start = (y - plane.y0) as usize * plane.width;
-                &plane.data[start..start + plane.width]
-            } else {
-                &[][..]
-            };
-            let row_high = if y >= hl_y0 && y < hl_y1 {
-                let start = (y - hl_y0) as usize * hl_width;
-                &hl_data[start..start + hl_width]
-            } else {
-                &[][..]
-            };
-            let row = synth_5_3_1d(
-                row_low,
-                plane.x0,
-                row_high,
-                hl_x0,
-                resolution.x0,
-                full_width,
-            );
-            low_y_rows.extend_from_slice(&row);
-        }
-        // Horizontal synthesis of the high-vertical (LH + HH) rows.
-        let high_y0 = lh_y0;
-        let high_y1 = lh_y1;
-        let high_height = (high_y1 - high_y0).max(0) as usize;
-        let mut high_y_rows = Vec::with_capacity(high_height * full_width);
-        for y in high_y0..high_y1 {
-            let row_low = if y >= lh_y0 && y < lh_y1 {
-                let start = (y - lh_y0) as usize * lh_width;
-                &lh_data[start..start + lh_width]
-            } else {
-                &[][..]
-            };
-            let row_high = if y >= hh_y0 && y < hh_y1 {
-                let start = (y - hh_y0) as usize * hh_width;
-                &hh_data[start..start + hh_width]
-            } else {
-                &[][..]
-            };
-            let row = synth_5_3_1d(row_low, lh_x0, row_high, hh_x0, resolution.x0, full_width);
-            high_y_rows.extend_from_slice(&row);
-        }
-        // Vertical synthesis for each column.
-        let mut output = vec![0i32; full_width * full_height];
-        for x in 0..full_width {
-            let mut low_col = Vec::with_capacity(plane.height);
-            for y in 0..plane.height {
-                low_col.push(low_y_rows[y * full_width + x]);
-            }
-            let mut high_col = Vec::with_capacity(high_height);
-            for y in 0..high_height {
-                high_col.push(high_y_rows[y * full_width + x]);
-            }
-            let column = synth_5_3_1d(
-                &low_col,
-                low_y0,
-                &high_col,
-                high_y0,
-                resolution.y0,
-                full_height,
-            );
-            for y in 0..full_height {
-                output[y * full_width + x] = column[y];
-            }
-        }
-        let _ = (Orientation::Hl, Orientation::Lh, Orientation::Hh);
-        plane = PlaneI32 {
-            x0: resolution.x0,
-            y0: resolution.y0,
-            width: full_width,
-            height: full_height,
-            data: output,
-        };
-    }
-    Ok(plane)
+    levels: Vec<Vec<Vec<i32>>>,
+) -> Result<Plane<i32>, Error> {
+    inverse::<Reversible53>(component, levels)
 }
 
-#[allow(clippy::needless_range_loop)]
 pub(crate) fn inverse_9_7(
     component: &ComponentGeometry,
-    mut levels: Vec<Vec<Vec<f32>>>,
-) -> Result<PlaneF32, Error> {
-    let numres = component.resolutions.len();
-    if levels.len() != numres {
-        return Err(j2k_error("resolution band table length mismatch"));
-    }
-    let res0 = &component.resolutions[0];
-    let expected0 = res0
-        .bands
-        .first()
-        .map(|band| band.width().saturating_mul(band.height()))
-        .unwrap_or(0);
-    if levels[0].first().map(|band| band.len()) != Some(expected0) {
-        return Err(j2k_error("LL subband data length mismatch"));
-    }
-    let mut plane = PlaneF32 {
-        x0: res0.x0,
-        y0: res0.y0,
-        width: (res0.x1 - res0.x0).max(0) as usize,
-        height: (res0.y1 - res0.y0).max(0) as usize,
-        data: levels[0][0].clone(),
-    };
-    for level in 1..numres {
-        let resolution = &component.resolutions[level];
-        if resolution.bands.len() != 3 {
-            return Err(j2k_error("detail resolution does not have three subbands"));
-        }
-        let mut bands_data = std::mem::take(&mut levels[level]);
-        let (hl_x0, hl_y0, hl_x1, hl_y1, hl_data) =
-            take_band(component, &mut bands_data, level, 0)?;
-        let (lh_x0, lh_y0, lh_x1, lh_y1, lh_data) =
-            take_band(component, &mut bands_data, level, 1)?;
-        let (hh_x0, hh_y0, hh_x1, hh_y1, hh_data) =
-            take_band(component, &mut bands_data, level, 2)?;
-        let full_width = (resolution.x1 - resolution.x0).max(0) as usize;
-        let full_height = (resolution.y1 - resolution.y0).max(0) as usize;
-        let low_y0 = plane.y0;
-        let low_y1 = plane.y0 + plane.height as i32;
-        let hl_width = (hl_x1 - hl_x0).max(0) as usize;
-        let hl_height = (hl_y1 - hl_y0).max(0) as usize;
-        let lh_width = (lh_x1 - lh_x0).max(0) as usize;
-        let hh_width = (hh_x1 - hh_x0).max(0) as usize;
-        let hh_height = (hh_y1 - hh_y0).max(0) as usize;
-        let _ = (hl_height, lh_width, hh_width, hh_height);
-        let mut low_y_rows = Vec::with_capacity(plane.height * full_width);
-        for y in low_y0..low_y1 {
-            let row_low = if y >= plane.y0 && y < plane.y0 + plane.height as i32 {
-                let start = (y - plane.y0) as usize * plane.width;
-                &plane.data[start..start + plane.width]
-            } else {
-                &[][..]
-            };
-            let row_high = if y >= hl_y0 && y < hl_y1 {
-                let start = (y - hl_y0) as usize * hl_width;
-                &hl_data[start..start + hl_width]
-            } else {
-                &[][..]
-            };
-            let row = synth_9_7_1d(
-                row_low,
-                plane.x0,
-                row_high,
-                hl_x0,
-                resolution.x0,
-                full_width,
-            );
-            low_y_rows.extend_from_slice(&row);
-        }
-        let high_y0 = lh_y0;
-        let high_y1 = lh_y1;
-        let high_height = (high_y1 - high_y0).max(0) as usize;
-        let mut high_y_rows = Vec::with_capacity(high_height * full_width);
-        for y in high_y0..high_y1 {
-            let row_low = if y >= lh_y0 && y < lh_y1 {
-                let start = (y - lh_y0) as usize * lh_width;
-                &lh_data[start..start + lh_width]
-            } else {
-                &[][..]
-            };
-            let row_high = if y >= hh_y0 && y < hh_y1 {
-                let start = (y - hh_y0) as usize * hh_width;
-                &hh_data[start..start + hh_width]
-            } else {
-                &[][..]
-            };
-            let row = synth_9_7_1d(row_low, lh_x0, row_high, hh_x0, resolution.x0, full_width);
-            high_y_rows.extend_from_slice(&row);
-        }
-        let mut output = vec![0.0f32; full_width * full_height];
-        for x in 0..full_width {
-            let mut low_col = Vec::with_capacity(plane.height);
-            for y in 0..plane.height {
-                low_col.push(low_y_rows[y * full_width + x]);
-            }
-            let mut high_col = Vec::with_capacity(high_height);
-            for y in 0..high_height {
-                high_col.push(high_y_rows[y * full_width + x]);
-            }
-            let column = synth_9_7_1d(
-                &low_col,
-                low_y0,
-                &high_col,
-                high_y0,
-                resolution.y0,
-                full_height,
-            );
-            for y in 0..full_height {
-                output[y * full_width + x] = column[y];
-            }
-        }
-        plane = PlaneF32 {
-            x0: resolution.x0,
-            y0: resolution.y0,
-            width: full_width,
-            height: full_height,
-            data: output,
-        };
-    }
-    Ok(plane)
+    levels: Vec<Vec<Vec<f32>>>,
+) -> Result<Plane<f32>, Error> {
+    inverse::<Irreversible97>(component, levels)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn ceil_div2(value: i32) -> i32 {
-        value.div_euclid(2) + value.rem_euclid(2)
-    }
-
-    fn floor_div2(value: i32) -> i32 {
-        value.div_euclid(2)
-    }
-
-    fn reflect_full(mut value: i32, origin: i32, len: usize) -> i32 {
-        if len <= 1 {
-            return origin;
+    /// Whole-sample symmetric extension by explicit reflection.
+    fn at(line: &[f64], index: i64) -> f64 {
+        let last = line.len() as i64 - 1;
+        let mut index = index;
+        while index < 0 || index > last {
+            index = if index < 0 { -index } else { 2 * last - index };
         }
-        let last = origin + len as i32 - 1;
-        while value < origin || value > last {
-            if value < origin {
-                value = 2 * origin - value;
-            }
-            if value > last {
-                value = 2 * last - value;
-            }
+        line[index as usize]
+    }
+
+    /// Forward transform of T.800 F.4.8, written from the equations in
+    /// floating point and independent from the kernels under test.
+    fn forward(line: &[f64], parity: usize, reversible: bool) -> Vec<f64> {
+        if line.len() == 1 {
+            return vec![if parity == 1 { 2.0 * line[0] } else { line[0] }];
         }
-        value
-    }
-
-    fn low_bounds(origin: i32, len: usize) -> (i32, usize) {
-        let start = ceil_div2(origin);
-        let end = ceil_div2(origin + len as i32);
-        (start, (end - start).max(0) as usize)
-    }
-
-    fn high_bounds(origin: i32, len: usize) -> (i32, usize) {
-        let start = floor_div2(origin);
-        let end = floor_div2(origin + len as i32);
-        (start, (end - start).max(0) as usize)
-    }
-
-    fn reference_5_3(
-        low: &[i32],
-        low_origin: i32,
-        high: &[i32],
-        high_origin: i32,
-        origin: i32,
-        len: usize,
-    ) -> Vec<i32> {
-        if len == 1 && origin.rem_euclid(2) != 0 {
-            return vec![high[0] >> 1];
-        }
-        let lookup_low = |n: i32| -> i32 { low[(n - low_origin) as usize] };
-        let lookup_high = |n: i32| -> i32 { high[(n - high_origin) as usize] };
-        let even_at = |x: i32| -> i32 {
-            let rx = reflect_full(x, origin, len);
-            let n = floor_div2(rx);
-            let l = lookup_low(n);
-            if high.is_empty() {
-                return l;
-            }
-            let left = floor_div2(reflect_full(2 * n - 1, origin, len));
-            let right = floor_div2(reflect_full(2 * n + 1, origin, len));
-            let h_left = lookup_high(left);
-            let h_right = lookup_high(right);
-            l.wrapping_sub(h_left.wrapping_add(h_right).wrapping_add(2) >> 2)
-        };
-        let mut out = Vec::with_capacity(len);
-        for offset in 0..len {
-            let x = origin + offset as i32;
-            if x.rem_euclid(2) == 0 {
-                out.push(even_at(x));
-            } else {
-                let n = floor_div2(x);
-                let h = lookup_high(n);
-                if low.is_empty() {
-                    out.push(h);
-                } else {
-                    let left = even_at(x - 1);
-                    let right = even_at(x + 1);
-                    out.push(h.wrapping_add(left.wrapping_add(right) >> 1));
+        let mut out = line.to_vec();
+        let mut update = |odd: bool, f: &dyn Fn(f64, f64) -> f64| {
+            let source = out.clone();
+            for index in 0..source.len() {
+                if ((index + parity) % 2 == 1) == odd {
+                    let i = index as i64;
+                    out[index] = f(source[index], at(&source, i - 1) + at(&source, i + 1));
                 }
             }
-        }
-        out
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn reference_9_7(
-        low: &[f32],
-        low_origin: i32,
-        high: &[f32],
-        high_origin: i32,
-        origin: i32,
-        len: usize,
-    ) -> Vec<f32> {
-        if len == 1 {
-            if origin.rem_euclid(2) == 0 {
-                return vec![low[0] * K];
-            }
-            return vec![high[0] * INV_K / 2.0];
-        }
-        let mut low_scaled: Vec<f32> = low.iter().map(|&value| value * K).collect();
-        let mut high_scaled: Vec<f32> = high.iter().map(|&value| value * INV_K).collect();
-        let lookup_low = |values: &[f32], n: i32| -> f32 {
-            let rx = reflect_full(2 * n, origin, len);
-            let index = floor_div2(rx) - low_origin;
-            values[index as usize]
         };
-        let lookup_high = |values: &[f32], n: i32| -> f32 {
-            let rx = reflect_full(2 * n + 1, origin, len);
-            let index = floor_div2(rx) - high_origin;
-            values[index as usize]
-        };
-        for index in 0..low_scaled.len() {
-            let n = low_origin + index as i32;
-            low_scaled[index] -= DELTA * (lookup_high(&high_scaled, n - 1) + lookup_high(&high_scaled, n));
+        if reversible {
+            update(true, &|v, sum| v - (sum / 2.0).floor());
+            update(false, &|v, sum| v + ((sum + 2.0) / 4.0).floor());
+            return out;
         }
-        for index in 0..high_scaled.len() {
-            let n = high_origin + index as i32;
-            high_scaled[index] -= GAMMA * (lookup_low(&low_scaled, n) + lookup_low(&low_scaled, n + 1));
-        }
-        for index in 0..low_scaled.len() {
-            let n = low_origin + index as i32;
-            low_scaled[index] -= BETA * (lookup_high(&high_scaled, n - 1) + lookup_high(&high_scaled, n));
-        }
-        for index in 0..high_scaled.len() {
-            let n = high_origin + index as i32;
-            high_scaled[index] -= ALPHA * (lookup_low(&low_scaled, n) + lookup_low(&low_scaled, n + 1));
-        }
-        let mut out = Vec::with_capacity(len);
-        for offset in 0..len {
-            let x = origin + offset as i32;
-            let n = floor_div2(x);
-            if x.rem_euclid(2) == 0 {
-                out.push(low_scaled[(n - low_origin) as usize]);
+        update(true, &|v, sum| v - 1.586_134_342_059_924 * sum);
+        update(false, &|v, sum| v - 0.052_980_118_572_961 * sum);
+        update(true, &|v, sum| v + 0.882_911_075_530_934 * sum);
+        update(false, &|v, sum| v + 0.443_506_852_043_971 * sum);
+        let k = 1.230_174_104_914_001;
+        for (index, value) in out.iter_mut().enumerate() {
+            *value *= if (index + parity) % 2 == 1 {
+                k
             } else {
-                out.push(high_scaled[(n - high_origin) as usize]);
-            }
+                1.0 / k
+            };
         }
         out
     }
 
-    #[test]
-    fn inverse_5_3_matches_reference_for_all_origin_and_length_parities() {
-        for origin in 0..6i32 {
-            for len in 1..=8usize {
-                let (low_origin, low_len) = low_bounds(origin, len);
-                let (high_origin, high_len) = high_bounds(origin, len);
-                let low: Vec<i32> = (0..low_len)
-                    .map(|index| ((index * 13 + origin as usize * 5 + 7) % 31) as i32 - 15)
-                    .collect();
-                let high: Vec<i32> = (0..high_len)
-                    .map(|index| ((index * 11 + origin as usize * 3 + 2) % 29) as i32 - 14)
-                    .collect();
-                let actual = synth_5_3_1d(
-                    &low,
-                    low_origin,
-                    &high,
-                    high_origin,
-                    origin,
-                    len,
-                );
-                let expected = reference_5_3(
-                    &low,
-                    low_origin,
-                    &high,
-                    high_origin,
-                    origin,
-                    len,
-                );
-                assert_eq!(
-                    actual, expected,
-                    "5/3 origin={origin} len={len} low={low:?} high={high:?}"
-                );
-            }
-        }
+    fn line(len: usize, seed: usize) -> Vec<f64> {
+        (0..len)
+            .map(|i| ((i * 7919 + seed * 104_729 + 13) % 4001) as f64 - 2000.0)
+            .collect()
     }
 
     #[test]
-    fn inverse_9_7_matches_reference_for_all_origin_and_length_parities() {
-        for origin in 0..6i32 {
-            for len in 1..=8usize {
-                let (low_origin, low_len) = low_bounds(origin, len);
-                let (high_origin, high_len) = high_bounds(origin, len);
-                let low: Vec<f32> = (0..low_len)
-                    .map(|index| ((index * 13 + origin as usize * 5 + 7) % 31) as f32 - 15.0)
+    fn inverse_undoes_the_forward_transform_for_every_parity_and_length() {
+        for parity in 0..2 {
+            for len in 1..=17 {
+                let source = line(len, parity);
+                let mut exact: Vec<i32> = forward(&source, parity, true)
+                    .into_iter()
+                    .map(|v| v as i32)
                     .collect();
-                let high: Vec<f32> = (0..high_len)
-                    .map(|index| ((index * 11 + origin as usize * 3 + 2) % 29) as f32 - 14.0)
+                let mut columns = exact.clone();
+                synthesize_line::<Reversible53>(&mut exact, parity);
+                synthesize_columns::<Reversible53>(&mut columns, 1, len, parity);
+                let expected: Vec<i32> = source.iter().map(|&v| v as i32).collect();
+                assert_eq!(exact, expected, "5/3 parity={parity} len={len}");
+                assert_eq!(columns, expected, "5/3 columns parity={parity} len={len}");
+
+                let mut close: Vec<f32> = forward(&source, parity, false)
+                    .into_iter()
+                    .map(|v| v as f32)
                     .collect();
-                let actual = synth_9_7_1d(
-                    &low,
-                    low_origin,
-                    &high,
-                    high_origin,
-                    origin,
-                    len,
-                );
-                let expected = reference_9_7(
-                    &low,
-                    low_origin,
-                    &high,
-                    high_origin,
-                    origin,
-                    len,
-                );
-                assert_eq!(actual.len(), expected.len());
-                for (index, (&got, &want)) in actual.iter().zip(expected.iter()).enumerate() {
+                let mut columns = close.clone();
+                synthesize_line::<Irreversible97>(&mut close, parity);
+                synthesize_columns::<Irreversible97>(&mut columns, 1, len, parity);
+                for ((got, column), want) in close.iter().zip(&columns).zip(&source) {
                     assert!(
-                        (got - want).abs() <= 1e-3,
-                        "9/7 origin={origin} len={len} sample={index} got={got} want={want}"
+                        (f64::from(*got) - want).abs() < 0.01,
+                        "9/7 parity={parity} len={len}: {got} != {want}"
                     );
+                    assert_eq!(got, column, "9/7 columns parity={parity} len={len}");
                 }
             }
         }

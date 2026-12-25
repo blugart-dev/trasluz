@@ -183,17 +183,10 @@ impl ComponentGeometry {
             };
             let mut bands = Vec::new();
             if level == 0 {
-                let quant_index = 0usize;
-                let quant_exp = *coding
+                let (quant_exp, quant_mant) = coding
                     .quant
-                    .exponents
-                    .get(quant_index)
-                    .ok_or_else(|| super::j2k_error("missing LL quantization exponent"))?;
-                let quant_mant = *coding
-                    .quant
-                    .mantissas
-                    .get(quant_index)
-                    .ok_or_else(|| super::j2k_error("missing LL quantization mantissa"))?;
+                    .step(0)
+                    .ok_or_else(|| super::j2k_error("missing LL quantization step"))?;
                 bands.push(make_band(
                     Orientation::Ll,
                     rx0,
@@ -219,14 +212,10 @@ impl ComponentGeometry {
                     (Orientation::Hh, hx0, hy0, hx1, hy1),
                 ] {
                     let quant_index = base_quant + orientation.quant_index_offset();
-                    let quant_exp =
-                        *coding.quant.exponents.get(quant_index).ok_or_else(|| {
-                            super::j2k_error("missing subband quantization exponent")
-                        })?;
-                    let quant_mant =
-                        *coding.quant.mantissas.get(quant_index).ok_or_else(|| {
-                            super::j2k_error("missing subband quantization mantissa")
-                        })?;
+                    let (quant_exp, quant_mant) = coding
+                        .quant
+                        .step(quant_index)
+                        .ok_or_else(|| super::j2k_error("missing subband quantization step"))?;
                     bands.push(make_band(
                         orientation,
                         bx0,

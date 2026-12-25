@@ -94,7 +94,12 @@ fn damaged_variants(original: &[u8]) -> [(&'static str, Vec<u8>); 4] {
 
 #[test]
 fn doctor_reports_damaged_files_without_dcm_extension() {
-    for (label, damage) in [("zeroed", 0usize), ("empty", 1), ("cut100", 2), ("nopreamble", 3)] {
+    for (label, damage) in [
+        ("zeroed", 0usize),
+        ("empty", 1),
+        ("cut100", 2),
+        ("nopreamble", 3),
+    ] {
         let dir = TempDir::new(&format!("doctor-review6-{label}"));
         let mut slices = Vec::new();
         for k in 0..10usize {
@@ -241,8 +246,10 @@ fn doctor_checks_every_dicomdir() {
             );
             refs.push((name, "IMAGE"));
         }
-        let reference_pairs: Vec<(&str, &str)> =
-            refs.iter().map(|(name, kind)| (name.as_str(), *kind)).collect();
+        let reference_pairs: Vec<(&str, &str)> = refs
+            .iter()
+            .map(|(name, kind)| (name.as_str(), *kind))
+            .collect();
         dir.write(
             &format!("disc{disc}/DICOMDIR"),
             &dicomdir_bytes(&reference_pairs),
@@ -281,8 +288,10 @@ fn doctor_treats_normal_media_content_as_not_a_problem() {
         );
         refs.push((name, "IMAGE"));
     }
-    let reference_pairs: Vec<(&str, &str)> =
-        refs.iter().map(|(name, kind)| (name.as_str(), *kind)).collect();
+    let reference_pairs: Vec<(&str, &str)> = refs
+        .iter()
+        .map(|(name, kind)| (name.as_str(), *kind))
+        .collect();
     dir.write("DICOMDIR", &dicomdir_bytes(&reference_pairs));
     dir.write("VIEWER.EXE", b"MZ\x90\x00viewer");
     dir.write("AUTORUN.INF", b"[autorun]\nopen=VIEWER.EXE\n");
@@ -351,12 +360,7 @@ fn doctor_reports_multiple_patients_without_identities() {
         "{issues}"
     );
     let report = serde_json::to_string(&json).unwrap();
-    for identity in [
-        "ALICE^FIRST",
-        "PATIENT-A-ID",
-        "BOB^SECOND",
-        "PATIENT-B-ID",
-    ] {
+    for identity in ["ALICE^FIRST", "PATIENT-A-ID", "BOB^SECOND", "PATIENT-B-ID"] {
         assert!(!report.contains(identity), "leaked identity {identity}");
         assert!(!html.contains(identity), "leaked identity {identity}");
     }

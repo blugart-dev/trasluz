@@ -21,6 +21,10 @@ pub(crate) const SOT: u8 = 0x90;
 pub(crate) const SOD: u8 = 0x93;
 pub(crate) const EOC: u8 = 0xD9;
 
+pub(crate) const QUANT_NONE: u8 = 0;
+const QUANT_DERIVED: u8 = 1;
+const QUANT_EXPOUNDED: u8 = 2;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SizComponent {
     pub bits: u8,
@@ -44,8 +48,23 @@ pub(crate) struct Siz {
 pub(crate) struct Quant {
     pub guard_bits: u8,
     pub style: u8,
-    pub exponents: Vec<u8>,
-    pub mantissas: Vec<u16>,
+    /// Signalled `(exponent, mantissa)` pairs: one per subband, or only the
+    /// LL pair for the derived style.
+    pub steps: Vec<(u8, u16)>,
+}
+
+impl Quant {
+    /// Step of a subband, numbered LL, then HL/LH/HH from the coarsest level.
+    pub(crate) fn step(&self, band: usize) -> Option<(u8, u16)> {
+        if self.style != QUANT_DERIVED {
+            return self.steps.get(band).copied();
+        }
+        // T.800 E-5: exponent = LL exponent - N_L + n_b with the mantissa
+        // kept. The coarsest detail bands are at the same level as LL.
+        let (exponent, mantissa) = *self.steps.first()?;
+        let finer_levels = u8::try_from(band.saturating_sub(1) / 3).unwrap_or(u8::MAX);
+        Some((exponent.saturating_sub(finer_levels), mantissa))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,8 +86,6 @@ pub(crate) struct TileCoding {
     pub sop: bool,
     pub eph: bool,
     pub components: Vec<ComponentCoding>,
-    pub coc_overrides: Vec<bool>,
-    pub qcc_overrides: Vec<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,9 +174,11 @@ pub(super) fn read_u32(data: &[u8], pos: &mut usize, what: &str) -> Result<u32, 
 fn parse_siz(payload: &[u8]) -> Result<Siz, Error> {
     let mut pos = 0usize;
     let rsiz = read_u16(payload, &mut pos, "SIZ Rsiz")?;
-    if rsiz != 0 {
+    // Other values are Part 1 profiles, which only restrict what a stream may
+    // contain. The top two bits announce Part 2 and Part 15 (HTJ2K) syntax.
+    if rsiz & 0xC000 != 0 {
         return Err(j2k_unsupported(format!(
-            "Rsiz value {rsiz} is not a Part 1 baseline capability"
+            "Rsiz value {rsiz:#06x} requires JPEG 2000 extensions beyond Part 1"
         )));
     }
     let xsiz = read_u32(payload, &mut pos, "SIZ Xsiz")?;
@@ -324,7 +343,8 @@ fn validate_coding_fields(
             "decomposition level count {decomp} is invalid"
         )));
     }
-    if xcb > 10 || ycb > 10 || xcb + ycb > 12 {
+    // Stored as log2 minus 2: at most 1024 per side and 4096 samples.
+    if xcb > 8 || ycb > 8 || xcb + ycb > 8 {
         return Err(j2k_error(format!(
             "code-block exponents {xcb}+{ycb} are invalid"
         )));
@@ -408,105 +428,52 @@ fn parse_coc(payload: &[u8], csiz: usize) -> Result<(usize, CocMarker), Error> {
     ))
 }
 
-fn parse_quant_payload(payload: &[u8], num_bands: usize) -> Result<Quant, Error> {
-    let mut pos = 0usize;
-    let sqcd = *payload
-        .get(pos)
+/// The number of steps is not checked here: QCD may precede COD, a tile may
+/// restate only one of them, and QCD may cover the deepest of several
+/// components. A step that is needed but missing is an error in `geometry`.
+fn parse_quant_payload(payload: &[u8]) -> Result<Quant, Error> {
+    let (&sqcd, body) = payload
+        .split_first()
         .ok_or_else(|| j2k_error("truncated quantization marker"))?;
-    pos += 1;
     let style = sqcd & 0x1F;
     let guard_bits = sqcd >> 5;
-    if !(1..=7).contains(&guard_bits) {
-        return Err(j2k_error(format!(
-            "quantization guard bit count {guard_bits} is invalid"
-        )));
+    let steps: Vec<(u8, u16)> = match style {
+        QUANT_NONE => {
+            if body.iter().any(|&byte| byte & 0x07 != 0) {
+                return Err(j2k_error("no-quantization exponent reserved bits are set"));
+            }
+            body.iter().map(|&byte| (byte >> 3, 0)).collect()
+        }
+        QUANT_DERIVED | QUANT_EXPOUNDED => {
+            let (pairs, rest) = body.as_chunks::<2>();
+            if !rest.is_empty() || (style == QUANT_DERIVED && pairs.len() != 1) {
+                return Err(j2k_error("quantization marker has an invalid length"));
+            }
+            pairs
+                .iter()
+                .map(|&pair| {
+                    let value = u16::from_be_bytes(pair);
+                    ((value >> 11) as u8, value & 0x07FF)
+                })
+                .collect()
+        }
+        other => {
+            return Err(j2k_unsupported(format!(
+                "quantization style {other} is not supported"
+            )));
+        }
+    };
+    if steps.is_empty() {
+        return Err(j2k_error("quantization marker has no step sizes"));
     }
-    match style {
-        0 => {
-            if payload.len() != pos + num_bands {
-                return Err(j2k_error(format!(
-                    "no-quantization marker has {} bytes, expected {}",
-                    payload.len() - pos,
-                    num_bands
-                )));
-            }
-            let mut exponents = Vec::with_capacity(num_bands);
-            for &byte in &payload[pos..] {
-                if byte & 0x07 != 0 {
-                    return Err(j2k_error("no-quantization exponent reserved bits are set"));
-                }
-                exponents.push(byte >> 3);
-            }
-            Ok(Quant {
-                guard_bits,
-                style,
-                exponents,
-                mantissas: vec![0; num_bands],
-            })
-        }
-        1 => {
-            if payload.len() != pos + 2 {
-                return Err(j2k_error(
-                    "derived scalar quantization marker must contain one two-byte step size",
-                ));
-            }
-            let high = payload[pos];
-            let low = payload[pos + 1];
-            let base = high >> 3;
-            let mantissa = (u16::from(high & 0x07) << 8) | u16::from(low);
-            let mut exponents = Vec::with_capacity(num_bands);
-            let mut mantissas: Vec<u16> = Vec::with_capacity(num_bands);
-            exponents.push(base);
-            mantissas.push(mantissa);
-            // T.800 E-5 derived scalar quantization: the exponent decreases
-            // by one for each resolution level while the mantissa is kept.
-            let levels = num_bands.saturating_sub(1) / 3;
-            for level in 1..=levels {
-                let exponent = base.saturating_sub(level as u8);
-                exponents.extend_from_slice(&[exponent, exponent, exponent]);
-                mantissas.extend_from_slice(&[mantissa, mantissa, mantissa]);
-            }
-            Ok(Quant {
-                guard_bits,
-                style,
-                exponents,
-                mantissas,
-            })
-        }
-        2 => {
-            if payload.len() != pos + num_bands * 2 {
-                return Err(j2k_error(format!(
-                    "expounded quantization marker has {} bytes, expected {}",
-                    payload.len() - pos,
-                    num_bands * 2
-                )));
-            }
-            let mut exponents = Vec::with_capacity(num_bands);
-            let mut mantissas: Vec<u16> = Vec::with_capacity(num_bands);
-            for band in 0..num_bands {
-                let high = payload[pos + band * 2];
-                let low = payload[pos + band * 2 + 1];
-                exponents.push(high >> 3);
-                mantissas.push((u16::from(high & 0x07) << 8) | u16::from(low));
-            }
-            Ok(Quant {
-                guard_bits,
-                style,
-                exponents,
-                mantissas,
-            })
-        }
-        other => Err(j2k_unsupported(format!(
-            "quantization style {other} is not supported"
-        ))),
-    }
+    Ok(Quant {
+        guard_bits,
+        style,
+        steps,
+    })
 }
 
-fn parse_qcd(payload: &[u8], decomp: u8) -> Result<Quant, Error> {
-    parse_quant_payload(payload, 1 + 3 * usize::from(decomp))
-}
-
-fn parse_qcc(payload: &[u8], csiz: usize, decomp: u8) -> Result<(usize, Quant), Error> {
+fn parse_qcc(payload: &[u8], csiz: usize) -> Result<(usize, Quant), Error> {
     let mut pos = 0usize;
     let comp = if csiz < 257 {
         let d = *payload.get(pos).ok_or_else(|| j2k_error("truncated QCC"))?;
@@ -524,24 +491,19 @@ fn parse_qcc(payload: &[u8], csiz: usize, decomp: u8) -> Result<(usize, Quant), 
         payload
             .get(pos..)
             .ok_or_else(|| j2k_error("truncated QCC"))?,
-        1 + 3 * usize::from(decomp),
     )?;
     Ok((comp, quant))
 }
 
-pub(super) fn default_quant() -> Quant {
-    Quant {
-        guard_bits: 1,
-        style: 0,
-        exponents: vec![0; 1 + 3 * 32],
-        mantissas: vec![0u16; 1 + 3 * 32],
-    }
-}
-
+/// Apply the markers of one header (main, or all tile-part headers of a tile).
+///
+/// Within a header the component markers win over the default ones whatever
+/// their order, and any marker of a tile header wins over the main header
+/// (T.800 A.6.1 to A.6.5). Applying the defaults of each header first, and the
+/// main header before the tile's, gives exactly that precedence.
 pub(super) fn apply_updates(
     coding: &mut TileCoding,
-    updates: Vec<HeaderUpdate>,
-    csiz: usize,
+    updates: &[HeaderUpdate],
 ) -> Result<(), Error> {
     for update in updates {
         match update {
@@ -551,59 +513,45 @@ pub(super) fn apply_updates(
                 coding.mct = cod.mct;
                 coding.sop = cod.sop;
                 coding.eph = cod.eph;
-                for (index, component) in coding.components.iter_mut().enumerate() {
-                    if coding.coc_overrides.get(index).copied().unwrap_or(false) {
-                        continue;
-                    }
+                for component in &mut coding.components {
                     component.decomp = cod.decomp;
                     component.xcb = cod.xcb;
                     component.ycb = cod.ycb;
                     component.cb_style = cod.cb_style;
                     component.transform = cod.transform;
                     component.precincts = cod.precincts.clone();
-                    if !coding.qcc_overrides.get(index).copied().unwrap_or(false)
-                        && component.quant.exponents.len() != 1 + 3 * usize::from(cod.decomp)
-                    {
-                        component.quant = default_quant();
-                    }
                 }
             }
-            HeaderUpdate::Coc(index, coc) => {
-                if let Some(flag) = coding.coc_overrides.get_mut(index) {
-                    *flag = true;
+            HeaderUpdate::Qcd(quant) => {
+                for component in &mut coding.components {
+                    component.quant = quant.clone();
                 }
+            }
+            HeaderUpdate::Coc(..) | HeaderUpdate::Qcc(..) => {}
+        }
+    }
+    for update in updates {
+        match update {
+            HeaderUpdate::Coc(index, coc) => {
                 let component = coding
                     .components
-                    .get_mut(index)
+                    .get_mut(*index)
                     .ok_or_else(|| j2k_error("internal COC component index out of range"))?;
                 component.decomp = coc.decomp;
                 component.xcb = coc.xcb;
                 component.ycb = coc.ycb;
                 component.cb_style = coc.cb_style;
                 component.transform = coc.transform;
-                component.precincts = coc.precincts;
-            }
-            HeaderUpdate::Qcd(quant) => {
-                for (index, component) in coding.components.iter_mut().enumerate() {
-                    if coding.qcc_overrides.get(index).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    component.quant = quant.clone();
-                }
+                component.precincts = coc.precincts.clone();
             }
             HeaderUpdate::Qcc(index, quant) => {
-                if let Some(flag) = coding.qcc_overrides.get_mut(index) {
-                    *flag = true;
-                }
-                let component = coding
+                coding
                     .components
-                    .get_mut(index)
-                    .ok_or_else(|| j2k_error("internal QCC component index out of range"))?;
-                component.quant = quant;
+                    .get_mut(*index)
+                    .ok_or_else(|| j2k_error("internal QCC component index out of range"))?
+                    .quant = quant.clone();
             }
-        }
-        if coding.components.len() != csiz {
-            return Err(j2k_error("internal component count mismatch"));
+            HeaderUpdate::Cod(_) | HeaderUpdate::Qcd(_) => {}
         }
     }
     Ok(())
@@ -632,22 +580,10 @@ pub(super) fn parse_main_marker(
             updates.push(HeaderUpdate::Coc(comp, coc));
         }
         QCD => {
-            let decomp = current_cod_decomp(updates).unwrap_or(0);
-            updates.push(HeaderUpdate::Qcd(parse_qcd(payload, decomp)?));
+            updates.push(HeaderUpdate::Qcd(parse_quant_payload(payload)?));
         }
         QCC => {
-            let component = if csiz < 257 {
-                payload.first().map(|&value| usize::from(value))
-            } else {
-                payload
-                    .get(0..2)
-                    .map(|bytes| usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
-            };
-            let decomp = component
-                .and_then(|component| current_component_decomp(updates, component))
-                .or_else(|| current_cod_decomp(updates))
-                .unwrap_or(0);
-            let (comp, quant) = parse_qcc(payload, csiz, decomp)?;
+            let (comp, quant) = parse_qcc(payload, csiz)?;
             updates.push(HeaderUpdate::Qcc(comp, quant));
         }
         TLM | PLM | PLT | CRG | COM => {}
@@ -683,18 +619,4 @@ pub(super) fn parse_main_marker(
         }
     }
     Ok(())
-}
-
-fn current_cod_decomp(updates: &[HeaderUpdate]) -> Option<u8> {
-    updates.iter().rev().find_map(|update| match update {
-        HeaderUpdate::Cod(cod) => Some(cod.decomp),
-        _ => None,
-    })
-}
-
-fn current_component_decomp(updates: &[HeaderUpdate], component: usize) -> Option<u8> {
-    updates.iter().rev().find_map(|update| match update {
-        HeaderUpdate::Coc(index, coc) if *index == component => Some(coc.decomp),
-        _ => None,
-    })
 }

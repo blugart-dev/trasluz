@@ -454,16 +454,22 @@ struct PacketKey {
     e: u64,
 }
 
+/// Position at which the position-based progressions (B.12.1.3 to B.12.1.5)
+/// visit a precinct. One that starts before the tile is visited at the tile
+/// edge, together with those of other resolutions that do the same.
 fn precinct_reference_origin(
+    component: &ComponentGeometry,
     resolution: &ResolutionGeometry,
     px: i32,
     py: i32,
-    num_res: usize,
 ) -> (u64, u64) {
-    let scale = (num_res - 1 - resolution.level).min(62) as u32;
+    let scale = (component.resolutions.len() - 1 - resolution.level).min(32) as u32;
     let x = (i64::from(px) * i64::from(resolution.precinct.pw)).max(0) as u64;
     let y = (i64::from(py) * i64::from(resolution.precinct.ph)).max(0) as u64;
-    (x << scale, y << scale)
+    (
+        (x << scale).max(component.x0.max(0) as u64),
+        (y << scale).max(component.y0.max(0) as u64),
+    )
 }
 
 fn build_packet_order(
@@ -474,13 +480,12 @@ fn build_packet_order(
     let layers = coding.layers;
     let mut packets = Vec::new();
     for (component_index, component) in geometry.iter().enumerate() {
-        let num_res = component.resolutions.len();
         for resolution in &component.resolutions {
             for precinct in 0..resolution.num_precincts() {
                 let (px, py) = resolution
                     .precinct_xy(precinct)
                     .ok_or_else(|| j2k_error("precinct index out of range"))?;
-                let (ref_x, ref_y) = precinct_reference_origin(resolution, px, py, num_res);
+                let (ref_x, ref_y) = precinct_reference_origin(component, resolution, px, py);
                 for layer in 0..layers {
                     let (a, b, c, d, e) = match coding.progression {
                         0 => (

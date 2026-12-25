@@ -1,8 +1,8 @@
 use super::Jpeg2000Info;
 use super::jp2::parse_jp2;
 use super::markers::{
-    Codestream, ComponentCoding, EOC, HeaderUpdate, SIZ, SOC, SOD, SOT, Siz, Tile, TileCoding,
-    TilePart, apply_updates, default_quant, parse_main_marker, read_u16, read_u32,
+    Codestream, ComponentCoding, EOC, HeaderUpdate, QUANT_NONE, Quant, SIZ, SOC, SOD, SOT, Siz,
+    Tile, TileCoding, TilePart, apply_updates, parse_main_marker, read_u16, read_u32,
 };
 use super::{j2k_error, j2k_unsupported};
 use crate::error::Error;
@@ -213,8 +213,6 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
         mct: 0,
         sop: false,
         eph: false,
-        coc_overrides: vec![false; csiz],
-        qcc_overrides: vec![false; csiz],
         components: (0..csiz)
             .map(|_| ComponentCoding {
                 decomp: 0,
@@ -223,27 +221,21 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
                 cb_style: 0,
                 transform: 0,
                 precincts: vec![(15, 15)],
-                quant: default_quant(),
+                quant: Quant {
+                    guard_bits: 0,
+                    style: QUANT_NONE,
+                    steps: Vec::new(),
+                },
             })
             .collect(),
     };
-    apply_updates(&mut base_coding, main_updates, csiz)?;
-    // QCD parsing in main header uses the COD decomp; re-parse quant if needed
-    // is avoided because QCD follows COD in valid codestreams. Ensure each
-    // component quantization list matches its decomposition level.
-    for component in &mut base_coding.components {
-        let bands = 1 + 3 * usize::from(component.decomp);
-        if component.quant.exponents.len() != bands {
-            return Err(j2k_error(
-                "quantization subband count does not match decomposition level",
-            ));
-        }
-        if component.precincts.len() != usize::from(component.decomp) + 1 {
-            component
-                .precincts
-                .resize(usize::from(component.decomp) + 1, (15, 15));
-        }
+    if !main_updates
+        .iter()
+        .any(|update| matches!(update, HeaderUpdate::Cod(_)))
+    {
+        return Err(j2k_error("main header has no COD marker"));
     }
+    apply_updates(&mut base_coding, &main_updates)?;
     let mut tiles: Vec<Tile> = (0..num_tiles)
         .map(|index| {
             let tx = index % num_tiles_x;
@@ -366,18 +358,13 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
         for part in &tile.parts {
             all_updates.extend(part.updates.iter().cloned());
         }
-        apply_updates(&mut coding, all_updates, csiz)?;
-        for component in &mut coding.components {
-            let bands = 1 + 3 * usize::from(component.decomp);
-            if component.quant.exponents.len() != bands {
+        apply_updates(&mut coding, &all_updates)?;
+        for component in &coding.components {
+            // E.1: the reversible transform has no quantization step to apply.
+            if component.transform == 1 && component.quant.style != QUANT_NONE {
                 return Err(j2k_error(
-                    "tile quantization subband count does not match decomposition level",
+                    "reversible 5/3 transform is combined with scalar quantization",
                 ));
-            }
-            if component.precincts.len() != usize::from(component.decomp) + 1 {
-                component
-                    .precincts
-                    .resize(usize::from(component.decomp) + 1, (15, 15));
             }
         }
         tile.coding = coding;
@@ -443,7 +430,10 @@ pub(crate) fn validate_against_dicom(
         }
     }
     if let Some(header) = &parsed.jp2 {
-        if header.width != parsed.siz.xsiz || header.height != parsed.siz.ysiz {
+        // I.5.3.1: the image area, without the reference grid offset.
+        if header.width != parsed.siz.xsiz - parsed.siz.xosiz
+            || header.height != parsed.siz.ysiz - parsed.siz.yosiz
+        {
             return Err(j2k_error("JP2 ihdr dimensions do not match codestream SIZ"));
         }
         if usize::from(header.components) != parsed.siz.components.len() {

@@ -328,10 +328,7 @@ fn lossy_vector(name: &'static str) -> Vector {
     }
 }
 
-fn rewrite_main_qcd(
-    stream: &[u8],
-    transform: impl FnOnce(&[u8]) -> Vec<(u8, Vec<u8>)>,
-) -> Vec<u8> {
+fn rewrite_main_qcd(stream: &[u8], transform: impl FnOnce(&[u8]) -> Vec<(u8, Vec<u8>)>) -> Vec<u8> {
     let marker = find_qcd(stream);
     let length = u16::from_be_bytes([stream[marker + 2], stream[marker + 3]]) as usize;
     let payload = &stream[marker + 4..marker + 2 + length];
@@ -364,21 +361,48 @@ fn find_qcd(stream: &[u8]) -> usize {
     panic!("QCD marker not found");
 }
 
+/// Streams that decoded wrongly, or were refused, before the seventh review:
+/// one-sample lines, tile and image offsets, position-based progressions away
+/// from the origin, marker precedence, derived quantization, truncated layers
+/// and code-block style combinations. See `tools/oracle/make_vectors.py`.
 #[test]
-fn derived_quantization_marker_decodes() {
-    let (stream, _raw) = fixture("10_lossy97_64.j2k");
-    let derived = rewrite_main_qcd(&stream, |payload| {
-        let style = (payload[0] & 0xE0) | 1;
-        let mut body = vec![style, payload[1], payload[2]];
-        // Replace the QCD with a derived-quantization marker carrying the LL
-        // step size. The length is adjusted by rewrite_main_qcd.
-        body.shrink_to_fit();
-        vec![(0x5C, body)]
-    });
-    let vector = lossy_vector("derived-qcd");
-    let actual = parse_fixture(&vector, &derived);
-    assert_eq!(actual.len(), 64 * 64);
-    assert!(actual.iter().all(|&value| (0..=255).contains(&value)));
+fn regression_vectors_match_openjpeg() {
+    let index = std::fs::read_to_string("tests/fixtures/j2k/30_index.txt").expect("vector index");
+    let mut checked = 0;
+    for line in index.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let number = |i: usize| fields[i].parse::<u16>().expect("vector index number");
+        let name = fields[0];
+        let lossy = number(6) == 1;
+        let bits = number(4);
+        let vector = Vector {
+            name: "regression",
+            rows: number(1),
+            cols: number(2),
+            bits_allocated: if bits > 8 { 16 } else { 8 },
+            bits_stored: bits,
+            signed: number(5) == 1,
+            samples_per_pixel: number(3),
+            photometric: (number(3) == 3).then_some("RGB"),
+            syntax: if lossy {
+                TS_JPEG2000_LOSSY
+            } else {
+                TS_JPEG2000_LOSSLESS
+            },
+            tolerance: i32::from(lossy),
+        };
+        let read = |ext: &str| {
+            std::fs::read(format!("tests/fixtures/j2k/{name}.{ext}")).expect("read vector")
+        };
+        let raw = read("raw");
+        let (samples, _) = raw.as_chunks::<4>();
+        let expected: Vec<i32> = samples.iter().map(|b| i32::from_le_bytes(*b)).collect();
+        println!("{name}");
+        let actual = parse_fixture(&vector, &read("j2k"));
+        check_samples(&actual, &expected, vector.tolerance, name);
+        checked += 1;
+    }
+    assert!(checked >= 20, "only {checked} vectors listed");
 }
 
 #[test]

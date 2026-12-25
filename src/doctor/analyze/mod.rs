@@ -160,8 +160,7 @@ fn decode_candidates(
         jobs.push((file_index, key));
         images.push(image);
     }
-    let budget =
-        configured_decode_memory_budget().unwrap_or(DEFAULT_DECODE_MEMORY_BUDGET_BYTES);
+    let budget = configured_decode_memory_budget().unwrap_or(DEFAULT_DECODE_MEMORY_BUDGET_BYTES);
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
@@ -205,41 +204,39 @@ fn decode_candidates(
                         break;
                     };
                     let (file_index, key) = &jobs[index];
-                    let outcome =
-                        match media.read_full(&media.files[*file_index], MAX_IMAGE_BYTES) {
-                            Ok(bytes) => match parse_dicom_with_memory_limit(&bytes, budget) {
-                                Ok(decoded) => {
-                                    drop(decoded);
-                                    Ok(())
-                                }
-                                Err(err) => {
-                                    let summary = summary_from_image(&images[index]);
-                                    Err(classify_failure(
-                                        *file_index,
-                                        key,
-                                        &err,
-                                        &summary,
-                                        lang,
-                                        privacy,
-                                    ))
-                                }
-                            },
-                            Err(err) => Err(failure_from_read_error(
-                                *file_index,
-                                key,
-                                &err,
-                                true,
-                                lang,
-                                privacy,
-                            )),
-                        };
+                    let outcome = match media.read_full(&media.files[*file_index], MAX_IMAGE_BYTES)
+                    {
+                        Ok(bytes) => match parse_dicom_with_memory_limit(&bytes, budget) {
+                            Ok(decoded) => {
+                                drop(decoded);
+                                Ok(())
+                            }
+                            Err(err) => {
+                                let summary = summary_from_image(&images[index]);
+                                Err(classify_failure(
+                                    *file_index,
+                                    key,
+                                    &err,
+                                    &summary,
+                                    lang,
+                                    privacy,
+                                ))
+                            }
+                        },
+                        Err(err) => Err(failure_from_read_error(
+                            *file_index,
+                            key,
+                            &err,
+                            true,
+                            lang,
+                            privacy,
+                        )),
+                    };
                     let _ = results[index].set(outcome);
                     let done = {
                         let mut state = state.lock().expect("decode state lock");
                         state.active -= 1;
-                        state.in_flight = state
-                            .in_flight
-                            .saturating_sub(estimates[index].max(1));
+                        state.in_flight = state.in_flight.saturating_sub(estimates[index].max(1));
                         state.done += 1;
                         ready.notify_all();
                         state.done
@@ -257,21 +254,17 @@ fn decode_candidates(
     });
     let mut parsed = Vec::with_capacity(total);
     let mut failed = Vec::new();
-    for (((file_index, key), image), slot) in jobs
-        .into_iter()
-        .zip(images)
-        .zip(results)
-    {
-        let outcome = slot
-            .into_inner()
-            .unwrap_or_else(|| Err(failure_from_read_error(
+    for (((file_index, key), image), slot) in jobs.into_iter().zip(images).zip(results) {
+        let outcome = slot.into_inner().unwrap_or_else(|| {
+            Err(failure_from_read_error(
                 file_index,
                 &key,
                 &super::media::ReadError::Io,
                 true,
                 lang,
                 privacy,
-            )));
+            ))
+        });
         match outcome {
             Ok(()) => parsed.push((file_index, key, image)),
             Err(record) => failed.push(record),
@@ -481,8 +474,7 @@ pub(crate) fn analyze_media(
             count: Some(suspicious_count),
         });
     }
-    let (parsed, decode_failures) =
-        decode_candidates(media, parsed, options, lang, &privacy);
+    let (parsed, decode_failures) = decode_candidates(media, parsed, options, lang, &privacy);
     failed.extend(decode_failures);
 
     let mut studies: BTreeMap<Option<String>, StudyDraft> = BTreeMap::new();

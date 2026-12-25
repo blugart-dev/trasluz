@@ -145,17 +145,6 @@ impl CodeblockState {
             if any { CTX_MAG0 + 1 } else { CTX_MAG0 }
         }
     }
-
-    fn to_coefficients(&self) -> Vec<i32> {
-        self.magnitude
-            .iter()
-            .enumerate()
-            .map(|(index, &magnitude)| {
-                let value = magnitude as i32;
-                if self.negative[index] { -value } else { value }
-            })
-            .collect()
-    }
 }
 
 fn zc_ll_lh_observed(h: u32, v: u32, d: u32) -> u32 {
@@ -186,10 +175,13 @@ impl<'a> RawBitReader<'a> {
     }
 
     fn load_byte(&mut self) -> Result<(), Error> {
-        let byte = *self
-            .data
-            .get(self.byte_pos)
-            .ok_or_else(|| j2k_error("truncated raw bypass segment"))?;
+        // Encoders may drop trailing 0xFF bytes of a segment, so its end reads
+        // as all ones, exactly as for MQ segments (D.4.1).
+        let Some(&byte) = self.data.get(self.byte_pos) else {
+            self.current = 0xFF;
+            self.bits_left = 8;
+            return Ok(());
+        };
         self.byte_pos += 1;
         let valid_bits = if self.last_loaded_was_ff {
             if byte & 0x80 != 0 {
@@ -443,6 +435,10 @@ fn advance_pass(state: &mut CodeblockState, bp: &mut u32, pass_kind: &mut u8) ->
     Ok(())
 }
 
+/// Decode a code-block into signed coefficients in half units: twice the
+/// magnitude, plus the midpoint of the interval left by the last decoded
+/// bit-plane (E-6 and E-8 with r = 1/2). Fully decoded coefficients are thus
+/// `2q + 1`; reversible callers halve towards zero and recover `q`.
 pub(crate) fn decode_codeblock(
     band: &super::geometry::BandGeometry,
     codeblock: &CodeblockPacketState,
@@ -453,7 +449,7 @@ pub(crate) fn decode_codeblock(
     let count = width
         .checked_mul(height)
         .ok_or_else(|| j2k_error("code-block sample count overflow"))?;
-    if codeblock.data.is_empty() || codeblock.passes_received == 0 {
+    if codeblock.passes_received == 0 {
         return Ok(vec![0; count]);
     }
     if style & 0xC0 != 0 {
@@ -650,41 +646,21 @@ pub(crate) fn decode_codeblock(
             "code-block coefficient magnitude exceeds the supported range",
         ));
     }
-    let mut coefficients = state.to_coefficients();
-    if codeblock.passes_received < total_passes {
-        for (index, value) in coefficients.iter_mut().enumerate() {
-            if !state.sig[index] {
-                continue;
-            }
-            let offset = match pass_kind {
-                0 => {
-                    if state.was_sig[index] {
-                        1u32 << bp
-                    } else if bp > 0 {
-                        1u32 << (bp - 1)
-                    } else {
-                        0
-                    }
-                }
-                1 | 2 if bp > 0 => 1u32 << (bp - 1),
-                1 | 2 => 0,
-                _ => 0,
-            };
-            if offset != 0 {
-                let magnitude = value.unsigned_abs();
-                let adjusted = (magnitude + offset) as i32;
-                *value = if *value < 0 { -adjusted } else { adjusted };
-            }
-        }
-    }
-    if coefficients
+    // `bp` and `pass_kind` describe the last pass decoded. Coefficients that
+    // pass did not reach yet were last refined one bit-plane earlier.
+    let coefficients = state
+        .magnitude
         .iter()
-        .any(|value| value.unsigned_abs() > MAX_COEFFICIENT_MAGNITUDE)
-    {
-        return Err(j2k_error(
-            "reconstructed code-block coefficient exceeds the supported range",
-        ));
-    }
+        .enumerate()
+        .map(|(index, &magnitude)| {
+            if !state.sig[index] {
+                return 0;
+            }
+            let pending = pass_kind == 0 && state.was_sig[index];
+            let value = (2 * magnitude + (1 << (bp + u32::from(pending)))) as i32;
+            if state.negative[index] { -value } else { value }
+        })
+        .collect();
     Ok(coefficients)
 }
 
@@ -702,14 +678,12 @@ mod tests {
         0x0005, 0x0001, 0x5601,
     ];
     const NMPS: [u8; 47] = [
-        1, 2, 3, 4, 5, 38, 7, 8, 9, 10, 11, 12, 13, 29, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45,
-        46,
+        1, 2, 3, 4, 5, 38, 7, 8, 9, 10, 11, 12, 13, 29, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45, 46,
     ];
     const NLPS: [u8; 47] = [
-        1, 6, 9, 12, 29, 33, 6, 14, 14, 14, 17, 18, 20, 21, 14, 14, 15, 16, 17, 18, 19, 19, 20,
-        21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-        43, 46,
+        1, 6, 9, 12, 29, 33, 6, 14, 14, 14, 17, 18, 20, 21, 14, 14, 15, 16, 17, 18, 19, 19, 20, 21,
+        22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 46,
     ];
     const SWITCH: [bool; 47] = [
         true, false, false, false, false, false, true, false, false, false, false, false, false,
@@ -725,10 +699,7 @@ mod tests {
     }
 
     fn initial_contexts() -> [EncCtx; 19] {
-        let mut contexts = [EncCtx {
-            index: 0,
-            mps: 0,
-        }; 19];
+        let mut contexts = [EncCtx { index: 0, mps: 0 }; 19];
         contexts[0].index = 4;
         contexts[17].index = 3;
         contexts[18].index = 46;
@@ -1014,7 +985,13 @@ mod tests {
         }
     }
 
-    fn enc_cleanup_sample(target: &mut TargetState, coder: &mut EncCoder, bp: u32, x: usize, y: usize) {
+    fn enc_cleanup_sample(
+        target: &mut TargetState,
+        coder: &mut EncCoder,
+        bp: u32,
+        x: usize,
+        y: usize,
+    ) {
         let idx = target.state.index(x, y);
         if target.state.sig[idx] || target.state.visited[idx] {
             return;
@@ -1254,7 +1231,11 @@ mod tests {
             segment_lengths: encoded.segment_lengths.clone(),
             segment_passes: encoded.segment_passes.clone(),
         };
-        decode_codeblock(&band, &codeblock, style).expect("decode encoded block")
+        decode_codeblock(&band, &codeblock, style)
+            .expect("decode encoded block")
+            .into_iter()
+            .map(|half_units| half_units / 2)
+            .collect()
     }
 
     fn sample_values(width: usize, height: usize, seed: u32, bitplanes: u32) -> Vec<i32> {
@@ -1288,8 +1269,7 @@ mod tests {
                 for bitplanes in 5..=8u32 {
                     let values = sample_values(width, height, seed, bitplanes);
                     let encoded = encode_codeblock(width, height, &values, bitplanes, style);
-                    let decoded =
-                        decode_encoding(&encoded, width, height, style, bitplanes);
+                    let decoded = decode_encoding(&encoded, width, height, style, bitplanes);
                     assert_eq!(
                         decoded, values,
                         "style={style} seed={seed} size={width}x{height} bp={bitplanes}"
