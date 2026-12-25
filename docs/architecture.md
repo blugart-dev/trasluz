@@ -35,6 +35,11 @@ into focused modules.
     compressed payloads, including selected frames.
   - `api.rs` implements the public parse/read entry points and best-effort UID
     extraction.
+  - `summary.rs` scans top-level reporting tags best-effort from failed or
+    unusable Part 10 files for the study doctor, without exposing identity
+    values.
+  - `dicomdir.rs` parses the DICOMDIR Directory Record Sequence into referenced
+    file IDs for media auditing (patient identity records are ignored).
 - `src/dicom/deflate.rs` implements a bounded raw RFC 1951 DEFLATE inflater.
 - `src/dicom/uncompressed_encap.rs` assembles frames from Encapsulated
   Uncompressed Explicit VR Little Endian fragments and Basic Offset Tables.
@@ -106,6 +111,22 @@ into focused modules.
   `region_statistics`, `volume_extrema`, `line_profile`).
 - `src/mcp/args.rs`, `args_render.rs`, `args_probe.rs`, and `args_line.rs`
   parse and validate tool arguments.
+- `src/doctor.rs` defines study-doctor options, localization (`Language`),
+  privacy sanitization, report types, and the `diagnose_path` /
+  `render_html_report` entry points.
+- `src/doctor/media.rs` opens folders recursively (skipping links/reparse
+  points) or reads ZIP archives into memory; `src/doctor/zip.rs` implements
+  bounded central-directory parsing, own-inflater entry reads, CRC checks and
+  path-traversal blocking; `src/doctor/analyze/` classifies files, audits
+  DICOMDIR references, groups studies/series, detects spacing/duplicate/
+  identity issues, classifies localizer/derived/single/colour series, chooses
+  3D recommendations, and builds localized issue text.
+- `src/doctor/thumbnail.rs` renders one bounded preview PNG per series and
+  `src/doctor/html.rs` renders the self-contained responsive HTML report;
+  `src/doctor/report.rs` builds disclaimers and the ready-to-send request text.
+- `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;
+  `src/mcp/session.rs` additionally resolves confined folder or `.zip` input
+  paths for it.
 
 ## Data flow
 
@@ -120,6 +141,11 @@ into focused modules.
    samples rescaled values, windows them, and optionally encodes PNG.
 5. CLI and MCP formatting expose the same library results; MCP additionally
    applies privacy filtering, opaque directory IDs, and cache limits.
+6. The doctor path opens a folder or bounded in-memory ZIP, parses each file
+   metadata-only, audits DICOMDIR references, assembles series metadata for
+   geometry checks, renders one thumbnail per series, and emits both localized
+   JSON and self-contained HTML from the same report structure. MCP invokes
+   the same library check and returns that JSON plus `html_report`.
 
 ## Invariants
 

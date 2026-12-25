@@ -11,6 +11,7 @@ use super::args::parse_list_args;
 use super::args_line::parse_line_profile_args;
 use super::args_probe::{parse_extrema_args, parse_probe_args, parse_region_args};
 use super::args_render::parse_render_args;
+use super::doctor::parse_doctor_args;
 use super::presentation::tools_list;
 use super::protocol::{
     LineRead, error_response, negotiate_protocol_version, read_message_line, success_response,
@@ -18,7 +19,7 @@ use super::protocol::{
 };
 use super::session::generate_salt;
 use super::{
-    DEFAULT_MAX_CACHE_MB, DEFAULT_MAX_VOLUME_MB, LINE_PROFILE_TOOL, LIST_SERIES_TOOL,
+    DEFAULT_MAX_CACHE_MB, DEFAULT_MAX_VOLUME_MB, DOCTOR_TOOL, LINE_PROFILE_TOOL, LIST_SERIES_TOOL,
     LIST_STUDIES_TOOL, MAX_IMAGE_SIZE, MAX_MESSAGE_BYTES, McpError, McpServer, PROBE_VOXEL_TOOL,
     REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL, ToolCallError, VOLUME_EXTREMA_TOOL,
 };
@@ -46,6 +47,14 @@ impl McpServer {
                     args.recursive = true;
                 }
                 Ok(match self.tool_list_studies(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            DOCTOR_TOOL | "study-health-check" | "study_health_check" | "check-study"
+            | "check_study" | "health-check" | "health_check" => {
+                let (directory, lang) = parse_doctor_args(arguments)?;
+                Ok(match self.tool_doctor(directory, lang) {
                     Ok(text) => tool_text(text),
                     Err(message) => tool_error(message),
                 })

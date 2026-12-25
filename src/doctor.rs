@@ -1,0 +1,345 @@
+//! Study health check: inspect a folder or ZIP media copy, report usable
+//! series, explain problems in plain language, and request a correct copy.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use crate::error::Error;
+
+mod analyze;
+mod html;
+mod media;
+mod report;
+mod thumbnail;
+mod zip;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Es,
+    En,
+}
+
+impl Language {
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "es" => Ok(Language::Es),
+            "en" => Ok(Language::En),
+            other => Err(Error::Usage(format!(
+                "invalid --lang '{other}'; expected es or en"
+            ))),
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Language::Es => "es",
+            Language::En => "en",
+        }
+    }
+
+    pub(crate) const fn pick<'a>(self, es: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Language::Es => es,
+            Language::En => en,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DoctorOptions {
+    pub lang: Language,
+    pub show_free_text: bool,
+    pub salt: u64,
+}
+
+impl DoctorOptions {
+    pub fn new(lang: Language, show_free_text: bool) -> Self {
+        Self {
+            lang,
+            show_free_text,
+            salt: fresh_salt(),
+        }
+    }
+}
+
+static SALT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn mix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+fn fresh_salt() -> u64 {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = u64::from(std::process::id());
+    let counter = SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let local = 0u8;
+    let address = (&local as *const u8) as usize as u64;
+    mix64(time ^ pid.rotate_left(17) ^ counter.rotate_left(33) ^ address)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Privacy {
+    pub(crate) show_free_text: bool,
+    salt: u64,
+}
+
+impl Privacy {
+    pub(crate) fn new(options: &DoctorOptions) -> Self {
+        Self {
+            show_free_text: options.show_free_text,
+            salt: options.salt,
+        }
+    }
+
+    fn salted_hash(&self, domain: &[u8], text: &[u8]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in self.salt.to_le_bytes().iter().chain(domain).chain(text) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        mix64(hash)
+    }
+
+    pub(crate) fn uid(&self, raw: &str) -> String {
+        if self.show_free_text || crate::mcp::privacy_valid_uid(raw) {
+            return raw.to_string();
+        }
+        format!("2.25.{}", self.salted_hash(b"doctor-uid:", raw.as_bytes()))
+    }
+
+    pub(crate) fn modality(&self, raw: &str) -> String {
+        if self.show_free_text || crate::mcp::privacy_valid_modality(raw) {
+            return raw.to_string();
+        }
+        "OT".to_string()
+    }
+
+    pub(crate) fn body_part(&self, raw: Option<&str>) -> Option<String> {
+        let raw = raw?;
+        if self.show_free_text {
+            return Some(raw.to_string());
+        }
+        crate::mcp::privacy_body_part_allowed(raw).then(|| raw.trim().to_ascii_uppercase())
+    }
+
+    pub(crate) fn free_text(&self, raw: Option<&str>) -> Option<String> {
+        if self.show_free_text {
+            raw.filter(|value| !value.is_empty()).map(ToOwned::to_owned)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn file(&self, raw: &str) -> Option<String> {
+        self.show_free_text.then(|| raw.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InputReport {
+    pub kind: String,
+    pub file_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SummaryReport {
+    pub status: String,
+    pub headline: String,
+    pub study_count: usize,
+    pub series_count: usize,
+    pub image_file_count: usize,
+    pub usable_series_count: usize,
+    pub unusable_series_count: usize,
+    pub recommended_series: Vec<String>,
+    pub non_dicom_count: usize,
+    pub dicomdir_missing_count: usize,
+    pub dicomdir_unreferenced_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Issue {
+    pub code: String,
+    pub severity: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileIssue {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub kind: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaPathEntry {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DicomDirReport {
+    pub present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub referenced_count: usize,
+    pub present_referenced_count: usize,
+    pub missing_count: usize,
+    pub unreferenced_count: usize,
+    pub missing: Vec<MediaPathEntry>,
+    pub unreferenced: Vec<MediaPathEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ZipReport {
+    pub entry_count: usize,
+    pub file_count: usize,
+    pub unsafe_entries: Vec<MediaPathEntry>,
+    pub problems: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaReport {
+    pub kind: String,
+    pub file_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dicomdir: Option<DicomDirReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zip: Option<ZipReport>,
+    pub problems: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NonDicomEntry {
+    pub category: String,
+    pub label: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SeriesReport {
+    pub series_id: String,
+    pub study_id: String,
+    pub uid: String,
+    pub modality: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub what_it_is: String,
+    pub image_count: usize,
+    pub readable_image_count: usize,
+    pub file_count: usize,
+    pub usable: bool,
+    pub usable_reason: String,
+    pub role: String,
+    pub use_for_3d: bool,
+    pub preferred_for_3d: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_for_3d_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cols: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing_mm: Option<[f64; 3]>,
+    pub geometry_available: bool,
+    pub missing_slices: usize,
+    pub duplicate_slices: usize,
+    pub irregular_spacing: bool,
+    pub truncated_or_corrupt_files: usize,
+    pub unsupported_compression: Vec<String>,
+    pub images_without_geometry: usize,
+    pub issues: Vec<Issue>,
+    pub file_issues: Vec<FileIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_data_uri: Option<String>,
+    pub thumbnail_warning: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudyReport {
+    pub study_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub what_it_is: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_part: Option<String>,
+    pub image_count: usize,
+    pub series_count: usize,
+    pub usable: bool,
+    pub usable_reason: String,
+    pub identity_inconsistent: bool,
+    pub identity_inconsistent_fields: Vec<String>,
+    pub recommended_series_ids: Vec<String>,
+    pub issues: Vec<Issue>,
+    pub file_issues: Vec<FileIssue>,
+    pub series: Vec<SeriesReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Disclaimers {
+    pub medical: String,
+    pub no_interpretation: String,
+    pub completeness: String,
+    pub privacy: String,
+    pub thumbnails: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub tool: String,
+    pub schema_version: u32,
+    pub language: String,
+    pub input: InputReport,
+    pub completeness: String,
+    pub summary: SummaryReport,
+    pub media: MediaReport,
+    pub non_dicom: Vec<NonDicomEntry>,
+    pub studies: Vec<StudyReport>,
+    pub issues: Vec<Issue>,
+    pub recommended_for_3d_series: Vec<String>,
+    pub recommended_series: Vec<String>,
+    pub request_text: String,
+    pub thumbnails_warning: String,
+    pub disclaimers: Disclaimers,
+}
+
+pub fn diagnose_path(path: &Path, options: &DoctorOptions) -> Result<DoctorReport, Error> {
+    let media = media::open_media(path)?;
+    analyze::analyze_media(&media, options, path)
+}
+
+pub fn render_html_report(report: &DoctorReport) -> String {
+    html::render_html(report)
+}
+
+pub fn to_json(report: &DoctorReport) -> Result<String, Error> {
+    serde_json::to_string(report)
+        .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))
+}

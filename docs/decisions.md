@@ -13,8 +13,10 @@ by topic rather than by chronology.
   usage errors.
 - `src/dicom` owns Part 10 parsing and pixel decoding, `src/volume` owns
   scanning/grouping/geometry/assembly/probing, `src/render` owns reslicing,
-  MIP, windowing, and PNG encoding, `src/cli.rs` owns the command line, and
-  `src/mcp` owns the read-only stdio server.
+  MIP, windowing, and PNG encoding, `src/doctor` owns the study health check
+  (folder/DICOMDIR/ZIP input, localized report, thumbnails, request text),
+  `src/cli.rs` owns the command line, and `src/mcp` owns the read-only stdio
+  server.
 - All test DICOM data is generated synthetically at run time; no patient data
   or binary fixtures are stored in the repository.
 - `voxel` is not a medical device. Licence is `MIT OR Apache-2.0`.
@@ -354,6 +356,7 @@ by topic rather than by chronology.
   - `voxel slice <dir> --series UID --plane P --index N --window C,W --out f.png`
   - `voxel mip <dir> --series UID --plane P --window C,W --out f.png`
   - `voxel probe <dir> --series UID --voxel x,y,z`
+  - `voxel doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]`
   - `voxel mcp <dir> ...` starts the stdio server.
 - Flags may appear in any order after `<dir>` and accept `--flag value` or
   `--flag=value`. Missing, duplicate, unknown, or invalid options are usage
@@ -366,6 +369,85 @@ by topic rather than by chronology.
   with a diagnostic on stderr and no panic text.
 - Volume assembly enforces the configured total decode/volume memory budget so
   multi-file series exceeding it are rejected before rendering.
+- `doctor` writes compact JSON to stdout (or `--json-out`) and the
+  self-contained HTML report to `--out` (default
+  `voxel-doctor-report.html` in the working directory). `--lang` defaults to
+  `es`; invalid languages/options are usage errors. The input may be a folder
+  or `.zip` path.
+
+## Study doctor (health check)
+
+- Motivation: a person who received a CD/USB/download may not be able to open
+  it or know what is inside. The doctor's output is deliberately plain-language
+  and actionable, not a diagnostic or viewer replacement.
+- Inputs:
+  - Folders are walked recursively in sorted order without following symbolic
+    links or Windows reparse points, with file/depth limits.
+  - ZIP archives are read entirely in memory with the local RFC 1951 inflater.
+    Archive bytes, entry count, per-entry declared size and total declared
+    uncompressed bytes are bounded; entry inflation is bounded by both declared
+    size and the 512 MiB DICOM cap and checked against its CRC. Encrypted,
+    multi-disk, ZIP64 and non-stored/DEFLATE methods are refused/reported;
+    unsafe paths (absolute, drive-letter, NUL, `..`) are blocked and never
+    extracted to disk.
+  - When a `DICOMDIR` is present its Directory Record Sequence is parsed for
+    `ReferencedFileID` entries. Resolved paths must remain relative to the
+    media root; missing references and present-but-unreferenced files are
+    listed separately. DICOMDIR itself is excluded from study series/non-DICOM
+    counts. Patient identity records are ignored.
+- Findings:
+  - Files are parsed metadata-only, grouped by StudyInstanceUID and
+    SeriesInstanceUID, and assembled metadata-only for geometry/spacing checks.
+    Truncated, corrupt, unsupported compression/feature, non-image DICOM,
+    no-geometry, oversized and unreadable files are classified and associated
+    with their recoverable study/series where possible.
+  - Series with failed image files are not presented as usable, mirroring the
+    directory scanner's incompleteness rule. Non-image DICOM objects sharing a
+    series UID do not poison an otherwise valid image series.
+  - Missing slices between observed positions are recomputed from the volume's
+    nominal spacing and actual slice positions; non-uniform spacing, dropped
+    identical duplicates, refused duplicate positions, irregular in-plane
+    offsets, tilt, gantry tilt and lossy compression are reported separately.
+  - Unsupported compression is reported by human-readable transfer syntax name
+    (for example JPEG 2000 Part 2, JPEG-LS, RLE Lossless, MPEG/HEVC) plus the
+    numeric UID when no name is known.
+  - Patient identity inconsistency within a study compares non-empty
+    PatientName, PatientID, PatientBirthDate and AccessionNumber values (and
+    series UIDs appearing under multiple studies). Only the conflicting field
+    names/counts are reported; identity values are never emitted in JSON, HTML,
+    request text, issue messages, or even with free-text mode.
+  - Non-DICOM content is reported only for viewer/executable files, PDFs and
+    JPEGs; other stray files are ignored by the doctor report.
+- 3D recommendation:
+  - Usable grayscale series with geometry and more than one image are
+    `primary_volume` and `use_for_3d=true`; series with localizer/scout or
+    derived/MPR/MIP image type/description are excluded with a plain reason;
+    single-image, colour/slice-only and unusable series are likewise excluded.
+    The best candidate is `preferred_for_3d` and ordered deterministically by
+    fewer spacing/duplicate issues, then series/study order.
+- Output and privacy:
+  - JSON is the source of truth; HTML is generated from the same report and
+    embeds responsive CSS and per-series PNG thumbnails as data URIs with no
+    external assets/network. Thumbnails decode the first readable image of a
+    series and always carry the burned-in-text warning.
+  - Default output applies the same allow-list privacy policy as MCP: no
+    descriptions, file names, paths, raw DICOMDIR references, invalid
+    UIDs/modalities or raw parser details; valid DICOM UIDs/modality codes and
+    allow-listed body parts remain. `--show-free-text` exposes the other free
+    text/paths (never identity values) and is available in both CLI and MCP
+    server modes.
+  - Both `--lang es` (default) and `--lang en` localize report prose, labels,
+    disclaimers, role/why-not messages and the ready-to-send request text.
+  - The report always says `completeness: "unknown"` and includes legal/
+    privacy/thumbnail/completeness disclaimers; it never claims the study is
+    complete and provides no medical interpretation. The request text asks the
+    issuing centre for a correct, complete copy listing the actual structural
+    problems without patient data.
+- MCP:
+  - The read-only `doctor` tool accepts a confined folder or relative `.zip`
+    path (or opaque folder id) plus `lang` (`es` default/`en`), applies the
+    server's privacy mode, runs the same library check, and returns the JSON
+    report plus `html_report` as text content.
 
 ## MCP server
 
@@ -373,7 +455,8 @@ by topic rather than by chronology.
   implemented with `serde_json` only. Supported protocol versions are negotiated
   from the advertised list, falling back to the latest.
 - Tools are `list_series`, `list_studies`, `render_slice`, `render_mip`,
-  `probe_voxel`, `region_statistics`, `volume_extrema`, and `line_profile`.
+  `probe_voxel`, `region_statistics`, `volume_extrema`, `line_profile`, and
+  `doctor`.
 - Root confinement:
   - Server root is canonicalized; paths are confined to it and reject absolute
     paths, `..`, NULs, symlinks, and Windows reparse points.
@@ -451,9 +534,16 @@ by topic rather than by chronology.
 ## Known limitations
 
 - Not a medical device; no clinical validation or fuzzing campaign is included.
-- No DICOM networking, DICOMDIR traversal, or transfer syntaxes beyond those
-  listed above. Color streams inside RLE/JPEG/JPEG-LS/JPEG
-  Lossless remain unsupported.
+- No DICOM networking or transfer syntaxes beyond those listed above. The
+  doctor reads a DICOMDIR index only to audit referenced/missing/unreferenced
+  media files; selected-series commands and MCP tools do not use DICOMDIR for
+  selection. Color streams inside RLE/JPEG/JPEG-LS/JPEG Lossless remain
+  unsupported.
+- Doctor ZIP input supports standard single-disk stored/DEFLATE archives only
+  (no encrypted, multi-disk or ZIP64 archives); thumbnails use the first
+  readable image per series and may contain burned-in text. Doctor identity
+  checks only cover the documented identity attributes and cannot prove a
+  study is complete.
 - Color support covers uncompressed `.2`/`.98`/`.99`/Explicit/Implicit syntaxes
   and 8-bit RGB/YBR plus 8/16-bit PALETTE COLOR indices; 16-bit RGB/YBR,
   signed color, segmented palette LUTs, color MIP/reslicing measurements, and

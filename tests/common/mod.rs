@@ -19,6 +19,7 @@ pub const TS_JPEG2000_LOSSLESS: &str = "1.2.840.10008.1.2.4.90";
 pub const TS_JPEG2000_LOSSY: &str = "1.2.840.10008.1.2.4.91";
 
 pub mod cli;
+pub mod doctor;
 pub mod j2k;
 pub mod jpeg;
 pub mod jpeg_dct;

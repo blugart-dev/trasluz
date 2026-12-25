@@ -12,6 +12,7 @@ mod args;
 mod args_line;
 mod args_probe;
 mod args_render;
+mod doctor;
 mod geometry;
 mod presentation;
 mod protocol;
@@ -21,6 +22,18 @@ mod tools;
 mod windows;
 
 pub use server::{serve_stdio, serve_stdio_with_limits, serve_stdio_with_limits_and_privacy};
+
+pub(crate) fn privacy_body_part_allowed(value: &str) -> bool {
+    presentation::is_allow_listed_body_part(value)
+}
+
+pub(crate) fn privacy_valid_uid(value: &str) -> bool {
+    presentation::is_valid_dicom_uid(value)
+}
+
+pub(crate) fn privacy_valid_modality(value: &str) -> bool {
+    presentation::is_valid_modality_code(value)
+}
 
 const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
@@ -40,6 +53,7 @@ const PROBE_VOXEL_TOOL: &str = "probe_voxel";
 const REGION_STATISTICS_TOOL: &str = "region_statistics";
 const VOLUME_EXTREMA_TOOL: &str = "volume_extrema";
 const LINE_PROFILE_TOOL: &str = "line_profile";
+const DOCTOR_TOOL: &str = "doctor";
 
 #[derive(Debug)]
 struct McpError {

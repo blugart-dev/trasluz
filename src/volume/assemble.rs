@@ -837,3 +837,12 @@ pub fn assemble_series(images: &[DicomImage]) -> Result<Volume, Error> {
         )))
     }
 }
+
+/// Assemble all volumes represented by metadata-only images, discarding the
+/// source slice table. Used by the study doctor without decoding pixels.
+pub(crate) fn assemble_volumes_from_images(images: &[DicomImage]) -> Result<Vec<Volume>, Error> {
+    Ok(assemble_series_groups(images)?
+        .into_iter()
+        .map(|assembled| assembled.volume)
+        .collect())
+}

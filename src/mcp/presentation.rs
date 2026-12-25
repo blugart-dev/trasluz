@@ -5,8 +5,9 @@ use crate::volume::Volume;
 
 use super::windows::window_json;
 use super::{
-    LINE_PROFILE_TOOL, LIST_SERIES_TOOL, LIST_STUDIES_TOOL, MAX_IMAGE_SIZE, PROBE_VOXEL_TOOL,
-    REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL, VOLUME_EXTREMA_TOOL, WindowInfo,
+    DOCTOR_TOOL, LINE_PROFILE_TOOL, LIST_SERIES_TOOL, LIST_STUDIES_TOOL, MAX_IMAGE_SIZE,
+    PROBE_VOXEL_TOOL, REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL,
+    VOLUME_EXTREMA_TOOL, WindowInfo,
 };
 
 pub(super) fn voxel_axis_name(axis: usize) -> &'static str {
@@ -449,6 +450,31 @@ pub(super) fn tools_list() -> Value {
                     "detail": detail_schema.clone()
                 },
                 "required": ["series_uid"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": DOCTOR_TOOL,
+            "title": "Study health check",
+            "description": "Check a folder or .zip DICOM media copy and report per-study/per-series usability, missing or irregular slices, corrupt files, unsupported compression by name, missing geometry, identity inconsistencies (without showing identities), DICOMDIR missing/unreferenced files, non-DICOM content, 3D recommendations, a ready-to-send request text, and a self-contained HTML report. Thumbnails may contain burned-in text; completeness cannot be determined and no medical interpretation is provided.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string",
+                        "description": "Folder relative to the server root, opaque directory id, or relative path to a .zip file (default '.')."
+                    },
+                    "lang": {
+                        "type": "string",
+                        "enum": ["es", "en"],
+                        "description": "Report language (default 'es')."
+                    }
+                }
             },
             "annotations": {
                 "readOnlyHint": true,

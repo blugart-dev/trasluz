@@ -10,12 +10,13 @@ mod parser;
 mod rle;
 mod uncompressed_encap;
 
+pub(crate) use deflate::{inflate_raw_with_progress, lock_inflate};
 pub use parser::{
     DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DimensionIndexDefinition, Frame, FrameMetadata,
     PaletteChannel, PaletteColorLut, PhotometricInterpretation, TransferSyntax, parse_dicom,
     parse_dicom_with_memory_limit, read_dicom,
 };
 pub(crate) use parser::{
-    configured_decode_memory_budget, extract_series_uid, pack_raw_sample, parse_dicom_metadata,
-    parse_dicom_selected_frames,
+    DicomSummary, configured_decode_memory_budget, extract_series_uid, pack_raw_sample,
+    parse_dicom_metadata, parse_dicom_selected_frames, parse_dicomdir, scan_dicom_summary,
 };

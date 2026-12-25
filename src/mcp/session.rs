@@ -332,6 +332,90 @@ impl McpServer {
         Ok(canonical)
     }
 
+    pub(super) fn resolve_input_path(&mut self, requested: &str) -> Result<PathBuf, String> {
+        if requested.contains('\0') {
+            return Err("path contains a NUL byte".to_string());
+        }
+        if let Some(path) = self.directory_ids.get(requested).cloned() {
+            return match self.verify_directory_path(&path) {
+                Ok(path) => Ok(path),
+                Err(err) => {
+                    self.directory_ids.remove(requested);
+                    Err(err)
+                }
+            };
+        }
+        if is_directory_id(requested) {
+            return self
+                .find_directory_by_id(requested)
+                .ok_or_else(|| "directory id was not found or is not accessible".to_string());
+        }
+        let mut parts = Vec::new();
+        for component in Path::new(requested).components() {
+            match component {
+                Component::CurDir => {}
+                Component::Normal(part) => parts.push(part.to_os_string()),
+                Component::ParentDir => {
+                    return Err(
+                        "path must stay under the server root: '..' traversal is not allowed"
+                            .to_string(),
+                    );
+                }
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(
+                        "absolute paths are not allowed; use an opaque directory id or a path relative to the server root"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        let mut current = self.root.clone();
+        for (index, part) in parts.iter().enumerate() {
+            current.push(part);
+            let metadata = fs::symlink_metadata(&current)
+                .map_err(|_| "path does not exist or is not accessible".to_string())?;
+            if is_link_like(&metadata) {
+                return Err(
+                    "path traverses a symbolic link or reparse point; links are not allowed"
+                        .to_string(),
+                );
+            }
+            let is_last = index + 1 == parts.len();
+            if is_last {
+                if metadata.is_file() {
+                    let is_zip = current
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+                    if !is_zip {
+                        return Err("path is not a directory or .zip file".to_string());
+                    }
+                } else if !metadata.is_dir() {
+                    return Err("path is not a directory or .zip file".to_string());
+                }
+            } else if !metadata.is_dir() {
+                return Err("path does not exist or is not accessible".to_string());
+            }
+        }
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| "path does not exist or is not accessible".to_string())?;
+        if is_link_like(&metadata) {
+            return Err("path is a symbolic link or reparse point".to_string());
+        }
+        if parts.is_empty() && !metadata.is_dir() {
+            return Err("path is not a directory or .zip file".to_string());
+        }
+        let canonical =
+            fs::canonicalize(&current).map_err(|_| "path is not accessible".to_string())?;
+        if !canonical.starts_with(&self.root) {
+            return Err("resolved path is outside the server root".to_string());
+        }
+        if canonical.is_dir() {
+            self.register_directory_path(&canonical);
+        }
+        Ok(canonical)
+    }
+
     pub(super) fn resolve_series_uid(&self, requested: &str) -> String {
         self.token_to_uid
             .get(requested)

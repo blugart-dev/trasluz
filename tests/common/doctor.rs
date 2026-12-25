@@ -1,0 +1,163 @@
+use super::*;
+
+pub const TAG_STUDY_UID: Tag = (0x0020, 0x000D);
+pub const TAG_IMAGE_TYPE: Tag = (0x0008, 0x0008);
+pub const TAG_PATIENT_NAME: Tag = (0x0010, 0x0010);
+pub const TAG_PATIENT_ID: Tag = (0x0010, 0x0020);
+pub const TAG_PATIENT_BIRTH_DATE: Tag = (0x0010, 0x0030);
+pub const TAG_ACCESSION_NUMBER: Tag = (0x0008, 0x0050);
+pub const TAG_SERIES_DESCRIPTION: Tag = (0x0008, 0x103E);
+pub const TAG_STUDY_DESCRIPTION: Tag = (0x0008, 0x1030);
+pub const TAG_REFERENCED_FILE_ID: Tag = (0x0004, 0x1500);
+pub const TAG_DIRECTORY_RECORD_SEQUENCE: Tag = (0x0004, 0x1220);
+
+pub fn add_text(spec: &mut ImageSpec, tag: Tag, vr: &str, text: &str) {
+    spec.extra_elements
+        .push(explicit_elem(tag, vr, text.as_bytes()));
+}
+
+pub fn tag_study_and_identity(
+    spec: &mut ImageSpec,
+    study_uid: &str,
+    image_type: &str,
+    patient_name: &str,
+    patient_id: &str,
+) {
+    add_text(spec, TAG_STUDY_UID, "UI", study_uid);
+    add_text(spec, TAG_IMAGE_TYPE, "CS", image_type);
+    add_text(spec, TAG_PATIENT_NAME, "PN", patient_name);
+    add_text(spec, TAG_PATIENT_ID, "LO", patient_id);
+    add_text(spec, TAG_PATIENT_BIRTH_DATE, "DA", "19800101");
+    add_text(spec, TAG_ACCESSION_NUMBER, "SH", "ACC-SECRET");
+}
+
+pub fn dicomdir_bytes(references: &[(&str, &str)]) -> Vec<u8> {
+    let mut items = Vec::new();
+    for (file_id, record_type) in references {
+        let mut item = Vec::new();
+        item.extend_from_slice(&explicit_elem((0x0004, 0x1400), "UL", &0u32.to_le_bytes()));
+        item.extend_from_slice(&explicit_elem((0x0004, 0x1410), "US", &1u16.to_le_bytes()));
+        item.extend_from_slice(&explicit_elem((0x0004, 0x1420), "UL", &0u32.to_le_bytes()));
+        item.extend_from_slice(&explicit_elem(
+            (0x0004, 0x1430),
+            "CS",
+            record_type.as_bytes(),
+        ));
+        item.extend_from_slice(&explicit_elem(
+            TAG_REFERENCED_FILE_ID,
+            "CS",
+            file_id.as_bytes(),
+        ));
+        items.push(item_defined(&item));
+    }
+    let mut out = file_meta(TS_EXPLICIT_LE);
+    out.extend_from_slice(&explicit_elem(
+        (0x0008, 0x0016),
+        "UI",
+        b"1.2.840.10008.1.3.10",
+    ));
+    out.extend_from_slice(&explicit_elem((0x0004, 0x1130), "CS", b"TEST"));
+    out.extend_from_slice(&sequence_explicit(
+        TAG_DIRECTORY_RECORD_SEQUENCE,
+        &items,
+        false,
+    ));
+    out
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Raw DEFLATE using stored blocks only, sufficient to exercise the inflater
+/// without pulling in a compression crate.
+pub fn deflate_stored(data: &[u8]) -> Vec<u8> {
+    let chunks: Vec<&[u8]> = if data.is_empty() {
+        vec![&[][..]]
+    } else {
+        data.chunks(65_535).collect()
+    };
+    let mut out = Vec::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let final_block = index + 1 == chunks.len();
+        out.push(u8::from(final_block));
+        let len = chunk.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    out
+}
+
+pub enum ZipMethod {
+    Stored,
+    Deflate,
+    Raw(u16),
+}
+
+pub fn zip_bytes(entries: &[(&str, &[u8], ZipMethod)]) -> Vec<u8> {
+    let mut local = Vec::new();
+    let mut central = Vec::new();
+    for (name, data, method) in entries {
+        let name_bytes = name.as_bytes();
+        let (method_id, payload): (u16, Vec<u8>) = match method {
+            ZipMethod::Stored => (0, data.to_vec()),
+            ZipMethod::Deflate => (8, deflate_stored(data)),
+            ZipMethod::Raw(code) => (*code, data.to_vec()),
+        };
+        let offset = local.len() as u32;
+        let crc = crc32(data);
+        local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        local.extend_from_slice(&20u16.to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes());
+        local.extend_from_slice(&method_id.to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes());
+        local.extend_from_slice(&crc.to_le_bytes());
+        local.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        local.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes());
+        local.extend_from_slice(name_bytes);
+        local.extend_from_slice(&payload);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&method_id.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = local.len() as u32;
+    let central_size = central.len() as u32;
+    local.extend_from_slice(&central);
+    local.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    local.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    local.extend_from_slice(&central_size.to_le_bytes());
+    local.extend_from_slice(&central_offset.to_le_bytes());
+    local.extend_from_slice(&0u16.to_le_bytes());
+    local
+}

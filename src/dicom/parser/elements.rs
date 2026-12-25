@@ -60,6 +60,10 @@ impl RawFields {
             study_uid: None,
             study_description: None,
             body_part: None,
+            patient_name: None,
+            patient_id: None,
+            patient_birth_date: None,
+            accession_number: None,
             shared_functional_groups: None,
             per_frame_functional_groups: Vec::new(),
             dimension_indices: Vec::new(),
@@ -401,28 +405,32 @@ pub(super) fn parse_defined_element(
                     .push(optional_warning("SeriesDescription", &err)),
             }
         }
-        TAG_PATIENT_NAME => {
-            if let Err(err) = expect_vr(header, &[*b"PN"]).and_then(|()| decode_text(value)) {
-                fields.warnings.push(optional_warning("PatientName", &err));
-            }
-        }
-        TAG_PATIENT_ID => {
-            if let Err(err) = expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
-                fields.warnings.push(optional_warning("PatientID", &err));
-            }
-        }
+        TAG_PATIENT_NAME => match expect_vr(header, &[*b"PN"]).and_then(|()| decode_text(value)) {
+            Ok(text) if !text.is_empty() => fields.patient_name = Some(text),
+            Ok(_) => {}
+            Err(err) => fields.warnings.push(optional_warning("PatientName", &err)),
+        },
+        TAG_PATIENT_ID => match expect_vr(header, &[*b"LO"]).and_then(|()| decode_text(value)) {
+            Ok(text) if !text.is_empty() => fields.patient_id = Some(text),
+            Ok(_) => {}
+            Err(err) => fields.warnings.push(optional_warning("PatientID", &err)),
+        },
         TAG_PATIENT_BIRTH_DATE => {
-            if let Err(err) = expect_vr(header, &[*b"DA"]).and_then(|()| decode_text(value)) {
-                fields
+            match expect_vr(header, &[*b"DA"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => fields.patient_birth_date = Some(text),
+                Ok(_) => {}
+                Err(err) => fields
                     .warnings
-                    .push(optional_warning("PatientBirthDate", &err));
+                    .push(optional_warning("PatientBirthDate", &err)),
             }
         }
         TAG_ACCESSION_NUMBER => {
-            if let Err(err) = expect_vr(header, &[*b"SH"]).and_then(|()| decode_text(value)) {
-                fields
+            match expect_vr(header, &[*b"SH"]).and_then(|()| decode_text(value)) {
+                Ok(text) if !text.is_empty() => fields.accession_number = Some(text),
+                Ok(_) => {}
+                Err(err) => fields
                     .warnings
-                    .push(optional_warning("AccessionNumber", &err));
+                    .push(optional_warning("AccessionNumber", &err)),
             }
         }
         TAG_ACQUISITION_TIME => {

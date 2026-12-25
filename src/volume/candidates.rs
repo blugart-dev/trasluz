@@ -143,6 +143,11 @@ pub(super) fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -
         study_description: source.study_description.clone(),
         body_part: source.body_part.clone(),
         warnings: source.warnings.clone(),
+        image_type: source.image_type.clone(),
+        patient_name: source.patient_name.clone(),
+        patient_id: source.patient_id.clone(),
+        patient_birth_date: source.patient_birth_date.clone(),
+        accession_number: source.accession_number.clone(),
         pixel_digests: vec![
             source
                 .pixel_digests

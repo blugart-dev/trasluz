@@ -735,6 +735,17 @@ pub(super) fn validate_image_fields(
     let study_uid = fields.study_uid.clone();
     let study_description = fields.study_description.clone();
     let body_part = fields.body_part.clone();
+    let image_type: Vec<String> = fields
+        .top_descriptors
+        .image_type
+        .as_deref()
+        .map(|values| values.to_vec())
+        .filter(|values| !values.is_empty())
+        .or_else(|| {
+            let values = &first_metadata.image_type;
+            (!values.is_empty()).then(|| values.to_vec())
+        })
+        .unwrap_or_default();
     let mut warnings = fields.warnings.clone();
     push_unique_warnings(&mut warnings, fields.top_descriptors.warnings.clone());
     if let Some(shared) = &fields.shared_functional_groups {
@@ -815,6 +826,11 @@ pub(super) fn validate_image_fields(
         study_uid,
         study_description,
         body_part,
+        patient_name: fields.patient_name,
+        patient_id: fields.patient_id,
+        patient_birth_date: fields.patient_birth_date,
+        accession_number: fields.accession_number,
+        image_type,
         instance_number: fields.instance_number,
         monochrome1,
         lossy_image_compression,

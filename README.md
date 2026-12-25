@@ -11,8 +11,9 @@ geometry-aware series assembly (including enhanced multi-frame functional
 groups, Siemens mosaic unpacking, and multi-volume splitting), CPU
 axial/coronal/sagittal reslicing and MIP, window/level display, voxel probing,
 deterministic 8-bit grayscale/RGB PNG output, color image viewing (RGB, YBR,
-PALETTE COLOR), and a read-only MCP stdio server. It is both a library crate
-(`voxel`) and a command-line binary (`voxel`).
+PALETTE COLOR), a study health check (`voxel doctor`) for folders, DICOMDIR
+media and ZIP copies, and a read-only MCP stdio server. It is both a library
+crate (`voxel`) and a command-line binary (`voxel`).
 
 No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
 and `serde_json`. Tests generate synthetic DICOM bytes at run time; no clinical
@@ -37,6 +38,7 @@ voxel series <dir>
 voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 voxel mip <dir> --series UID --plane P --window C,W --out f.png
 voxel probe <dir> --series UID --voxel x,y,z
+voxel doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
 voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
 ```
 
@@ -158,6 +160,58 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   volumes. MIP, region statistics, volume extrema, line profiles, and scalar
   probing are refused for color images with a clear gray-only reason.
 
+### `voxel doctor <path>`
+
+Checks a received DICOM copy without needing to open a viewer. `<path>` may be
+a folder (scanned recursively, link-safe), including CD/USB media with a
+`DICOMDIR`, or a `.zip` download. ZIP archives are read in memory with the
+local RFC 1951 inflater: entries, archive size and compressed output are
+bounded, path traversal entries (`..`, absolute/drive paths, NULs) are blocked
+and reported, and nothing is extracted to disk. DICOMDIR indexes are parsed to
+report referenced files that are missing and present files that are
+unreferenced.
+
+Writes a compact JSON report to stdout and a self-contained, phone-readable
+HTML report to `--out` (or `voxel-doctor-report.html` in the current directory
+when `--out` is omitted). `--json-out FILE` writes JSON to a file instead of
+stdout. `--lang es|en` selects Spanish (default) or English; both reports use
+the selected language. All failures exit non-zero without writing partial
+JSON; HTML is written only after the input was checked successfully.
+
+The report includes, per study and series:
+
+- what the series is (modality, dimensions, spacing, image/file count), whether
+  it is usable and why in plain words;
+- missing slices between observed positions, dropped identical duplicate
+  slices, irregular/non-uniform spacing, refused duplicate positions,
+  truncated/corrupt files, unsupported compression by name, images without
+  DICOM geometry, and non-image DICOM objects;
+- identity inconsistencies inside a study (patient name/ID/birth date and
+  accession number, and a series appearing under multiple studies) reported
+  without ever printing the identity values;
+- non-DICOM content: viewer/executable files, PDFs and JPEGs (other stray
+  files are ignored by the doctor report);
+- a 3D recommendation: `primary_volume` series are marked `use_for_3d` with
+  the best candidate marked `preferred_for_3d`; localizer/scout, derived,
+  single-image, colour/slice-only and unusable series are explained;
+- a ready-to-send request text for the issuing centre listing the problems
+  found, with no patient data;
+- a per-series preview thumbnail embedded as a PNG data URI and a warning that
+  thumbnails may contain burned-in text.
+
+The report always states `completeness: "unknown"` and explains that missing
+slices outside the observed range cannot be detected from a copy alone. It is
+not a medical device and gives no medical interpretation.
+
+Privacy defaults match the MCP server's allow-list: descriptions, file names,
+paths, raw DICOMDIR references, invalid UIDs/modalities and raw parser details
+are omitted by default; valid DICOM UIDs/modality codes and allow-listed body
+parts remain visible. Patient identity values are never emitted, even with
+`--show-free-text` (aliases `--expose-free-text`, `--allow-free-text`,
+`--include-free-text`, `--free-text`, `--show-real-text`,
+`--show-private-text`, `--show-paths`), which shows the other free text and
+paths. Thumbnails are rendered from pixels and may contain burned-in text.
+
 ## MCP server (AI agents)
 
 `voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]`
@@ -253,6 +307,7 @@ rest.
 |---|---|---|
 | `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`. Series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings`, allow-listed `body_part`, `study_uid`, `b_value`/`diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`; descriptions are omitted unless `--show-free-text`. `detail=true` adds `skipped`. Metadata only; never decodes pixels |
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
+| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`es` default or `en`) | Same check and JSON schema as `voxel doctor`, plus `html_report` (the self-contained HTML string). Reports usability and plain-language reasons, missing/duplicate/irregular slices, corrupt files, unsupported compression names, geometry gaps, identity inconsistencies without identities, DICOMDIR missing/unreferenced files, non-DICOM content, 3D recommendations, request text and embedded thumbnails. Uses the same privacy allow-list and never emits patient identity values |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale or RGB PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas). Color renders set `color=true`, `measurable=false`, `photometric_interpretation`, and `geometry_available`; geometry-less color series are viewable slice by slice on the axial plane only |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale PNG `image` content plus compact JSON text (`index` is `null`); refused for color images as a gray-only operation |
 | `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel. Color probes return RGB channel arrays (`channels`, aliases, and `value`) and report `patient_mm` only when geometry exists |
@@ -465,15 +520,24 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   mapping/palette LSE types, point transform, and DNL frames are unsupported.
   Burned-in text in color/ultrasound/secondary-capture pixels is possible and
   is never interpreted or redacted.
-- **DICOM structure:** `DICOMDIR` is not interpreted (reported skipped). CLI
-  scans and selected-series loading are non-recursive; MCP recursive discovery
-  traverses directories without following links and groups/assembles per folder.
+- **DICOM structure:** `voxel doctor` reads `DICOMDIR` indexes to audit missing
+  and unreferenced files, but `series`/`slice`/`mip`/`probe` still do not use
+  `DICOMDIR` for selection (`DICOMDIR` is reported skipped by flat scans). The
+  doctor's folder/ZIP input is recursive and link-safe; selected-series loading
+  remains flat. MCP recursive discovery traverses directories without following
+  links and groups/assembles per folder. Doctor ZIP support covers standard
+  single-disk stored/DEFLATE archives; encrypted, multi-disk, ZIP64 and other
+  ZIP methods are refused/reported, and thumbnails decode the first readable
+  image of each series (so a corrupt later slice is reported but not previewed).
   There are no network services, cross-patient grouping, private-tag
   dictionaries, deflated datasets, or dictionary-based interpretation of
   defined-length implicit VR sequences (skipped opaquely, sufficient for needed
   tags). Structured reports, colour captures, and other non-image objects are
   skipped and reported. Files over 512 MiB are skipped before payload read;
   non-DICOM stray files are rejected after the first 132 bytes.
+  Doctor's identity comparison covers only the documented identity attributes;
+  it can report inconsistency but cannot prove a study is complete, and
+  thumbnails may contain unredacted burned-in text.
 - **Geometry:** any orthonormal orientation is renderable along volume axes;
   reslicing does not perform patient-space oblique interpolation or a plane
   strictly between volume axes. Near 45-degree axis ties use the documented

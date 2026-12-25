@@ -20,6 +20,7 @@ const USAGE: &str = "usage:
   voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
   voxel mip <dir> --series UID --plane P --window C,W --out f.png
   voxel probe <dir> --series UID --voxel x,y,z
+  voxel doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
   voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]";
 
 type Options = BTreeMap<String, OsString>;
@@ -354,6 +355,122 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
     )
 }
 
+fn parse_bool_flag(value: Option<&str>, name: &str) -> Result<bool, Error> {
+    match value {
+        Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Ok(true),
+            "false" | "0" | "no" | "off" => Ok(false),
+            _ => Err(usage(format!("invalid boolean value '{value}' for {name}"))),
+        },
+        None => Ok(true),
+    }
+}
+
+fn doctor_option_value(
+    args: &[OsString],
+    index: &mut usize,
+    inline: Option<&str>,
+    name: &str,
+) -> Result<OsString, Error> {
+    if let Some(value) = inline {
+        return Ok(OsString::from(value));
+    }
+    *index += 1;
+    let Some(next) = args.get(*index) else {
+        return Err(usage(format!("missing value for option {name}")));
+    };
+    if let Some(text) = next.to_str()
+        && text.starts_with("--")
+    {
+        return Err(usage(format!("missing value for option {name}")));
+    }
+    Ok(next.clone())
+}
+
+fn command_doctor(args: &[OsString]) -> Result<(), Error> {
+    if args.len() < 2 {
+        return Err(usage(format!(
+            "doctor expects <path> [--lang es|en] [--out report.html] [--json-out report.json]\n{USAGE}"
+        )));
+    }
+    let input = PathBuf::from(&args[1]);
+    let mut lang = crate::doctor::Language::Es;
+    let mut out: Option<OsString> = None;
+    let mut json_out: Option<OsString> = None;
+    let mut show_free_text = false;
+    let mut seen: BTreeMap<String, ()> = BTreeMap::new();
+    let mut index = 2usize;
+    while index < args.len() {
+        let argument = args[index]
+            .to_str()
+            .ok_or_else(|| usage("option is not valid UTF-8"))?;
+        if !argument.starts_with("--") || argument.len() <= 2 {
+            return Err(usage(format!("unexpected argument '{argument}'")));
+        }
+        let (name, inline) = match argument[2..].split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(value)),
+            None => (argument[2..].to_string(), None),
+        };
+        match name.as_str() {
+            "show-free-text" | "expose-free-text" | "allow-free-text" | "include-free-text"
+            | "free-text" | "show-real-text" | "show-private-text" | "show-paths" => {
+                show_free_text = parse_bool_flag(inline, &name)?;
+            }
+            "lang" | "language" => {
+                if seen.insert("lang".to_string(), ()).is_some() {
+                    return Err(usage(format!("duplicate option --{name}")));
+                }
+                let value = doctor_option_value(args, &mut index, inline, &format!("--{name}"))?;
+                let text = value
+                    .into_string()
+                    .map_err(|_| usage(format!("option --{name} is not valid UTF-8")))?;
+                lang = crate::doctor::Language::parse(&text)?;
+            }
+            "out" | "html" | "report" => {
+                if seen.insert("out".to_string(), ()).is_some() {
+                    return Err(usage(format!("duplicate option --{name}")));
+                }
+                out = Some(doctor_option_value(
+                    args,
+                    &mut index,
+                    inline,
+                    &format!("--{name}"),
+                )?);
+            }
+            "json-out" | "json" | "json-file" => {
+                if seen.insert("json".to_string(), ()).is_some() {
+                    return Err(usage(format!("duplicate option --{name}")));
+                }
+                json_out = Some(doctor_option_value(
+                    args,
+                    &mut index,
+                    inline,
+                    &format!("--{name}"),
+                )?);
+            }
+            _ => return Err(usage(format!("unknown option --{name}"))),
+        }
+        index += 1;
+    }
+    let options = crate::doctor::DoctorOptions::new(lang, show_free_text);
+    let report = crate::doctor::diagnose_path(&input, &options)?;
+    let html = crate::doctor::render_html_report(&report);
+    let json = crate::doctor::to_json(&report)?;
+    let html_path = match out {
+        Some(path) => PathBuf::from(path),
+        None => PathBuf::from("voxel-doctor-report.html"),
+    };
+    std::fs::write(&html_path, html).map_err(|err| Error::Io(err).with_path(&html_path))?;
+    if let Some(json_path) = json_out {
+        let json_path = PathBuf::from(json_path);
+        std::fs::write(&json_path, format!("{json}\n"))
+            .map_err(|err| Error::Io(err).with_path(&json_path))?;
+    } else {
+        write_stdout_line(&json)?;
+    }
+    Ok(())
+}
+
 /// Run the `voxel` CLI with arguments excluding the program name.
 pub fn run(args: &[OsString]) -> Result<(), Error> {
     let Some(command_os) = args.first() else {
@@ -395,6 +512,7 @@ pub fn run(args: &[OsString]) -> Result<(), Error> {
             let mut options = parse_options(&args[2..])?;
             command_probe(&dir, &mut options)
         }
+        "doctor" => command_doctor(args),
         "mcp" => command_mcp(args),
         other => Err(usage(format!("unknown command '{other}'\n{USAGE}"))),
     }

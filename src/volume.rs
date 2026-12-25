@@ -19,6 +19,7 @@ mod grouping;
 mod selected;
 
 pub use assemble::assemble_series;
+pub(crate) use assemble::assemble_volumes_from_images;
 pub use directory::{
     group_by_series, load_images_from_dir, load_volume, load_volumes, scan_directory,
 };

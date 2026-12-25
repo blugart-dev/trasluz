@@ -1,0 +1,42 @@
+use serde_json::{Map, Value};
+
+use crate::doctor::{DoctorOptions, Language, diagnose_path, render_html_report};
+
+use super::args::{check_allowed_keys, parse_common_directory, string_arg};
+use super::{McpError, McpServer};
+
+pub(super) fn parse_doctor_args(args: &Map<String, Value>) -> Result<(String, Language), McpError> {
+    check_allowed_keys(args, &["directory", "dir", "path", "lang", "language"])?;
+    let directory = parse_common_directory(args)?;
+    let lang_text =
+        string_arg(args, &["lang", "language"], false)?.unwrap_or_else(|| "es".to_string());
+    let lang =
+        Language::parse(&lang_text).map_err(|err| McpError::invalid_params(err.to_string()))?;
+    Ok((directory, lang))
+}
+
+impl McpServer {
+    pub(super) fn tool_doctor(
+        &mut self,
+        directory: String,
+        lang: Language,
+    ) -> Result<String, String> {
+        let path = self.resolve_input_path(&directory)?;
+        let mut options = DoctorOptions::new(lang, self.show_free_text);
+        options.salt = self.salt;
+        let report = diagnose_path(&path, &options).map_err(|err| {
+            if self.show_free_text {
+                err.to_string()
+            } else {
+                "failed to check input".to_string()
+            }
+        })?;
+        let html = render_html_report(&report);
+        let mut value = serde_json::to_value(&report)
+            .map_err(|err| format!("JSON serialization failed: {err}"))?;
+        if let Value::Object(map) = &mut value {
+            map.insert("html_report".to_string(), Value::String(html));
+        }
+        serde_json::to_string(&value).map_err(|err| format!("JSON serialization failed: {err}"))
+    }
+}

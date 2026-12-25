@@ -1,0 +1,664 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::dicom::{DicomImage, DicomSummary, parse_dicom_metadata, scan_dicom_summary};
+use crate::error::Error;
+
+use super::media::{InputKind, MediaInput};
+use super::report::{build_request_text, disclaimers};
+use super::zip::MAX_DICOM_FILE_BYTES;
+use super::{
+    DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry, Privacy,
+    StudyReport, SummaryReport,
+};
+
+mod dicomdir;
+mod failures;
+mod series;
+
+use dicomdir::{audit_dicomdir, media_issues};
+use failures::{
+    FailedRecord, classify_failure, failure_from_read_error, non_dicom_category, non_dicom_label,
+    non_dicom_message,
+};
+use series::{build_series_reports, identity_field_label, study_body_part, study_modality};
+
+pub(super) const MAX_IMAGE_BYTES: usize = MAX_DICOM_FILE_BYTES;
+
+fn is_dicom_extension(key: &str) -> bool {
+    key.rsplit('.')
+        .next()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dcm") || ext.eq_ignore_ascii_case("dicom"))
+}
+
+#[derive(Debug, Default)]
+struct IdentitySet {
+    patient_name: BTreeSet<String>,
+    patient_id: BTreeSet<String>,
+    patient_birth_date: BTreeSet<String>,
+    accession_number: BTreeSet<String>,
+}
+
+impl IdentitySet {
+    fn add_image(&mut self, image: &DicomImage) {
+        for (slot, value) in [
+            (&mut self.patient_name, &image.patient_name),
+            (&mut self.patient_id, &image.patient_id),
+            (&mut self.patient_birth_date, &image.patient_birth_date),
+            (&mut self.accession_number, &image.accession_number),
+        ] {
+            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+                slot.insert(value.clone());
+            }
+        }
+    }
+
+    fn add_summary(&mut self, summary: &DicomSummary) {
+        for (slot, value) in [
+            (&mut self.patient_name, &summary.patient_name),
+            (&mut self.patient_id, &summary.patient_id),
+            (&mut self.patient_birth_date, &summary.patient_birth_date),
+            (&mut self.accession_number, &summary.accession_number),
+        ] {
+            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+                slot.insert(value.clone());
+            }
+        }
+    }
+
+    fn inconsistent_fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        if self.patient_name.len() > 1 {
+            fields.push("patient_name");
+        }
+        if self.patient_id.len() > 1 {
+            fields.push("patient_id");
+        }
+        if self.patient_birth_date.len() > 1 {
+            fields.push("patient_birth_date");
+        }
+        if self.accession_number.len() > 1 {
+            fields.push("accession_number");
+        }
+        fields
+    }
+}
+
+#[derive(Debug)]
+struct SeriesDraft {
+    pub(super) raw_series_uid: String,
+    pub(super) raw_modality: String,
+    pub(super) raw_body_part: Option<String>,
+    pub(super) raw_description: Option<String>,
+    pub(super) image_types: BTreeSet<String>,
+    pub(super) parsed: Vec<(String, DicomImage)>,
+    pub(super) failed: Vec<FailedRecord>,
+}
+
+impl SeriesDraft {
+    fn from_image(raw_series_uid: String, image: &DicomImage) -> Self {
+        let mut image_types = BTreeSet::new();
+        for token in &image.image_type {
+            image_types.insert(token.to_ascii_uppercase());
+        }
+        Self {
+            raw_series_uid,
+            raw_modality: image.modality.clone(),
+            raw_body_part: image.body_part.clone(),
+            raw_description: image.series_description.clone(),
+            image_types,
+            parsed: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+
+    fn from_summary(raw_series_uid: String, summary: &DicomSummary) -> Self {
+        let mut image_types = BTreeSet::new();
+        for token in &summary.image_type {
+            image_types.insert(token.to_ascii_uppercase());
+        }
+        Self {
+            raw_series_uid,
+            raw_modality: summary.modality.clone().unwrap_or_else(|| "OT".to_string()),
+            raw_body_part: None,
+            raw_description: None,
+            image_types,
+            parsed: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StudyDraft {
+    pub(super) raw_uid: Option<String>,
+    pub(super) description: Option<String>,
+    pub(super) body_part: Option<String>,
+    pub(super) identities: IdentitySet,
+    pub(super) series: BTreeMap<String, SeriesDraft>,
+    pub(super) orphan_failures: Vec<FailedRecord>,
+}
+
+impl StudyDraft {
+    fn new(raw_uid: Option<String>) -> Self {
+        Self {
+            raw_uid,
+            description: None,
+            body_part: None,
+            identities: IdentitySet::default(),
+            series: BTreeMap::new(),
+            orphan_failures: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn analyze_media(
+    media: &MediaInput,
+    options: &DoctorOptions,
+    path: &Path,
+) -> Result<DoctorReport, Error> {
+    let lang = options.lang;
+    let privacy = Privacy::new(options);
+    let (dicomdir_report, dicomdir_issues, dicomdir_keys) = audit_dicomdir(media, lang, &privacy);
+    let (mut all_media_issues, zip_report) = media_issues(media, lang, &privacy);
+    all_media_issues.extend(dicomdir_issues);
+
+    let mut parsed: Vec<(usize, String, DicomImage)> = Vec::new();
+    let mut failed: Vec<FailedRecord> = Vec::new();
+    let mut non_dicom: Vec<NonDicomEntry> = Vec::new();
+    for (index, file) in media.files.iter().enumerate() {
+        if dicomdir_keys.contains(&file.key) {
+            continue;
+        }
+        let prefix = match media.read_prefix(file, 132) {
+            Ok(prefix) => prefix,
+            Err(error) => {
+                failed.push(failure_from_read_error(
+                    index, &file.key, &error, false, lang, &privacy,
+                ));
+                continue;
+            }
+        };
+        if prefix.len() < 132 {
+            if is_dicom_extension(&file.key) {
+                let error = Error::Parse("truncated DICOM prefix".to_string());
+                failed.push(classify_failure(
+                    index,
+                    &file.key,
+                    &error,
+                    &DicomSummary::default(),
+                    lang,
+                    &privacy,
+                ));
+                continue;
+            }
+            let category = non_dicom_category(&file.key, &prefix);
+            if category != "other" {
+                non_dicom.push(NonDicomEntry {
+                    category: category.to_string(),
+                    label: non_dicom_label(lang, index),
+                    message: non_dicom_message(category, lang),
+                    file: privacy.file(&file.key),
+                });
+            }
+            continue;
+        }
+        if prefix.get(128..132) != Some(b"DICM") {
+            if is_dicom_extension(&file.key) {
+                let error = Error::Parse("corrupt DICOM magic".to_string());
+                failed.push(classify_failure(
+                    index,
+                    &file.key,
+                    &error,
+                    &DicomSummary::default(),
+                    lang,
+                    &privacy,
+                ));
+                continue;
+            }
+            let category = non_dicom_category(&file.key, &prefix);
+            if category != "other" {
+                non_dicom.push(NonDicomEntry {
+                    category: category.to_string(),
+                    label: non_dicom_label(lang, index),
+                    message: non_dicom_message(category, lang),
+                    file: privacy.file(&file.key),
+                });
+            }
+            continue;
+        }
+        let bytes = match media.read_full(file, MAX_IMAGE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                failed.push(failure_from_read_error(
+                    index, &file.key, &error, true, lang, &privacy,
+                ));
+                continue;
+            }
+        };
+        match parse_dicom_metadata(&bytes) {
+            Ok(image) => parsed.push((index, file.key.clone(), image)),
+            Err(err) => {
+                let summary = scan_dicom_summary(&bytes).unwrap_or_default();
+                failed.push(classify_failure(
+                    index, &file.key, &err, &summary, lang, &privacy,
+                ));
+            }
+        }
+    }
+
+    let mut studies: BTreeMap<Option<String>, StudyDraft> = BTreeMap::new();
+    for (_index, key, image) in parsed {
+        let study_key = image.study_uid.clone();
+        let study = studies
+            .entry(study_key.clone())
+            .or_insert_with(|| StudyDraft::new(study_key.clone()));
+        if study.description.is_none() {
+            study.description = image.study_description.clone();
+        }
+        if study.body_part.is_none() {
+            study.body_part = image.body_part.clone();
+        }
+        study.identities.add_image(&image);
+        let series_uid = image.series_uid.clone();
+        let series = study
+            .series
+            .entry(series_uid.clone())
+            .or_insert_with(|| SeriesDraft::from_image(series_uid, &image));
+        for token in &image.image_type {
+            series.image_types.insert(token.to_ascii_uppercase());
+        }
+        series.parsed.push((key, image));
+    }
+    let mut global_orphans: Vec<FailedRecord> = Vec::new();
+    for failed_record in failed {
+        let summary = failed_record.summary.clone();
+        if let Some(series_uid) = summary.series_uid.clone() {
+            let mut study_key = summary.study_uid.clone();
+            if study_key
+                .as_ref()
+                .is_none_or(|key| !studies.contains_key(&Some(key.clone())))
+                && let Some(found) = studies
+                    .iter()
+                    .find(|(_, study)| study.series.contains_key(&series_uid))
+                    .map(|(key, _)| key.clone())
+            {
+                study_key = found;
+            }
+            let study = studies
+                .entry(study_key.clone())
+                .or_insert_with(|| StudyDraft::new(study_key.clone()));
+            study.identities.add_summary(&summary);
+            let series = study
+                .series
+                .entry(series_uid.clone())
+                .or_insert_with(|| SeriesDraft::from_summary(series_uid.clone(), &summary));
+            for token in &summary.image_type {
+                series.image_types.insert(token.to_ascii_uppercase());
+            }
+            series.failed.push(failed_record);
+        } else if let Some(study_uid) = summary.study_uid.clone() {
+            let study = studies
+                .entry(Some(study_uid.clone()))
+                .or_insert_with(|| StudyDraft::new(Some(study_uid)));
+            study.identities.add_summary(&summary);
+            study.orphan_failures.push(failed_record);
+        } else {
+            global_orphans.push(failed_record);
+        }
+    }
+
+    let cross_study_uids: BTreeSet<String> = {
+        let mut owners: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+        for (study_key, study) in &studies {
+            for series_uid in study.series.keys() {
+                owners
+                    .entry(series_uid.clone())
+                    .or_default()
+                    .insert(study_key.clone());
+            }
+        }
+        owners
+            .into_iter()
+            .filter(|(_, keys)| keys.len() > 1)
+            .map(|(uid, _)| uid)
+            .collect()
+    };
+
+    let mut study_reports = Vec::new();
+    let mut series_counter = 1usize;
+    let mut global_issues = all_media_issues.clone();
+    for failed in &global_orphans {
+        global_issues.push(Issue {
+            code: failed.issue.kind.clone(),
+            severity: "error".to_string(),
+            message: failed.issue.message.clone(),
+            count: None,
+        });
+    }
+    for (study_index, (_study_key, study_draft)) in studies.into_iter().enumerate() {
+        let StudyDraft {
+            raw_uid,
+            description: study_description,
+            body_part: stored_study_body_part,
+            identities,
+            series,
+            orphan_failures,
+        } = study_draft;
+        let study_id = format!("study-{}", study_index + 1);
+        let identity_fields = identities.inconsistent_fields();
+        let mut study_issues = Vec::new();
+        let mut study_file_issues = Vec::new();
+        if !identity_fields.is_empty() {
+            let labels: Vec<&str> = identity_fields
+                .iter()
+                .map(|field| identity_field_label(lang, field))
+                .collect();
+            study_issues.push(Issue {
+                code: "identity_inconsistent".to_string(),
+                severity: "error".to_string(),
+                message: match lang {
+                    Language::En => format!(
+                        "Patient identification data is inconsistent within this study (conflicting fields: {}). Identity values are not shown.",
+                        labels.join(", ")
+                    ),
+                    Language::Es => format!(
+                        "Los datos de identificación del paciente no son coherentes dentro de este estudio (campos con valores distintos: {}). No se muestran los valores de identidad.",
+                        labels.join(", ")
+                    ),
+                },
+                count: Some(identity_fields.len()),
+            });
+        }
+        for orphan in &orphan_failures {
+            study_file_issues.push(orphan.issue.clone());
+            study_issues.push(Issue {
+                code: orphan.issue.kind.clone(),
+                severity: "error".to_string(),
+                message: orphan.issue.message.clone(),
+                count: None,
+            });
+        }
+        let mut series_reports = Vec::new();
+        for (series_uid, series_draft) in series {
+            let mut reports = build_series_reports(
+                &mut series_counter,
+                &study_id,
+                series_draft,
+                lang,
+                &privacy,
+                media,
+            );
+            if cross_study_uids.contains(&series_uid) {
+                for report in &mut reports {
+                    report.issues.push(Issue {
+                        code: "series_across_studies".to_string(),
+                        severity: "error".to_string(),
+                        message: lang
+                            .pick(
+                                "El mismo identificador de serie aparece en más de un estudio; los datos de identificación no son coherentes.",
+                                "The same series identifier appears in more than one study; identification data is inconsistent.",
+                            )
+                            .to_string(),
+                        count: None,
+                    });
+                    if report.usable {
+                        report.usable_reason = lang
+                            .pick(
+                                "Utilizable para ver, pero la identificación de la serie es incoherente entre estudios.",
+                                "Usable for viewing, but series identification is inconsistent across studies.",
+                            )
+                            .to_string();
+                    }
+                }
+            }
+            series_reports.extend(reports);
+        }
+        let image_count: usize = series_reports.iter().map(|series| series.image_count).sum();
+        let series_count = series_reports.len();
+        let usable_series = series_reports.iter().filter(|series| series.usable).count();
+        let usable = usable_series > 0;
+        let modality = study_modality(&series_reports);
+        let body_part = study_body_part(&series_reports);
+        let recommended: Vec<String> = series_reports
+            .iter()
+            .filter(|series| series.use_for_3d)
+            .map(|series| series.series_id.clone())
+            .collect();
+        let usable_reason = if series_count == 0 {
+            lang.pick(
+                "No se encontraron series utilizables en este estudio.",
+                "No usable series were found in this study.",
+            )
+            .to_string()
+        } else if usable_series == series_count {
+            lang.pick(
+                "Todas las series listadas son utilizables para ver.",
+                "All listed series are usable for viewing.",
+            )
+            .to_string()
+        } else if usable {
+            lang.pick(
+                "Algunas series son utilizables para ver, pero otras tienen problemas.",
+                "Some series are usable for viewing, but others have problems.",
+            )
+            .to_string()
+        } else {
+            lang.pick(
+                "Ninguna serie de este estudio es utilizable.",
+                "No series in this study is usable.",
+            )
+            .to_string()
+        };
+        let what_it_is = match lang {
+            Language::En => format!(
+                "{} study with {} series and {} image(s)",
+                modality.as_deref().unwrap_or("DICOM"),
+                series_count,
+                image_count
+            ),
+            Language::Es => format!(
+                "Estudio {} con {} serie(s) y {} imagen(es)",
+                modality.as_deref().unwrap_or("DICOM"),
+                series_count,
+                image_count
+            ),
+        };
+        study_reports.push(StudyReport {
+            study_id,
+            uid: raw_uid.as_deref().map(|uid| privacy.uid(uid)),
+            description: privacy.free_text(study_description.as_deref()),
+            what_it_is,
+            modality,
+            body_part: privacy
+                .body_part(stored_study_body_part.as_deref().or(body_part.as_deref())),
+            image_count,
+            series_count,
+            usable,
+            usable_reason,
+            identity_inconsistent: !identity_fields.is_empty(),
+            identity_inconsistent_fields: identity_fields
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect(),
+            recommended_series_ids: recommended,
+            issues: study_issues,
+            file_issues: study_file_issues,
+            series: series_reports,
+        });
+    }
+
+    // Rank usable 3D series deterministically: fewer missing/irregular issues
+    // first, then larger series, then stable ID.
+    let mut candidates: Vec<(usize, usize, usize, bool, usize, String)> = Vec::new();
+    for (study_index, study) in study_reports.iter().enumerate() {
+        for series in &study.series {
+            if series.use_for_3d {
+                let lossy = series
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "lossy_compression");
+                candidates.push((
+                    series.missing_slices,
+                    usize::from(series.irregular_spacing),
+                    series.duplicate_slices,
+                    lossy,
+                    study_index,
+                    series.series_id.clone(),
+                ));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+            .then(a.4.cmp(&b.4))
+            .then(a.5.cmp(&b.5))
+    });
+    let recommended_series: Vec<String> = candidates.iter().map(|item| item.5.clone()).collect();
+    let preferred_id = recommended_series.first().cloned();
+    for study in &mut study_reports {
+        for series in &mut study.series {
+            series.preferred_for_3d = preferred_id.as_deref() == Some(series.series_id.as_str());
+        }
+        study.recommended_series_ids = recommended_series
+            .iter()
+            .filter(|id| study.series.iter().any(|series| &series.series_id == *id))
+            .cloned()
+            .collect();
+    }
+
+    let status = if study_reports.is_empty() {
+        "no_dicom_images"
+    } else if recommended_series.is_empty() && !study_reports.iter().any(|s| s.usable) {
+        "unusable"
+    } else if study_reports
+        .iter()
+        .flat_map(|study| &study.series)
+        .all(|series| series.usable)
+    {
+        "usable"
+    } else {
+        "partially_usable"
+    };
+    let headline = match (status, lang) {
+        ("no_dicom_images", Language::En) => "No DICOM images were found in the input.",
+        ("no_dicom_images", Language::Es) => "No se encontraron imágenes DICOM en el estudio.",
+        ("usable", Language::En) => {
+            "The study has usable series, but completeness cannot be determined."
+        }
+        ("usable", Language::Es) => {
+            "El estudio tiene series utilizables, pero la integridad no se puede determinar."
+        }
+        ("partially_usable", Language::En) => {
+            "The study has some usable series and some with problems."
+        }
+        ("partially_usable", Language::Es) => {
+            "El estudio tiene algunas series utilizables y otras con problemas."
+        }
+        ("unusable", Language::En) => "The study has no usable series.",
+        ("unusable", Language::Es) => "El estudio no tiene series utilizables.",
+        (_, Language::En) => "The study has problems; see the details.",
+        (_, Language::Es) => "El estudio tiene problemas; consulte los detalles.",
+    }
+    .to_string();
+    let series_total: usize = study_reports.iter().map(|study| study.series.len()).sum();
+    let usable_series_total: usize = study_reports
+        .iter()
+        .flat_map(|study| &study.series)
+        .filter(|series| series.usable)
+        .count();
+    let unusable_series_total = series_total.saturating_sub(usable_series_total);
+    let image_file_count = study_reports.iter().map(|study| study.image_count).sum();
+    let dicomdir_missing_count = dicomdir_report.as_ref().map_or(0, |dir| dir.missing_count);
+    let dicomdir_unreferenced_count = dicomdir_report
+        .as_ref()
+        .map_or(0, |dir| dir.unreferenced_count);
+    if study_reports.is_empty() {
+        global_issues.push(Issue {
+            code: "no_dicom_images".to_string(),
+            severity: "warning".to_string(),
+            message: lang
+                .pick(
+                    "No se encontraron imágenes DICOM utilizables en la entrada.",
+                    "No usable DICOM images were found in the input.",
+                )
+                .to_string(),
+            count: None,
+        });
+    }
+    let source = if privacy.show_free_text {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    let input_kind = match media.kind {
+        InputKind::Folder => "folder",
+        InputKind::Zip => "zip",
+    };
+    let media_report = MediaReport {
+        kind: input_kind.to_string(),
+        file_count: media.files.len(),
+        dicomdir: dicomdir_report,
+        zip: zip_report,
+        problems: all_media_issues,
+    };
+    let disclaimer = disclaimers(lang, privacy.show_free_text);
+    let thumbnails_warning = disclaimer.thumbnails.clone();
+    let mut report = DoctorReport {
+        tool: "voxel-doctor".to_string(),
+        schema_version: 1,
+        language: lang.code().to_string(),
+        input: InputReport {
+            kind: input_kind.to_string(),
+            file_count: media.files.len(),
+            source,
+        },
+        completeness: "unknown".to_string(),
+        summary: SummaryReport {
+            status: status.to_string(),
+            headline,
+            study_count: study_reports.len(),
+            series_count: series_total,
+            image_file_count,
+            usable_series_count: usable_series_total,
+            unusable_series_count: unusable_series_total,
+            recommended_series: recommended_series.clone(),
+            non_dicom_count: non_dicom.len(),
+            dicomdir_missing_count,
+            dicomdir_unreferenced_count,
+        },
+        media: media_report,
+        non_dicom,
+        studies: study_reports,
+        issues: global_issues,
+        recommended_for_3d_series: recommended_series.clone(),
+        recommended_series,
+        request_text: String::new(),
+        thumbnails_warning,
+        disclaimers: disclaimer,
+    };
+    let extras: Vec<Issue> = report
+        .issues
+        .iter()
+        .filter(|issue| {
+            !report.media.problems.iter().any(|media_issue| {
+                media_issue.code == issue.code && media_issue.message == issue.message
+            })
+        })
+        .cloned()
+        .collect();
+    report.request_text = build_request_text(
+        lang,
+        &report.studies,
+        &report.media,
+        &extras,
+        &report.non_dicom,
+        report.media.dicomdir.as_ref(),
+    );
+    Ok(report)
+}

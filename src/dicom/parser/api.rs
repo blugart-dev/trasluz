@@ -22,11 +22,12 @@ use crate::dicom::deflate::{InflateLease, inflate_raw_with_progress, lock_inflat
 
 const DEFLATE_STOP_SENTINEL: &str = "\0voxel-deflate-early-stop";
 
-struct ParsedPart10<'a> {
-    transfer_syntax: TransferSyntax,
-    fields: RawFields,
-    dataset: Cow<'a, [u8]>,
-    _inflate_lease: Option<InflateLease>,
+pub(super) struct ParsedPart10<'a> {
+    pub(super) transfer_syntax: TransferSyntax,
+    pub(super) fields: RawFields,
+    pub(super) dataset: Cow<'a, [u8]>,
+    pub(super) dataset_start: usize,
+    pub(super) _inflate_lease: Option<InflateLease>,
 }
 
 struct DeflatedHeaderScanner {
@@ -260,7 +261,7 @@ fn scan_deflated_series_uid(input: &[u8], max_output: usize) -> Option<String> {
     }
 }
 
-fn parse_part10_fields<'a>(
+pub(super) fn parse_part10_fields<'a>(
     data: &'a [u8],
     memory_budget_bytes: usize,
 ) -> Result<ParsedPart10<'a>, Error> {
@@ -294,6 +295,7 @@ fn parse_part10_fields<'a>(
             transfer_syntax,
             fields,
             dataset: Cow::Owned(inflated),
+            dataset_start: 0,
             _inflate_lease: Some(lease),
         });
     }
@@ -302,6 +304,7 @@ fn parse_part10_fields<'a>(
         transfer_syntax,
         fields,
         dataset: Cow::Borrowed(data),
+        dataset_start: pos,
         _inflate_lease: None,
     })
 }
