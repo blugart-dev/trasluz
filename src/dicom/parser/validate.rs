@@ -216,8 +216,7 @@ pub(super) fn validate_image_fields(
     if is_color
         && matches!(
             transfer_syntax,
-            TransferSyntax::RleLossless
-                | TransferSyntax::JpegBaseline
+            TransferSyntax::JpegBaseline
                 | TransferSyntax::JpegExtended
                 | TransferSyntax::JpegLsLossless
                 | TransferSyntax::JpegLsNearLossless

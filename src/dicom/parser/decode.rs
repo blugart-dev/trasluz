@@ -10,7 +10,7 @@ use crate::dicom::jpeg_ls::{JpegLsInfo, decode_jpeg_ls_frames, decode_jpeg_ls_fr
 use crate::dicom::jpeg2000::{
     Jpeg2000Info, decode_jpeg2000_frames, decode_jpeg2000_frames_selected,
 };
-use crate::dicom::rle::{decode_rle_frames, decode_rle_frames_selected, decode_sample};
+use crate::dicom::rle::{RleInfo, decode_rle_frames, decode_rle_frames_selected, decode_sample};
 use crate::dicom::uncompressed_encap::{
     decode_uncompressed_encapsulated_frames, decode_uncompressed_encapsulated_selected,
 };
@@ -190,6 +190,47 @@ fn decode_color_rgb(frame: &[u8], validated: &ValidatedImage) -> Result<Vec<u8>,
     Ok(rgb)
 }
 
+/// What a lossless decoder gives for a colour image, in RGB. Its channels
+/// are always whole and interleaved, whatever the header says of how they
+/// would be without compression.
+fn decoded_to_rgb(validated: &ValidatedImage, samples: Vec<i32>) -> Result<Vec<i32>, Error> {
+    match validated.photometric {
+        PhotometricInterpretation::PaletteColor => {
+            let palette = validated
+                .palette_color
+                .as_ref()
+                .ok_or_else(|| parse_error("internal error: missing palette LUT"))?;
+            let channels = [&palette.red, &palette.green, &palette.blue];
+            Ok(samples
+                .into_iter()
+                .flat_map(|index| {
+                    channels.map(|channel| i32::from(palette_byte(channel, i64::from(index))))
+                })
+                .collect())
+        }
+        PhotometricInterpretation::YbrFull | PhotometricInterpretation::YbrFull422 => {
+            let mut samples = samples;
+            for pixel in samples.as_chunks_mut::<3>().0 {
+                let [y, cb, cr] = pixel.map(|value| value as u8);
+                *pixel = ybr_to_rgb(y, cb, cr).map(i32::from);
+            }
+            Ok(samples)
+        }
+        _ => Ok(samples),
+    }
+}
+
+fn rle_info(validated: &ValidatedImage) -> RleInfo {
+    RleInfo {
+        frames: validated.number_of_frames,
+        pixels: validated.samples_per_frame,
+        channels: validated.samples_per_pixel,
+        bits_allocated: validated.bits_allocated,
+        bits_stored: validated.bits_stored,
+        signed: validated.pixel_representation == 1,
+    }
+}
+
 fn decode_frame_bytes(
     frame_bytes: &[u8],
     validated: &ValidatedImage,
@@ -304,19 +345,11 @@ pub(super) fn decode_frames(validated: &ValidatedImage, data: &[u8]) -> Result<V
     let signed = validated.pixel_representation == 1;
     let frames: Vec<Frame> = match (validated.transfer_syntax, &validated.pixel_data) {
         (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
-            let decoded = decode_rle_frames(
-                validated.number_of_frames,
-                validated.samples_per_frame,
-                validated.bits_allocated,
-                validated.bits_stored,
-                signed,
-                bot,
-                fragments,
-            )?;
+            let decoded = decode_rle_frames(&rle_info(validated), bot, fragments)?;
             decoded
                 .into_iter()
-                .map(|samples| Frame { samples })
-                .collect()
+                .map(|samples| decoded_to_rgb(validated, samples).map(|samples| Frame { samples }))
+                .collect::<Result<Vec<_>, _>>()?
         }
         (
             TransferSyntax::JpegBaseline | TransferSyntax::JpegExtended,
@@ -454,11 +487,7 @@ pub(super) fn decode_selected_compact_frames(
     match (validated.transfer_syntax, &validated.pixel_data) {
         (TransferSyntax::RleLossless, PixelDataRaw::Encapsulated { bot, fragments }) => {
             decode_rle_frames_selected(
-                validated.number_of_frames,
-                validated.samples_per_frame,
-                validated.bits_allocated,
-                validated.bits_stored,
-                signed,
+                &rle_info(validated),
                 bot,
                 fragments,
                 requested,
@@ -467,7 +496,7 @@ pub(super) fn decode_selected_compact_frames(
                         parse_error("internal error: decoded RLE frame was not requested")
                     })?;
                     results[position] = Some(
-                        samples
+                        decoded_to_rgb(validated, samples)?
                             .into_iter()
                             .map(|value| pack_raw_sample(value, signed))
                             .collect(),

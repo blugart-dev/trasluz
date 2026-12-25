@@ -108,13 +108,21 @@ fn decode_packbits(segment: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn decode_rle_frame(
-    frame: &[u8],
-    samples_per_frame: usize,
-    bits_allocated: u16,
-    bits_stored: u16,
-    signed: bool,
-) -> Result<Vec<i32>, Error> {
+/// Image-level DICOM context needed while decoding RLE frames.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RleInfo {
+    pub frames: usize,
+    /// Pixels of a frame, whatever its channels.
+    pub pixels: usize,
+    /// 1, or 3 for colour.
+    pub channels: usize,
+    pub bits_allocated: u16,
+    pub bits_stored: u16,
+    pub signed: bool,
+}
+
+/// Samples of one frame, with its channels interleaved.
+fn decode_rle_frame(frame: &[u8], info: &RleInfo) -> Result<Vec<i32>, Error> {
     if frame.len() < RLE_HEADER_BYTES {
         return Err(rle_error(format!(
             "RLE frame is {} bytes, shorter than the required 64-byte header",
@@ -131,10 +139,16 @@ fn decode_rle_frame(
             "RLE frame header declares {declared_segments} segments; expected 1..={MAX_SEGMENTS}"
         )));
     }
-    let expected_segments = if bits_allocated == 8 { 1 } else { 2 };
+    let bytes_per_sample = match info.bits_allocated {
+        8 => 1,
+        16 => 2,
+        _ => return Err(rle_error("unsupported BitsAllocated for RLE")),
+    };
+    let expected_segments = bytes_per_sample * info.channels;
     if declared_segments != expected_segments {
         return Err(rle_error(format!(
-            "RLE frame declares {declared_segments} segment(s), expected {expected_segments} for grayscale BitsAllocated={bits_allocated}"
+            "RLE frame declares {declared_segments} segment(s), expected {expected_segments} for {} sample(s) per pixel and BitsAllocated={}",
+            info.channels, info.bits_allocated
         )));
     }
     let mut offsets = Vec::with_capacity(declared_segments);
@@ -159,44 +173,24 @@ fn decode_rle_frame(
         offsets.push(offset);
     }
 
-    let mut segments: Vec<Vec<u8>> = Vec::with_capacity(declared_segments);
-    for i in 0..declared_segments {
-        let start = offsets[i];
+    // Each segment holds one byte of one channel of all pixels, the most
+    // significant one first.
+    let mut raw = vec![0u16; info.pixels * info.channels];
+    for (i, &start) in offsets.iter().enumerate() {
         let end = offsets.get(i + 1).copied().unwrap_or(frame.len());
         let segment = frame
             .get(start..end)
             .ok_or_else(|| rle_error("RLE segment range is outside the frame"))?;
-        segments.push(decode_packbits(segment, samples_per_frame)?);
-    }
-
-    let mut samples = Vec::with_capacity(samples_per_frame);
-    match bits_allocated {
-        8 => {
-            let segment = &segments[0];
-            for &byte in segment.iter().take(samples_per_frame) {
-                samples.push(decode_sample(u32::from(byte), bits_stored, signed));
-            }
+        let bytes = decode_packbits(segment, info.pixels)?;
+        let channel = i / bytes_per_sample;
+        for (sample, byte) in raw[channel..].iter_mut().step_by(info.channels).zip(bytes) {
+            *sample = *sample << 8 | u16::from(byte);
         }
-        16 => {
-            let high_segment = &segments[0];
-            let low_segment = &segments[1];
-            for (&high, &low) in high_segment
-                .iter()
-                .zip(low_segment.iter())
-                .take(samples_per_frame)
-            {
-                let raw = (u32::from(high) << 8) | u32::from(low);
-                samples.push(decode_sample(raw, bits_stored, signed));
-            }
-        }
-        _ => return Err(rle_error("unsupported BitsAllocated for RLE")),
     }
-    if samples.len() != samples_per_frame {
-        return Err(rle_error(
-            "RLE segment decoded sample count does not match the expected frame size",
-        ));
-    }
-    Ok(samples)
+    Ok(raw
+        .into_iter()
+        .map(|sample| decode_sample(u32::from(sample), info.bits_stored, info.signed))
+        .collect())
 }
 
 fn group_fragments<'a>(
@@ -286,68 +280,39 @@ fn group_fragments<'a>(
     Ok(grouped)
 }
 
+fn decode_grouped_frame(
+    grouped: &[Vec<&[u8]>],
+    index: usize,
+    info: &RleInfo,
+) -> Result<Vec<i32>, Error> {
+    let parts = grouped.get(index).ok_or_else(|| {
+        rle_error(format!(
+            "RLE frame index {index} is out of range 0..{}",
+            info.frames
+        ))
+    })?;
+    decode_rle_frame(&parts.concat(), info).map_err(|err| {
+        if info.frames > 1 {
+            Error::Parse(format!("RLE frame {index}: {err}"))
+        } else {
+            err
+        }
+    })
+}
+
 pub(crate) fn decode_rle_frames(
-    frames: usize,
-    samples_per_frame: usize,
-    bits_allocated: u16,
-    bits_stored: u16,
-    signed: bool,
+    info: &RleInfo,
     bot: &[u8],
     fragments: &[EncapsulatedFragment],
 ) -> Result<Vec<Vec<i32>>, Error> {
-    let grouped = group_fragments(frames, bot, fragments)?;
-    let mut decoded = Vec::with_capacity(frames);
-    for (frame_index, parts) in grouped.iter().enumerate() {
-        let samples = decode_rle_grouped_frame(
-            parts,
-            samples_per_frame,
-            bits_allocated,
-            bits_stored,
-            signed,
-        )
-        .map_err(|err| {
-            if frames > 1 {
-                Error::Parse(format!("RLE frame {frame_index}: {err}"))
-            } else {
-                err
-            }
-        })?;
-        decoded.push(samples);
-    }
-    Ok(decoded)
+    let grouped = group_fragments(info.frames, bot, fragments)?;
+    (0..info.frames)
+        .map(|index| decode_grouped_frame(&grouped, index, info))
+        .collect()
 }
 
-fn decode_rle_grouped_frame(
-    parts: &[&[u8]],
-    samples_per_frame: usize,
-    bits_allocated: u16,
-    bits_stored: u16,
-    signed: bool,
-) -> Result<Vec<i32>, Error> {
-    let total_len = parts.iter().try_fold(0usize, |acc, part| {
-        acc.checked_add(part.len())
-            .ok_or_else(|| rle_error("RLE frame fragment length overflow"))
-    })?;
-    let mut frame = Vec::with_capacity(total_len);
-    for part in parts {
-        frame.extend_from_slice(part);
-    }
-    decode_rle_frame(
-        &frame,
-        samples_per_frame,
-        bits_allocated,
-        bits_stored,
-        signed,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_rle_frames_selected<F>(
-    frames: usize,
-    samples_per_frame: usize,
-    bits_allocated: u16,
-    bits_stored: u16,
-    signed: bool,
+    info: &RleInfo,
     bot: &[u8],
     fragments: &[EncapsulatedFragment],
     requested: &[usize],
@@ -356,28 +321,9 @@ pub(crate) fn decode_rle_frames_selected<F>(
 where
     F: FnMut(usize, Vec<i32>) -> Result<(), Error>,
 {
-    let grouped = group_fragments(frames, bot, fragments)?;
-    for &frame_index in requested {
-        let parts = grouped.get(frame_index).ok_or_else(|| {
-            rle_error(format!(
-                "RLE frame index {frame_index} is out of range 0..{frames}"
-            ))
-        })?;
-        let samples = decode_rle_grouped_frame(
-            parts,
-            samples_per_frame,
-            bits_allocated,
-            bits_stored,
-            signed,
-        )
-        .map_err(|err| {
-            if frames > 1 {
-                Error::Parse(format!("RLE frame {frame_index}: {err}"))
-            } else {
-                err
-            }
-        })?;
-        emit(frame_index, samples)?;
+    let grouped = group_fragments(info.frames, bot, fragments)?;
+    for &index in requested {
+        emit(index, decode_grouped_frame(&grouped, index, info)?)?;
     }
     Ok(())
 }

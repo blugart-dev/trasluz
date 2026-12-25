@@ -293,7 +293,7 @@ fn us_elem(syntax: TestSyntax, tag: Tag, value: u16) -> Vec<u8> {
     elem_for(syntax, tag, "US", &value.to_le_bytes())
 }
 
-fn packbits_encode(input: &[u8]) -> Vec<u8> {
+pub fn packbits_encode(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut literals: Vec<u8> = Vec::new();
     let mut i = 0usize;
