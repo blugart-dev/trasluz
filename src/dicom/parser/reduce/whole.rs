@@ -4,6 +4,7 @@
 //! those before it.
 
 use crate::dicom::parser::api::part10_syntax;
+use crate::dicom::parser::types::TransferSyntax;
 
 use super::*;
 
