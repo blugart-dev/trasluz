@@ -50,6 +50,8 @@ pub(super) const TAG_ROWS: Tag = (0x0028, 0x0010);
 pub(super) const TAG_COLS: Tag = (0x0028, 0x0011);
 pub(super) const TAG_PHOTOMETRIC_INTERPRETATION: Tag = (0x0028, 0x0004);
 pub(super) const TAG_PIXEL_SPACING: Tag = (0x0028, 0x0030);
+pub(super) const TAG_IMAGER_PIXEL_SPACING: Tag = (0x0018, 0x1164);
+pub(super) const TAG_PIXEL_ASPECT_RATIO: Tag = (0x0028, 0x0034);
 pub(super) const TAG_BITS_ALLOCATED: Tag = (0x0028, 0x0100);
 pub(super) const TAG_BITS_STORED: Tag = (0x0028, 0x0101);
 pub(super) const TAG_HIGH_BIT: Tag = (0x0028, 0x0102);
@@ -146,6 +148,8 @@ pub(super) const fn largest_value(tag: Tag) -> Option<usize> {
         | TAG_NUMBER_OF_FRAMES
         | TAG_PHOTOMETRIC_INTERPRETATION
         | TAG_PIXEL_SPACING
+        | TAG_IMAGER_PIXEL_SPACING
+        | TAG_PIXEL_ASPECT_RATIO
         | TAG_IPP
         | TAG_IOP
         | TAG_RESCALE_SLOPE

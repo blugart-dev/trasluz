@@ -113,10 +113,7 @@ fn encode(image: &DicomImage, frame: usize, samples: &[u16], measurable: bool) -
     let (slope, intercept) = metadata.map_or((1.0, 0.0), |frame| {
         (frame.rescale_slope, frame.rescale_intercept)
     });
-    let scale = metadata
-        .filter(|_| image.has_geometry)
-        .map(|frame| frame.pixel_spacing_mm);
-    let [row_mm, col_mm] = scale.unwrap_or([1.0, 1.0]).map(|mm| mm * factor as f64);
+    let [row_mm, col_mm] = image.pixel_shape(frame).map(|mm| mm * factor as f64);
     let (low, high) = window_of(image, frame, samples);
     let yes = |yes: bool| f64::from(u8::from(yes));
     let head = [
@@ -131,7 +128,7 @@ fn encode(image: &DicomImage, frame: usize, samples: &[u16], measurable: bool) -
         high,
         row_mm,
         col_mm,
-        yes(measurable && scale.is_some()),
+        yes(measurable && image.has_geometry),
     ];
     let pixels = width * height;
     let bytes = if channels == 1 {

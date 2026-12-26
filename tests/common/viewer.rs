@@ -9,6 +9,10 @@ use std::time::Duration;
 use trasluz::doctor::{DoctorOptions, Language};
 use trasluz::viewer::Viewer;
 
+use super::color::ColorSpec;
+use super::doctor::*;
+use super::*;
+
 pub struct Answer {
     /// 0 if the connection was closed without a word.
     pub status: u16,
@@ -195,4 +199,31 @@ impl Picture {
         assert_eq!(picture.samples.len(), expected);
         picture
     }
+}
+
+pub const STUDY: &str = "1.2.3.950";
+
+pub fn image(series: &str, slice: usize) -> ImageSpec {
+    let pixels = (0..48).map(|p| slice as i32 * 100 + p).collect();
+    let mut spec = ImageSpec::new(&format!("{STUDY}.{series}"), 6, 8, pixels);
+    spec.spacing = [0.5, 0.25];
+    spec.intercept = -1000.0;
+    spec.ipp = [0.0, 0.0, slice as f64];
+    spec.instance_number = slice as i32 + 1;
+    tag_study_and_identity(&mut spec, STUDY, "ORIGINAL\\PRIMARY", "SECRET^NAME", "ID");
+    spec
+}
+
+pub fn without_position(spec: &ImageSpec) -> Vec<u8> {
+    let removed = [TAG_IPP, TAG_IOP, TAG_PIXEL_SPACING].map(|tag| (tag, Vec::new()));
+    image_bytes_with_tag_replacements(spec, &removed)
+}
+
+pub fn cine(frames: usize) -> ColorSpec {
+    let pixels = (0..frames)
+        .flat_map(|frame| (0..12).map(move |byte| (frame * 20 + byte) as u8))
+        .collect();
+    let mut spec = ColorSpec::new(2, 2, pixels);
+    spec.frames = frames;
+    spec
 }

@@ -57,9 +57,7 @@ fn shrink(image: &DicomImage, frame: usize, samples: &[u16], max_side: usize) ->
     let (slope, intercept) = metadata.map_or((1.0, 0.0), |frame| {
         (frame.rescale_slope, frame.rescale_intercept)
     });
-    let [row_mm, col_mm] = metadata
-        .filter(|_| image.has_geometry)
-        .map_or([1.0, 1.0], |frame| frame.pixel_spacing_mm);
+    let [row_mm, col_mm] = image.pixel_shape(frame);
     let (width_mm, height_mm) = (cols as f64 * col_mm, rows as f64 * row_mm);
     // Never enlarge, and keep absurd spacings from giving empty previews.
     let scale = (max_side as f64 / width_mm.max(height_mm)).min(1.0 / col_mm.min(row_mm));

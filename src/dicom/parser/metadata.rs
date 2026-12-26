@@ -190,7 +190,7 @@ pub(super) fn frame_metadata_from_group(
     };
     let pixel_spacing_mm = match fg.pixel_spacing {
         Some(spacing) => spacing,
-        None if allow_missing_geometry => [1.0, 1.0],
+        None if allow_missing_geometry => fg.pixel_shape.unwrap_or([1.0, 1.0]),
         None => {
             return Err(parse_error(format!(
                 "missing PixelSpacing (0028,0030){location}"

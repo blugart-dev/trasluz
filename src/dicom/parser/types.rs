@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::limits::shortened;
 
 use super::charset::CharacterSet;
+use super::primitives::is_pixel_shape;
 use super::tags::ByteOrder;
 use super::tags::Tag;
 
@@ -407,6 +408,16 @@ impl DicomImage {
             .fold(palette, usize::saturating_add)
     }
 
+    /// Height and width of the pixels of a frame, to draw them with their
+    /// proportion. They are millimetres in the body only if `has_geometry`.
+    pub(crate) fn pixel_shape(&self, frame: usize) -> [f64; 2] {
+        self.frame_metadata
+            .get(frame)
+            .map(|frame| frame.pixel_spacing_mm)
+            .filter(|shape| self.has_geometry || is_pixel_shape(*shape))
+            .unwrap_or([1.0, 1.0])
+    }
+
     /// Bits of each colour channel. Palettes always give 8.
     pub(crate) fn color_bits(&self) -> u16 {
         match self.photometric_interpretation {
@@ -487,6 +498,9 @@ pub(super) struct RawFields {
 #[derive(Debug, Clone, Default)]
 pub(super) struct FunctionalGroup {
     pub(super) pixel_spacing: Option<[f64; 2]>,
+    /// Height and width of the pixels when there is no `pixel_spacing`. Only
+    /// their proportion counts.
+    pub(super) pixel_shape: Option<[f64; 2]>,
     pub(super) image_position: Option<[f64; 3]>,
     pub(super) image_orientation: Option<[f64; 6]>,
     pub(super) rescale_slope: Option<f64>,

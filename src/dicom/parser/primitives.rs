@@ -241,6 +241,20 @@ pub(super) fn decode_ds_list(
     Ok(values)
 }
 
+/// Height and width of the pixels, or `None` if they say nothing useful.
+pub(super) fn decode_pixel_shape(value: &[u8], name: &str) -> Result<Option<[f64; 2]>, Error> {
+    if is_blank(value) {
+        return Ok(None);
+    }
+    let values = decode_ds_list(value, 2, name)?;
+    Ok(Some([values[0], values[1]]).filter(|shape| is_pixel_shape(*shape)))
+}
+
+/// Whether an image with such pixels could be seen on a screen.
+pub(super) fn is_pixel_shape([height, width]: [f64; 2]) -> bool {
+    height > 0.0 && width > 0.0 && (0.01..=100.0).contains(&(height / width))
+}
+
 /// An element without a value says the same as an absent one.
 pub(super) fn is_blank(value: &[u8]) -> bool {
     value

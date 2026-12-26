@@ -331,6 +331,20 @@ pub(super) fn parse_defined_element(
                 "PixelSpacing",
             )?;
         }
+        // In order of preference, as tags are in order.
+        TAG_IMAGER_PIXEL_SPACING | TAG_PIXEL_ASPECT_RATIO => {
+            match expect_vr(header, &[*b"DS", *b"IS"])
+                .and_then(|()| decode_pixel_shape(value, "PixelAspectRatio"))
+            {
+                Ok(shape) => {
+                    let known = &mut fields.top_descriptors.pixel_shape;
+                    *known = known.or(shape);
+                }
+                Err(err) => fields
+                    .warnings
+                    .push(optional_warning("PixelAspectRatio", &err)),
+            }
+        }
         TAG_IPP => {
             expect_vr(header, &[*b"DS"])?;
             if is_blank(value) {

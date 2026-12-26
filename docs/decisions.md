@@ -662,6 +662,10 @@ by topic rather than by chronology.
   only one, and to be of a scanner that reconstructs planes in the patient.
   `PixelSpacing` in a radiograph may be that of the detector, larger than
   the body by an unknown amount. When in doubt, it cannot be measured.
+- Pixels are drawn with their proportion in every image, also in the previews of
+  the report: from `PixelSpacing`, `ImagerPixelSpacing` or `PixelAspectRatio`,
+  in that order. Without a position it is only a proportion, and nothing can be
+  measured. One of over 100 to 1 is ignored.
 - The same window for all the slices of a stack, taken from the first one that
   is shown: if each had its own, the brightness would jump. One each for loose
   images.
