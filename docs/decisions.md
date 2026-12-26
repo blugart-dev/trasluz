@@ -650,6 +650,20 @@ by topic rather than by chronology.
 - Whose the image is goes in a bar next to it, inside what fills the screen, with
   one of four colours that no verdict has. The list of series says it too, as a
   closed list does not show its groups.
+- The image and everything used with it fit the window without scrolling: laptops
+  with the bars of the browser and tablets. On a window wider than tall the
+  controls go on the right, as height is what is missing. There the image has a
+  fixed place and the texts share what is left, each with its own scroll. On a
+  tall one the image takes the height that is left, and the help begins below.
+  On a short or small one the page scrolls; if it is wide, the image stays.
+- What is wrong with the chosen series is next to the list and never without
+  height, also in full screen. The help is what gives way.
+- The distance is written on the image, next to the line: who measures looks
+  there. It goes above the line, or where it fits whole and off it, and further
+  from a finger, which would cover it. How to measure is said over the image until
+  there is a line.
+- A press that does not move measures nothing and keeps the line there was, and so
+  does a second finger. A line belongs to one image.
 - Zoom is a size and a place of the picture, never a change of its pixels. Points
   are measured from where the browser says that the picture is, so the scale is
   the same at any zoom, and a line stays on its two points. A pointer that leaves
@@ -657,7 +671,9 @@ by topic rather than by chronology.
   times, or to 4 points of the screen for each one of the image.
 - The wheel alone always changes the image, also when it is enlarged: with Ctrl it
   is the zoom, as in maps. Dragging moves an enlarged image, as there it is what a
-  hand expects. The page takes for itself the gestures on the image; outside it,
+  hand expects. Shift and the arrows do it without a mouse, and while measuring.
+  After choosing a series or moving a slider with the mouse, the keys are for the
+  images again; with the keyboard they stay where they were. The page takes for itself the gestures on the image; outside it,
   those of the browser make the whole page larger.
 - A page in the browser and not a window of its own: no dependencies, and the
   same on the three systems. It is served and not written in a file because a
@@ -722,7 +738,8 @@ by topic rather than by chronology.
   find it when coming back from the report. Nothing else is kept.
 - The page is tested by Node with a small imitation of a browser, in
   `tests/viewer_page.mjs`: no dependencies, and the runners of the CI have it.
-  It does not test how the page looks.
+  It does not test how the page looks. Buttons without effect are `aria-disabled`
+  and not `disabled`: some browsers send the keys of a disabled one nowhere.
 
 ## MCP server
 
@@ -814,8 +831,7 @@ by topic rather than by chronology.
 
 - Not a medical device; no clinical validation or coverage-guided fuzzing.
 - The viewer reduces images over 4096 pixels per side, shows no annotations or
-  shutters, and measures and moves an enlarged image only with a pointer, not with
-  the keyboard.
+  shutters, and measures only with a pointer, not with the keyboard.
 - No DICOM networking or transfer syntaxes beyond those listed above. The
   doctor reads a DICOMDIR index only to audit referenced/missing/unreferenced
   media files; selected-series commands and MCP tools do not use DICOMDIR for

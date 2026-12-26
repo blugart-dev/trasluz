@@ -46,7 +46,8 @@ fn study() -> TempDir {
     let aspect = explicit_elem((0x0028, 0x0034), "IS", b"2\\1");
     ultrasound.extra.push(aspect);
     dir.write("US", &ultrasound.bytes());
-    for slice in 0..3 {
+    // One is missing, and the page says so of this series only.
+    for slice in [0, 1, 2, 3, 5, 6, 7] {
         let mut other = image("3", slice);
         other.modality = "MR".to_string();
         other.extra_elements.clear();

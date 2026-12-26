@@ -186,32 +186,34 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p id=\"links\"><a href=\"report\">{to_report}</a> {close}</p>
 </header>
 <p id=\"closed\" role=\"status\">{closed}</p>
-<main>
+<main id=\"frame\">
 {verdict}
 <p id=\"choice\"><label for=\"series\">{series_label}</label> <select id=\"series\">{series}</select></p>
-<div id=\"frame\">
+<div id=\"notes\">{notes}</div>
+<div id=\"screen\">
 <p id=\"whose\" class=\"whose\"></p>
 <div id=\"stage\">
 <canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
 <svg id=\"ruler\" aria-hidden=\"true\"><line class=\"under\"/><line/></svg>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"loading\" role=\"status\">{loading}</p>
+<p class=\"hint\" id=\"how-to-measure\" role=\"status\" hidden>{how_to_measure}</p>
+<p class=\"hint\" id=\"cannot-measure\" role=\"status\" hidden>{cannot_measure}</p>
+<p id=\"distance\" role=\"status\"></p>
 </div>
 <div id=\"slices\">{previous}<input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\">{next}<output id=\"where\" for=\"slice\"></output></div>
-<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
+</div>
 <div id=\"tools\">
+<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{measure}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
+<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}</span>{reset}</div>
 <div class=\"pair\">{brightness}</div>
 <div class=\"pair\">{contrast}</div>
-<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}</span>{reset}{measure}</div>
 </div>
-<p id=\"distance\" role=\"status\"></p>
 <p id=\"reminder\">{not_a_device}</p>
-</div>
-<div id=\"notes\">{notes}</div>
-<p class=\"help\">{how_to_move}</p>
+<div id=\"more\">
+<p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
 <p class=\"help\">{how_to_zoom}</p>
-<p class=\"help\" id=\"how-to-measure\" hidden>{how_to_measure}</p>
-<p class=\"help\" id=\"cannot-measure\" hidden>{cannot_measure}</p>
+</div>
 </main>
 </body>
 </html>

@@ -34,8 +34,12 @@ class Element {
     for (const [, name] of written.matchAll(/data-(\w+)/g)) this.dataset[name] = this.attributes["data-" + name] ?? "";
     this.text = this.attributes.value ?? "";
     this.clientWidth = STAGE.width;
-    this.clientHeight = STAGE.height;
+    this.clientHeight = this.scrollHeight = STAGE.height;
+    // Of the reading of a distance.
+    this.offsetWidth = 92;
+    this.offsetHeight = 31;
   }
+  blur() { this.blurred = true; }
   get value() { return this.text; }
   set value(value) { this.text = String(value); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
@@ -51,6 +55,7 @@ class Element {
   matches(list) {
     return list.split(/,\s*/).some((one) => one === "#" + this.attributes.id || one === this.tag);
   }
+  closest(list) { return this.matches(list) ? this : null; }
   setPointerCapture() {}
   getBoundingClientRect() {
     if (this.attributes.id !== "picture") return { ...STAGE };
@@ -102,6 +107,7 @@ class Page {
         document.fire("fullscreenchange");
       };
     }
+    const page = this;
     const world = this.world = vm.createContext({
       document, console, Number, Math,
       location: { hash, pathname: new URL(address).pathname },
@@ -115,7 +121,7 @@ class Page {
       setInterval() {},
       setTimeout: (what, ms) => { this.waits.push(ms); return this.later(what, ms / 100); },
       clearTimeout: (timer) => { if (timer && !timer.done) { clearTimeout(timer.id); this.finish(timer); } },
-      ResizeObserver: class { observe() {} },
+      ResizeObserver: class { constructor(what) { page.resized = what; } observe() {} },
       fetch: (route) => this.fetch(route),
     });
     world.window = world;
@@ -165,7 +171,7 @@ class Page {
     for (let i = 0; i < this.pixels.length; i += 4) sum += this.pixels[i];
     return sum / (this.pixels.length / 4);
   }
-  key(name, target = this.root) { return this.window.fire("keydown", { key: name, target }); }
+  key(name, target = this.root, more = {}) { return this.window.fire("keydown", { key: name, target, ...more }); }
   click(id) { this.$(id).fire("click"); }
   async slide(id, value) {
     this.$(id).value = value;
@@ -199,6 +205,13 @@ class Page {
     const { x1, y1, x2, y2 } = this.$("ruler").children[1].attributes;
     return [[x1, y1], [x2, y2]].map(([x, y]) => ({ clientX: STAGE.left + Number(x), clientY: STAGE.top + Number(y) }));
   }
+  // Where the reading is, in points of the stage.
+  get reading() {
+    const out = this.$("distance"), left = parseFloat(out.style.left), top = parseFloat(out.style.top);
+    return { left, top, right: left + out.offsetWidth, bottom: top + out.offsetHeight };
+  }
+  off(id) { return this.$(id).attributes["aria-disabled"] === "true"; }
+
   // An enlarged image leaves no gap, and one that fits is in the middle.
   tidy() {
     const { box } = this;
@@ -333,7 +346,7 @@ const checks = {
     const most = page.zoom;
     page.wheel(-100, { ...spot, ctrlKey: true });
     assert(most >= 7.9 && Math.abs(page.zoom - most) < 1e-9, "without end: " + page.zoom);
-    assert.equal(page.$("zoom-in").disabled, true);
+    assert(page.off("zoom-in") && !page.off("zoom-out"));
     page.tidy();
     for (let i = 0; i < 60; i++) { page.wheel(100, { ...spot, ctrlKey: true }); page.tidy(); }
     assert(Math.abs(page.zoom - 1) < 1e-9);
@@ -342,11 +355,12 @@ const checks = {
     for (const back of [() => page.click("whole"), () => page.key("0"), () => page.stage.fire("dblclick", spot)]) {
       page.key("+"); page.key("=");
       assert(page.zoom > 2);
-      assert(page.stage.classList.has("zoomed") && !page.$("whole").disabled);
+      assert(page.stage.classList.has("zoomed") && !page.off("whole"));
       assert.equal(page.$("zoom").textContent, "×2,3");
       back();
       assert(Math.abs(page.zoom - 1) < 1e-9 && !page.stage.classList.has("zoomed"));
       assert.equal(page.$("zoom").textContent, "×1");
+      assert(page.off("whole") && page.off("zoom-out") && !page.off("zoom-in"));
       page.tidy();
     }
     page.stage.fire("dblclick", spot);
@@ -462,8 +476,8 @@ const checks = {
     assert(page.$("frame").classList.has("full"));
     page.click("full");
     assert(!page.$("frame").classList.has("full"));
-    const inside = html.slice(html.indexOf('id="frame"'), html.indexOf('id="notes"'));
-    for (const id of ["whose", "stage", "slice", "zoom-in", "whole", "full", "measure", "distance"]) {
+    const inside = html.slice(html.indexOf('id="frame"'), html.indexOf('id="more"'));
+    for (const id of ["series", "notes", "whose", "stage", "slice", "zoom-in", "whole", "full", "measure", "distance"]) {
       assert(inside.includes(`id="${id}"`), id);
     }
     const without = new Page("", new Map(), false);
@@ -476,7 +490,7 @@ const checks = {
   async "it says whose each image is"() {
     const page = new Page();
     await page.settle();
-    const seen = new Map();
+    const seen = new Map(), warned = [];
     for (const { value } of page.series.options) {
       await page.choose(value);
       const whose = page.$("whose"), number = page.option.dataset.patient;
@@ -485,8 +499,12 @@ const checks = {
       assert(!whose.className.includes("alone"));
       assert(whose.className.includes("whose p" + number), whose.className);
       if (whose.textContent.startsWith("Paciente ")) seen.set(parseInt(whose.textContent.slice(9)), whose.className);
-      for (const notes of page.$("notes").children) assert.equal(notes.hidden, notes.dataset.series !== value);
+      const { hidden, children } = page.$("notes");
+      for (const notes of children) assert.equal(notes.hidden, notes.dataset.series !== value);
+      assert.equal(hidden, !children.some((notes) => notes.dataset.series === value));
+      warned.push(hidden);
     }
+    assert(warned.includes(true) && warned.includes(false), "nothing to say of any series, or of all: " + warned);
     assert.deepEqual([...seen.keys()].slice(0, 2).sort(), [1, 2]);
     assert.notEqual(seen.get(1), seen.get(2));
     assert(!html.includes("SOMEONE") && !html.includes("SECRET"));
@@ -602,10 +620,15 @@ const checks = {
         page.drag(page.middle, { clientX: STAGE.left + STAGE.width + 500, clientY: page.middle.clientY });
         const edge = page.under({ clientX: Math.min(STAGE.left + STAGE.width, page.box.left + page.box.width), clientY: page.middle.clientY });
         assert.equal(out.textContent, text(start, edge));
-        // A second finger is for the zoom: nothing is measured.
+        // A second finger is for the zoom: what was measured stays.
+        const was = out.textContent, { clientX, clientY } = page.middle;
         page.stage.fire("pointerdown", { ...page.middle, pointerId: 1 });
+        page.stage.fire("pointermove", { clientX: clientX - 40, clientY, pointerId: 1 });
+        assert.notEqual(out.textContent, was);
         page.stage.fire("pointerdown", { ...page.middle, pointerId: 2 });
-        assert.equal(out.textContent, "");
+        assert.equal(out.textContent, was);
+        page.stage.fire("pointermove", { clientX: clientX + 9, clientY, pointerId: 2 });
+        assert.equal(out.textContent, was);
         page.stage.fire("pointerup", { pointerId: 1 });
         page.stage.fire("pointerup", { pointerId: 2 });
       }
@@ -633,14 +656,229 @@ const checks = {
         const mm = Math.hypot(image.width / 2 * image.col, image.height / 2 * image.row);
         assert.equal(out.textContent, "≈ " + mm.toLocaleString(page.root.lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm");
         assert.equal(page.where, place, "measuring does not move");
+        assert.equal(page.$("how-to-measure").hidden, true, "it would cover what is measured");
         page.key("ArrowUp");
         assert.equal(out.textContent, "");
+        await page.settle();
+        assert.equal(page.$("how-to-measure").hidden, false);
       }
       drawn.push(image.measurable);
       page.click("measure");
       await page.settle();
     }
     assert(drawn.includes(1) && drawn.includes(0));
+  },
+
+  // Who measures looks at the line: the result is there, whatever the window
+  // shows of the rest of the page.
+  async "the reading is next to the line, off it and in sight"() {
+    const inside = html.slice(html.indexOf('id="stage"'), html.indexOf('id="slices"'));
+    for (const id of ["distance", "how-to-measure", "cannot-measure"]) assert(inside.includes(`id="${id}"`), id);
+    const page = new Page();
+    await page.settle();
+    page.click("measure");
+    const { width, height } = STAGE;
+    // How far a point is from a rectangle, and the nearest of a line to it.
+    const away = (box, x, y) => Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
+    const apart = (box, [a, b]) => {
+      let least = Infinity;
+      for (let i = 0; i <= 400; i++) {
+        const [x, y] = [0, 1].map((side) => a[side] + (b[side] - a[side]) * i / 400);
+        least = Math.min(least, away(box, x, y));
+      }
+      return least;
+    };
+    const places = [0.001, 0.08, 0.3, 0.5, 0.77, 0.92, 0.999];
+    let lines = 0;
+    for (const pointerType of ["mouse", "touch"]) {
+      for (const [x1, y1] of places.flatMap((x) => places.map((y) => [x, y]))) {
+        for (const [x2, y2] of places.flatMap((x) => places.map((y) => [x, y]))) {
+          // On the image, which leaves black at its sides.
+          const at = ([x, y]) => page.over([x, y]);
+          const from = at([x1, y1]), to = at([x2, y2]);
+          if (Math.hypot(from.clientX - to.clientX, from.clientY - to.clientY) < 5) continue;
+          page.drag(from, to, { pointerType });
+          const ends = page.line.map(({ clientX, clientY }) => [clientX - STAGE.left, clientY - STAGE.top]);
+          const box = page.reading, name = `${pointerType} ${JSON.stringify(ends)} ${JSON.stringify(box)}`;
+          assert(box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height, "out of sight: " + name);
+          const gap = apart(box, ends);
+          assert(gap >= 5, "on the line: " + name);
+          assert(gap <= 70, "far from the line: " + name);
+          // The hand must not be on it.
+          if (pointerType === "touch") assert(away(box, ...ends[1]) >= 25, "under the finger: " + name);
+          lines++;
+        }
+      }
+    }
+    assert(lines > 4000, "lines: " + lines);
+    // A line that goes out of the window still says how long it is.
+    page.drag(page.over([0.1, 0.1]), page.over([0.9, 0.9]));
+    for (const spot of [[0.1, 0.1], [0.9, 0.9], [0.5, 0.5], [0.9, 0.1], [0.05, 0.95]]) {
+      page.key("0");
+      for (let i = 0; i < 6; i++) {
+        page.wheel(-100, { ctrlKey: true, ...page.over(spot) });
+        const box = page.reading;
+        assert(box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height, JSON.stringify(box));
+      }
+    }
+  },
+
+  // "≈ 0,0 mm" is nobody's answer, and it took away the good one.
+  async "a click without dragging measures nothing"() {
+    const page = new Page();
+    await page.settle();
+    const out = page.$("distance"), spot = page.middle;
+    page.click("measure");
+    page.stage.fire("pointerdown", spot);
+    assert.equal(out.textContent, "");
+    page.stage.fire("pointermove", { clientX: spot.clientX + 1, clientY: spot.clientY + 1 });
+    page.stage.fire("pointerup", spot);
+    assert.equal(out.textContent, "");
+    assert.equal(page.$("how-to-measure").hidden, false);
+    page.drag(spot, { clientX: spot.clientX + 90, clientY: spot.clientY });
+    const said = out.textContent, { line } = page;
+    assert(said.startsWith("≈ "));
+    page.drag(spot, spot);
+    assert.equal(out.textContent, said);
+    assert.deepEqual(page.line, line);
+    // Nor does a hand that was measuring go on in another image.
+    page.stage.fire("pointerdown", spot);
+    page.key("ArrowUp");
+    await page.settle();
+    page.stage.fire("pointermove", { clientX: spot.clientX + 90, clientY: spot.clientY });
+    assert.equal(out.textContent, "");
+    page.stage.fire("pointerup", spot);
+  },
+
+  async "a button that would do nothing says so"() {
+    const page = new Page();
+    await page.settle();
+    assert(!page.off("previous") && !page.off("next"));
+    page.key("Home"); assert(page.off("previous") && !page.off("next"));
+    page.key("End"); assert(!page.off("previous") && page.off("next"));
+    page.key("ArrowUp"); assert(!page.off("previous") && !page.off("next"));
+    let alone = 0;
+    for (const { value } of page.series.options) {
+      await page.choose(value);
+      const one = page.count === 1;
+      assert.equal(page.$("slices").hidden, one);
+      assert.equal(page.$("how-to-move").hidden, one);
+      alone += one;
+    }
+    assert(alone > 0 && alone < page.series.options.length);
+  },
+
+  // The arrows would go on changing the series, and not the image.
+  async "after choosing a series with the mouse the keys are for the images"() {
+    const page = new Page();
+    await page.settle();
+    const [first, second] = page.series.options.map((option) => option.value);
+    page.series.fire("pointerdown");
+    await page.choose(second);
+    assert(page.series.blurred);
+    // With the keyboard, who chooses stays there.
+    page.series.blurred = false;
+    page.series.fire("keydown", { key: "ArrowUp" });
+    await page.choose(first);
+    assert(!page.series.blurred);
+    // A text that does not fit is read with the arrows.
+    const { at } = page, more = page.$("more");
+    assert(page.key("ArrowDown", more).prevented);
+    assert.equal(page.at, at + 1);
+    more.scrollHeight = more.clientHeight + 50;
+    assert(!page.key("ArrowDown", more).prevented);
+    assert.equal(page.at, at + 1);
+  },
+
+  // Who has no mouse, and who measures and cannot drag.
+  async "Shift and the arrows move a large image"() {
+    const page = new Page();
+    await page.settle();
+    const { at } = page, shift = { shiftKey: true };
+    for (let i = 0; i < 4; i++) page.key("+");
+    for (const [name, side, sign] of [["ArrowRight", "left", -1], ["ArrowLeft", "left", 1], ["ArrowDown", "top", -1], ["ArrowUp", "top", 1]]) {
+      const before = page.box;
+      assert(page.key(name, page.root, shift).prevented);
+      assert(sign * (page.box[side] - before[side]) > 20, name);
+      assert.equal(page.box[side === "left" ? "top" : "left"], before[side === "left" ? "top" : "left"]);
+    }
+    for (let i = 0; i < 90; i++) page.key("ArrowRight", page.root, shift);
+    page.tidy();
+    assert(Math.abs(page.box.left + page.box.width - STAGE.left - STAGE.width) < 0.01, "not as far as the edge");
+    assert.equal(page.at, at);
+    page.key("0");
+    page.key("ArrowDown", page.root, shift);
+    assert.equal(page.at, at + 1, "there is nothing to move");
+  },
+
+  async "after using a slider with the mouse the keys are for the images"() {
+    const page = new Page();
+    await page.settle();
+    for (const id of ["brightness", "contrast"]) {
+      const slider = page.$(id);
+      slider.fire("pointerdown");
+      slider.fire("change");
+      assert(slider.blurred, id);
+      slider.blurred = false;
+      slider.fire("keydown", { key: "ArrowUp" });
+      slider.fire("change");
+      assert(!slider.blurred, id + " with the keyboard");
+    }
+  },
+
+  async "keys that would do nothing are for the browser"() {
+    const page = new Page();
+    await page.settle();
+    const alone = page.series.options.find((option) => option.dataset.count === "1");
+    await page.choose(alone.value);
+    for (const name of ["ArrowDown", "PageDown", "End"]) assert(!page.key(name).prevented, name);
+  },
+
+  async "a hand that is early to measure does not change the image"() {
+    const page = new Page();
+    await page.settle();
+    page.click("measure");
+    page.key("Home");
+    const spot = page.middle, there = { clientX: spot.clientX, clientY: spot.clientY - 150 };
+    page.drag(spot, there);
+    assert.equal(page.at, 0);
+    assert.equal(page.$("distance").textContent, "", "it is of the image before");
+    await page.settle();
+    page.drag(spot, there);
+    assert.equal(page.at, 0);
+    assert(page.$("distance").textContent.startsWith("≈ "));
+  },
+
+  async "what is said of an image is not said of the next one"() {
+    const page = new Page();
+    page.unreadable.add("i/1/5");
+    await page.settle();
+    page.key("Home"); page.key("PageDown");
+    for (let i = 0; i < 5; i++) page.key("ArrowUp");
+    await page.settle();
+    assert.equal(page.at, 5);
+    assert.equal(page.$("unreadable").hidden, false);
+    page.key("End");
+    assert.equal(page.$("unreadable").hidden, true);
+    assert.equal(page.$("loading").hidden, false);
+    await page.settle();
+    assert.equal(page.$("loading").hidden, true);
+    await page.check();
+  },
+
+  // The page is hidden while it says that the viewer is closed.
+  async "hiding the image does not misplace it"() {
+    const page = new Page();
+    await page.settle();
+    page.key("+");
+    page.stage.clientWidth = page.stage.clientHeight = 0;
+    page.resized();
+    page.stage.clientWidth = STAGE.width;
+    page.stage.clientHeight = STAGE.height;
+    page.resized();
+    page.tidy();
+    page.click("whole");
+    await page.check();
   },
 
   // A passing failure must not leave the page with another image for ever.

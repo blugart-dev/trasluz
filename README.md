@@ -103,16 +103,16 @@ device, and the images it shows are not enough for a diagnosis.**
   tell whether two are the same person, it says that too.
 - Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
   or a double click; `0` or its button shows the whole image again. A large
-  image is moved by dragging it, with the middle button also while measuring.
-  The wheel alone, the arrow keys and the slider always change the image. The
-  zoom stays from one image to the next, to compare the same place.
+  image is moved by dragging it or with Shift and the arrow keys; while measuring,
+  with the keys, the middle button or two fingers. The wheel alone, the arrow keys
+  alone and the slider always change the image. The zoom stays from one image to the next, to compare the same place.
 - Full screen, where the browser has it (not on an iPhone).
 - Measuring in millimetres is only offered for slices of CT, MR, PET and
   nuclear medicine that say where they are in the patient. Not for radiographs,
   mammograms, ultrasound, angiography, scout views, derived images or slices
   that do not fit together: their scale is missing, or is not the one inside
   the body. It is an approximate distance between two points of one image, and
-  the same at any zoom.
+  the same at any zoom, and is written next to the line.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages

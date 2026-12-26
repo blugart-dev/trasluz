@@ -6,6 +6,7 @@
   const stage = $("stage"), canvas = $("picture"), ruler = $("ruler");
   const series = $("series"), slider = $("slice");
   const brightness = $("brightness"), contrast = $("contrast");
+  const reading = $("distance");
   const HEADER = 12 * 8;
   // Images kept, and how many are fetched before they are asked for.
   const KEPT_BYTES = 192 * 1024 * 1024;
@@ -22,6 +23,12 @@
   let line = null;        // [x1, y1, x2, y2] in pixels of the image
   let zoom = 1;           // times larger than what shows all of it
   let center = [0.5, 0.5]; // what is in the middle, as parts of the image
+
+  // A button without effect says so, and keeps the focus: some browsers send the
+  // keys of a disabled one nowhere.
+  function enable(id, yes) {
+    $(id).setAttribute("aria-disabled", String(!yes));
+  }
 
   // --- Getting images: one at a time, first the one that is wanted. ---
 
@@ -148,8 +155,9 @@
   }
 
   function fit() {
-    if (!shown) return;
     const room = [stage.clientWidth, stage.clientHeight];
+    // Without room, the page is hidden: there is no place to work out.
+    if (!shown || !room[0] || !room[1]) return;
     const size = whole().map((side) => side * zoom);
     // No empty space on a side while there is image left on the other.
     center = center.map((part, i) => {
@@ -163,8 +171,9 @@
     const larger = zoom > 1;
     stage.classList.toggle("zoomed", larger);
     $("zoom").textContent = "×" + zoom.toLocaleString(html.lang, { maximumFractionDigits: 1 });
-    $("whole").disabled = $("zoom-out").disabled = !larger;
-    $("zoom-in").disabled = zoom >= largest();
+    enable("whole", larger);
+    enable("zoom-out", larger);
+    enable("zoom-in", zoom < largest());
     drawLine();
   }
 
@@ -200,6 +209,14 @@
   function zoomInMiddle(times) {
     const around = stage.getBoundingClientRect();
     zoomAt(around.left + stage.clientWidth / 2, around.top + stage.clientHeight / 2, times);
+  }
+
+  // An eighth of what is seen, to each side.
+  function move(across, down) {
+    const size = whole();
+    center[0] += across * stage.clientWidth / 8 / (size[0] * zoom);
+    center[1] += down * stage.clientHeight / 8 / (size[1] * zoom);
+    fit();
   }
 
   function seeWhole() {
@@ -281,6 +298,8 @@
       step = to > at ? 1 : -1;
       asked.clear();
       failures = 0;
+      // What was being measured is not there any more.
+      if (drag && drag.what === "measure") drag = null;
     }
     at = to;
     current = null;
@@ -289,11 +308,15 @@
     slider.value = at + 1;
     slider.setAttribute("aria-valuetext", place);
     $("where").textContent = place;
+    enable("previous", at > 0);
+    enable("next", at < count - 1);
     if (kept.has(key(at))) {
       show();
     } else {
       // The one on the screen is not the one of the number.
       canvas.classList.add("late");
+      $("unreadable").hidden = true;
+      $("loading").hidden = Boolean(shown);
       line = null;
       drawLine();
     }
@@ -322,11 +345,13 @@
     count = Number(option.dataset.count);
     const alike = "alike" in option.dataset;
     slider.max = count;
+    $("slices").hidden = $("how-to-move").hidden = count < 2;
     $("windows").hidden = !("ct" in option.dataset);
     current = null;
     shown = null;
     range = null;
     line = null;
+    explain();
     drawLine();
     mark(null);
     brightness.value = contrast.value = 0;
@@ -338,8 +363,10 @@
     const whose = $("whose"), alone = "alone" in option.dataset;
     whose.textContent = option.dataset.whose;
     whose.className = (option.dataset.colour || "whose") + (alone ? " alone" : "");
+    $("notes").hidden = true;
     for (const notes of $("notes").children) {
       notes.hidden = notes.dataset.series !== series.value;
+      if (!notes.hidden) $("notes").hidden = false;
     }
     history.replaceState(null, "", "#" + series.value);
     const before = remembered();
@@ -356,6 +383,17 @@
   }
 
   series.addEventListener("change", choose);
+  // After using one of these with the mouse, the arrows are for the images. With
+  // the keyboard they are still for it.
+  for (const one of [series, brightness, contrast]) {
+    let pointed = false;
+    one.addEventListener("pointerdown", () => { pointed = true; });
+    one.addEventListener("keydown", () => { pointed = false; });
+    one.addEventListener("change", () => {
+      if (pointed) one.blur();
+      pointed = false;
+    });
+  }
   addEventListener("hashchange", chooseFromAddress);
   slider.addEventListener("input", () => go(slider.value - 1));
   $("previous").addEventListener("click", () => go(at - 1));
@@ -364,6 +402,9 @@
   addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.matches("select, #brightness, #contrast")) return;
+    // A text that does not fit is read with the keys.
+    const text = event.target.closest("#verdict, #notes, #more");
+    if (text && text.scrollHeight > text.clientHeight) return;
     const larger = { "+": 1.5, "=": 1.5, "-": 1 / 1.5, "0": 0 }[event.key];
     if (larger !== undefined) {
       event.preventDefault();
@@ -371,11 +412,19 @@
       else seeWhole();
       return;
     }
+    const side = {
+      ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+    }[event.key];
+    if (event.shiftKey && side && shown && zoom > 1) {
+      event.preventDefault();
+      move(...side);
+      return;
+    }
     const to = {
       ArrowUp: at - 1, ArrowLeft: at - 1, ArrowDown: at + 1, ArrowRight: at + 1,
       PageUp: at - 10, PageDown: at + 10, Home: 0, End: count - 1,
     }[event.key];
-    if (to === undefined) return;
+    if (to === undefined || count < 2) return;
     event.preventDefault();
     go(to);
   });
@@ -406,6 +455,7 @@
   const fingers = new Map(); // where each pointer that is down is
   let drag = null;
   let pinch = null;
+  let fingertip = false;    // whether a finger covers what it points at
 
   // Where a pointer is, in pixels of the image, without leaving what is seen.
   function point(event) {
@@ -431,7 +481,7 @@
     if (fingers.size === 2) {
       // What the first finger did alone was not wanted.
       if (drag && drag.what === "go") go(drag.from);
-      if (drag && drag.what === "measure") line = null;
+      if (drag && drag.what === "measure") line = drag.before;
       drag = null;
       if (!shown) return;
       const { x, y, apart } = between();
@@ -440,13 +490,13 @@
       return;
     }
     if (fingers.size > 2) return;
+    // Who measures waits for the image, and does not want to go to another.
+    if (measuring && current === null && !middle) return;
     const x = event.clientX, y = event.clientY;
-    const measure = measuring && shown && shown.measurable && current !== null;
+    const measure = measuring && shown && shown.measurable;
     if (measure && !middle) {
-      const start = point(event);
-      line = [...start, ...start];
-      drag = { what: "measure" };
-      drawLine();
+      fingertip = event.pointerType === "touch";
+      drag = { what: "measure", start: point(event), before: line, x, y, moved: false };
     } else if (zoom > 1 && shown) {
       drag = { what: "pan", part: under(x, y) };
       stage.classList.add("panning");
@@ -464,8 +514,10 @@
       const now = between();
       place(pinch.part, now.x, now.y, pinch.zoom * now.apart / pinch.apart);
     } else if (drag && drag.what === "measure") {
-      if (!line) return;
-      line = [line[0], line[1], ...point(event)];
+      // A click is not a distance, and does not take away the one there is.
+      drag.moved = drag.moved || Math.hypot(x - drag.x, y - drag.y) >= 3;
+      if (!drag.moved) return;
+      line = [...drag.start, ...point(event)];
       drawLine();
     } else if (drag && drag.what === "pan") {
       place(drag.part, x, y, zoom);
@@ -492,32 +544,54 @@
 
   // --- Measuring. ---
 
+  // Where the reading goes, for a line between two points of the stage: off the
+  // line and next to it, always whole and in sight.
+  function besideLine(x1, y1, x2, y2) {
+    const size = [reading.offsetWidth, reading.offsetHeight];
+    const room = [stage.clientWidth - size[0], stage.clientHeight - size[1]];
+    const inside = (value, i) => Math.max(0, Math.min(room[i], value));
+    const away = fingertip ? 44 : 14;
+    const [top, bottom] = y1 < y2 ? [[x1, y1], [x2, y2]] : [[x2, y2], [x1, y1]];
+    const middle = [(x1 + x2) / 2, (y1 + y2) / 2 - size[1] / 2];
+    // As far from a leaning line, which comes closer to the corners of the text.
+    const across = Math.abs(x2 - x1), down = Math.max(1, bottom[1] - top[1]);
+    const aside = (away * Math.hypot(across, down) + across * size[1] / 2) / down;
+    const above = [inside(top[0] - size[0] / 2, 0), top[1] - away - size[1]];
+    const below = [inside(bottom[0] - size[0] / 2, 0), bottom[1] + away];
+    const sides = [[middle[0] + aside, middle[1]], [middle[0] - aside - size[0], middle[1]]];
+    // The hand is below what it draws. The side of a line lying down is far.
+    const steep = down >= Math.max(across, size[1]);
+    const places = steep ? [above, ...sides, below] : [above, below, ...sides];
+    const fits = (place) => place.every((value, i) => value === inside(value, i));
+    return (places.find(fits) || places[0]).map(inside);
+  }
+
   function drawLine() {
     ruler.classList.toggle("drawn", Boolean(line));
-    const out = $("distance");
+    // It is over the image, where one would begin to measure.
+    $("how-to-measure").hidden = !(measuring && shown && shown.measurable) || Boolean(line);
     if (!line) {
-      out.textContent = "";
+      reading.textContent = "";
       return;
     }
     const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
     const across = (x) => box.left - around.left + x / shown.width * box.width;
     const down = (y) => box.top - around.top + y / shown.height * box.height;
+    const ends = [across(line[0]), down(line[1]), across(line[2]), down(line[3])];
     for (const part of ruler.children) {
-      part.setAttribute("x1", across(line[0]));
-      part.setAttribute("y1", down(line[1]));
-      part.setAttribute("x2", across(line[2]));
-      part.setAttribute("y2", down(line[3]));
+      ["x1", "y1", "x2", "y2"].forEach((name, i) => part.setAttribute(name, ends[i]));
     }
     const mm = Math.hypot(
       (line[2] - line[0]) * shown.colMm, (line[3] - line[1]) * shown.rowMm);
     const one = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
-    out.textContent = "≈ " + mm.toLocaleString(html.lang, one) + " mm";
+    reading.textContent = "≈ " + mm.toLocaleString(html.lang, one) + " mm";
+    const [left, top] = besideLine(...ends);
+    Object.assign(reading.style, { left: left + "px", top: top + "px" });
   }
 
   function explain() {
     const can = Boolean(shown) && shown.measurable;
     $("measure").setAttribute("aria-pressed", String(measuring));
-    $("how-to-measure").hidden = !(measuring && can);
     $("cannot-measure").hidden = !(measuring && shown && !can);
     stage.classList.toggle("measuring", measuring && can);
   }
@@ -525,8 +599,8 @@
   $("measure").addEventListener("click", () => {
     measuring = !measuring;
     line = null;
-    drawLine();
     explain();
+    drawLine();
   });
 
   // --- Brightness and contrast. ---

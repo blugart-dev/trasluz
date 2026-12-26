@@ -14,7 +14,13 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* On a narrow or tall window everything is one below the other, and the image
+   takes the height that is left. */
 body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
   margin: 0;
   background: var(--bg);
   color: var(--text);
@@ -33,6 +39,7 @@ header {
   background: var(--card);
   font-size: .9rem;
 }
+#caveat { flex: 1 1 18rem; }
 #links { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
 /* As in the report: red only for what cannot be used. */
 .ok { --tone: var(--ok); }
@@ -57,7 +64,6 @@ header {
   border-radius: 8px;
   background: var(--card);
   padding: 6px 12px;
-  margin-bottom: 8px;
 }
 .level { color: var(--tone); font-weight: 700; }
 .findings { list-style: none; margin: 4px 0 0; padding: 0; font-size: .95rem; }
@@ -65,15 +71,18 @@ header {
 .findings .icon { position: absolute; left: 0; top: .15em; }
 summary { cursor: pointer; padding: 4px 0; }
 
+/* What is wrong with the chosen series. */
+#notes { flex: none; max-height: 6rem; overflow: auto; }
+
 /* Whose the image is, always next to it. */
 .p1 { --who: #8fc1ff; }
 .p2 { --who: #cba4f5; }
 .p3 { --who: #5cd0c4; }
 .p4 { --who: #f59ac5; }
-#whose { margin-top: 8px; padding: 4px 10px; font-weight: 700; }
+#whose { padding: 4px 10px; font-weight: 700; }
 #whose.alone { display: none; }
 .whose { border-left: 10px solid var(--who, var(--line)); background: var(--card); color: var(--who, var(--text)); border-radius: 8px 8px 0 0; }
-main { max-width: 1100px; margin: 0 auto; padding: 8px; }
+main { display: flex; flex: 1 0 auto; flex-direction: column; gap: 8px; width: 100%; max-width: 1100px; margin: 0 auto; padding: 8px; }
 #choice { display: flex; gap: 8px; align-items: center; }
 select { flex: 1; min-width: 0; }
 select, button {
@@ -86,22 +95,21 @@ select, button {
   padding: 4px 12px;
 }
 button { cursor: pointer; }
-button:hover { background: #2a3540; }
-button:disabled { opacity: .45; cursor: default; }
+button:not([aria-disabled="true"]):hover { background: #2a3540; }
+button[aria-disabled="true"] { opacity: .45; cursor: default; }
 button[aria-pressed="true"] { background: var(--button); border-color: #8fc1ff; }
 :focus-visible { outline: 3px solid #8fc1ff; outline-offset: 2px; }
 input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 
+#screen { display: flex; flex: 1 0 auto; flex-direction: column; min-width: 0; }
 #stage {
   position: relative;
-  flex: none;
+  flex: 1 0 40vh;
+  flex: 1 0 40dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 62vh;
-  height: 62dvh;
   min-height: 220px;
-  margin: 8px 0;
   background: #000;
   border-radius: 8px;
   overflow: hidden;
@@ -111,7 +119,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   /* The script does it all: the page itself must not grow under a finger. */
   touch-action: none;
 }
-#whose:not(.alone) + #stage { margin-top: 0; border-radius: 0 0 8px 8px; }
+#whose:not(.alone) + #stage { border-radius: 0 0 8px 8px; }
 #stage.zoomed { cursor: grab; }
 #stage.panning { cursor: grabbing; }
 #stage.measuring { cursor: crosshair; }
@@ -123,27 +131,33 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #ruler.drawn { visibility: visible; }
 #ruler line { stroke: #ffe14d; stroke-width: 2; stroke-linecap: round; }
 #ruler .under { stroke: #000; stroke-width: 5; }
+/* Next to the line: who measures looks there. */
+#distance { position: absolute; padding: 2px 8px; border-radius: 6px; background: #12161bd9; color: #ffe14d; font-size: 1.2rem; font-weight: 600; white-space: nowrap; pointer-events: none; }
+#distance:empty { padding: 0; }
+.hint { position: absolute; inset: 0 0 auto; padding: 6px 12px; background: #12161bd9; font-size: .95rem; text-align: center; pointer-events: none; }
 #unreadable, #loading { position: absolute; padding: 16px; text-align: center; }
 #loading { color: var(--muted); animation: appear 0s .4s both; }
 @keyframes appear { from { visibility: hidden; } }
 
-#slices { display: flex; gap: 8px; align-items: center; }
+#slices { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 #slices button { font-size: 1.5rem; line-height: 1; min-width: 48px; }
 #where { min-width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
-#tools { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0; }
-#view { margin-top: 8px; align-items: center; }
+#tools { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+#view { align-items: center; }
 #zoom-in, #zoom-out { font-size: 1.4rem; line-height: 1; min-width: 48px; }
 #zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
 .leave, .full .enter { display: none; }
 .full .leave { display: inline; }
 .pair { display: flex; flex: 1 1 220px; gap: 8px; align-items: center; }
 .buttons, #windows { display: flex; flex-wrap: wrap; gap: 8px; }
-#distance { min-height: 1.6em; font-size: 1.2rem; font-weight: 600; color: #ffe14d; }
+/* Takes no room, so that the image and what is used with it fill the window
+   and this begins below. */
+#more { height: 0; }
 .help { color: var(--muted); font-size: .9rem; margin-top: 4px; }
 
-#frame.full { display: flex; flex-direction: column; height: 100%; padding: 8px; background: var(--bg); overflow: auto; }
-.full #stage { flex: 1; height: auto; margin: 0 0 8px; }
+.full { background: var(--bg); overflow: auto; }
 .full #whose.alone { display: block; }
+.full #verdict, .full #more { display: none; }
 /* The header is out of sight there. */
 #reminder { display: none; color: var(--muted); font-size: .9rem; }
 .full #reminder { display: block; }
@@ -152,11 +166,60 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 .closed #closed { display: block; }
 .closed main, .closed #links { display: none; }
 
-@media (max-width: 520px) {
+@media (max-width: 34rem) {
   header { font-size: .8rem; }
-  #stage { height: 52vh; height: 52dvh; }
+  #stage { flex-basis: 52vh; flex-basis: 52dvh; }
 }
-/* A phone on its side: the image first, and the rest further down. */
-@media (max-height: 480px) {
-  #stage { height: 78vh; height: 78dvh; }
+
+/* On a window wider than tall, the image goes on the left with all the height,
+   and the rest on the right. If it is short (a phone on its side, or the page
+   very enlarged), the right side goes up and down and the image stays. */
+@media (min-width: 34rem) and (min-aspect-ratio: 1/1) {
+  main {
+    display: grid;
+    grid-template: auto auto auto auto 1fr / minmax(0, 1fr) clamp(17rem, 30vw, 26rem);
+    max-width: none;
+  }
+  #screen {
+    grid-area: 1 / 1 / -1 / 2;
+    position: sticky;
+    top: 8px;
+    align-self: start;
+    /* Whole under the header too, before going down. */
+    height: calc(100vh - 4.5rem);
+    height: calc(100dvh - 4.5rem);
+  }
+  .full #screen { height: calc(100vh - 16px); height: calc(100dvh - 16px); }
+  #stage { flex: 1 1 0; min-height: 0; }
+  #verdict { grid-area: 1 / 2; }
+  #choice { grid-area: 2 / 2; }
+  #tools { grid-area: 3 / 2; flex-flow: column; gap: 6px; }
+  #notes { grid-area: 4 / 2; max-height: none; }
+  #more, #reminder { grid-area: 5 / 2; }
+  #more { height: auto; }
+  .buttons, #windows { gap: 6px; }
+  .pair { flex: none; }
+  .pair label { min-width: 5.5em; }
+  button, select { padding: 4px 10px; }
+}
+/* A mouse needs less room than a finger. */
+@media (min-width: 34rem) and (min-aspect-ratio: 1/1) and (pointer: fine) {
+  button, select { min-height: 34px; }
+}
+/* With enough height nothing has to go up and down: what does not fit are texts,
+   each in its place. */
+@media (min-width: 64rem) and (min-aspect-ratio: 1/1) and (min-height: 29rem) and (pointer: fine),
+  (min-width: 34rem) and (min-aspect-ratio: 1/1) and (min-height: 35rem) and (pointer: fine),
+  (min-width: 34rem) and (min-aspect-ratio: 1/1) and (min-height: 40rem) {
+  body { height: 100vh; height: 100dvh; }
+  main {
+    flex: 1 1 0;
+    min-height: 0;
+    grid-template-rows: minmax(2.5rem, max-content) auto auto minmax(auto, max-content) minmax(2rem, 1fr);
+  }
+  #frame.full { grid-template-rows: 0 auto auto minmax(auto, max-content) 1fr; }
+  #screen, .full #screen { align-self: stretch; height: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+  #verdict, #more { min-height: 0; overflow: auto; }
+  /* Never out of sight, however little there is. */
+  #notes { min-height: 1.8rem; }
 }

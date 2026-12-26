@@ -11,6 +11,11 @@ with `0.`, anything may change from one to the next.
   there are several.
 - The viewer says at the top what is wrong and not only that something is. It has
   zoom, moving by dragging, and full screen, and distances are exact at any zoom.
+- In the viewer, the image and all its controls fit the window of a laptop or a
+  tablet, and the distance is written next to the line that measures it.
+- An enlarged image moves with Shift and the arrows. A click no longer replaces a
+  distance with "0.0 mm", and enlarging with two fingers keeps it. After choosing a
+  series or changing the brightness with the mouse, the arrows go through the images.
 - Findings say of which series they are ("Series 3 (MR of the head…)").
 - Red is only for what cannot be used; what can be used with problems is amber. The
   same in the console, which has colours now, the report and the viewer.
