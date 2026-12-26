@@ -52,7 +52,9 @@ by topic rather than by chronology.
   under Big Endian.
 - Deflated Explicit VR Little Endian uses a local RFC 1951 raw DEFLATE
   inflater (no zlib/gzip header and no compression crate). A single trailing
-  zero pad byte for DICOM even-length padding is accepted.
+  zero pad byte for DICOM even-length padding is accepted, and so is the end of a
+  gzip file (a checksum and the size), if the size is the one that came out: it is
+  in a public file, whose image is whole. Anything else there is damage.
 - A deflated data set is never held whole: 1.5 MB can hold 1.5 GB of a private
   element. It is read once from start to end (`parser/reduce.rs`). Only the
   elements that the parser uses are kept, the rest is checked and forgotten,

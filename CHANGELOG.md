@@ -12,7 +12,8 @@ with `0.`, anything may change from one to the next.
   viewer do, and take a series in several folders as one. `series` exits with 5 if
   there is none to list. Given a ZIP, they say what to do with it.
 - JPEG 2000 with one more byte at its end, which the standard asks for, is no longer
-  taken for damaged (`US1_J2KR` of pydicom among others).
+  taken for damaged (`US1_J2KR` of pydicom among others). Nor are deflated files that
+  end as a gzip file.
 - A CT that does not say how to get Hounsfield units, or not the same way in every
   slice, has a notice. So do slices with different points of reference.
 - The same series twice, compressed and not, or with its positions rounded, is one
