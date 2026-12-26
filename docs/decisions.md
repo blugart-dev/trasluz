@@ -887,7 +887,8 @@ by topic rather than by chronology.
 - PET opens from 0 to 7 SUV, a usual window, where the liver is grey and a lesion
   that shines is not lost in white. Without SUV, white is 7 times the mean of the
   body, which is about 1 by definition, but not over the thousandth part that shines
-  the most. The window that the files ask for made all over 2 white in public ones.
+  the most. With the window that its files ask for, a seventh of what is seen of a
+  public GE study was all white.
 - The value under the pointer is that of the file, not the one of the screen. Of a
   reduced image it is a mean, and has a `≈`.
 - Pixels are drawn with their proportion in every image, also in the previews of
