@@ -37,6 +37,13 @@ const TAG_RADIOPHARMACEUTICAL_START_DATE_TIME: Tag = (0x0018, 0x1078);
 const TAG_RADIONUCLIDE_TOTAL_DOSE: Tag = (0x0018, 0x1074);
 const TAG_RADIONUCLIDE_HALF_LIFE: Tag = (0x0018, 0x1075);
 
+/// The private block that Philips uses in a PET. With another number, which the
+/// standard allows, it is not looked for.
+const TAG_PHILIPS_PET_CREATOR: Tag = (0x7053, 0x0010);
+const TAG_PHILIPS_SUV_FACTOR: Tag = (0x7053, 0x1000);
+const TAG_PHILIPS_ACTIVITY_FACTOR: Tag = (0x7053, 0x1009);
+const PHILIPS_PET: &str = "Philips PET Private Group";
+
 const TAG_ULTRASOUND_REGIONS: Tag = (0x0018, 0x6011);
 const TAG_REGION_SPATIAL_FORMAT: Tag = (0x0018, 0x6012);
 const TAG_REGION_MIN_X: Tag = (0x0018, 0x6018);
@@ -71,6 +78,9 @@ pub(super) const fn is_detail(tag: Tag) -> bool {
             | TAG_SUV_TYPE
             | TAG_DECAY_CORRECTION
             | TAG_DECAY_FACTOR
+            | TAG_PHILIPS_PET_CREATOR
+            | TAG_PHILIPS_SUV_FACTOR
+            | TAG_PHILIPS_ACTIVITY_FACTOR
     )
 }
 
@@ -117,6 +127,17 @@ pub(crate) struct Pet {
     pub(crate) start_date_time: Option<String>,
     /// How many were given. With more than one it is not known which is seen.
     pub(crate) doses: usize,
+    pub(crate) philips: Philips,
+}
+
+/// What a value of a PET of Philips is multiplied by, in its private elements.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Philips {
+    /// Whether these elements are those of Philips: others may use the same
+    /// numbers for something else.
+    is_theirs: bool,
+    pub(crate) to_uptake: Option<f64>,
+    pub(crate) to_activity: Option<f64>,
 }
 
 /// A part of an ultrasound picture, and what a pixel measures in it.
@@ -258,6 +279,18 @@ pub(super) fn take_detail(
             text(b"CS", "DecayCorrection").map(|kind| pet.decay_correction = kind)
         }
         TAG_DECAY_FACTOR => number(&[*b"DS"], "DecayFactor").map(|by| pet.decay_factor = by),
+        // It goes before the others, as tags are in order.
+        TAG_PHILIPS_PET_CREATOR => {
+            let creator = decode_optional_text(value, "").ok().flatten();
+            pet.philips.is_theirs = creator.as_deref() == Some(PHILIPS_PET);
+            Ok(())
+        }
+        TAG_PHILIPS_SUV_FACTOR if pet.philips.is_theirs => {
+            number(&[*b"DS"], "SUV factor of Philips").map(|by| pet.philips.to_uptake = by)
+        }
+        TAG_PHILIPS_ACTIVITY_FACTOR if pet.philips.is_theirs => {
+            number(&[*b"DS"], "activity factor of Philips").map(|by| pet.philips.to_activity = by)
+        }
         _ => Ok(()),
     };
     if let Err(warning) = done {

@@ -337,6 +337,122 @@ fn a_doubt_in_any_of_it_leaves_a_pet_without_uptake() {
     assert_eq!(first_picture(&dir).unit, "Bq/ml");
 }
 
+const PHILIPS: &str = "Philips PET Private Group";
+const COUNTS: Dose = Dose {
+    units: "CNTS",
+    ..USUAL
+};
+
+/// The two private scales of a PET of Philips: from counts to uptake, and from
+/// counts to activity.
+fn philips(maker: &str, suv: &str, activity: &str, dose: &Dose) -> TempDir {
+    study("facts-philips", |spec, slice| {
+        dosed(spec, slice, dose);
+        extra_text(spec, (0x7053, 0x0010), "LO", maker);
+        extra_text(spec, (0x7053, 0x1000), "DS", suv);
+        extra_text(spec, (0x7053, 0x1009), "DS", activity);
+    })
+}
+
+/// With 11.5 Bq/ml a count, the dose, the weight and the hours give an uptake
+/// of 0.0031779 a count: 11.5 times `AFTER_AN_HOUR`, which comes from Python.
+/// What the scanner says is taken if it is less than a fiftieth away.
+#[test]
+fn a_pet_of_philips_has_uptake_if_its_two_scales_agree() {
+    for (said, expected) in [
+        ("0.0031779", Some(0.003_177_9)),
+        ("0.003190", Some(0.003_19)),
+        ("0.003120", Some(0.003_12)),
+        ("0.003250", None),
+        ("0.003100", None),
+    ] {
+        let dir = philips(PHILIPS, said, "11.5", &COUNTS);
+        let open = Open::new(dir.path(), Language::En);
+        let picture = open.picture(1, 7);
+        let mark = match expected {
+            Some(factor) => {
+                assert_eq!(picture.unit, "SUVbw", "{said}");
+                let off = (picture.slope / (9.0 * factor) - 1.0).abs();
+                assert!(off < 1e-9, "{said}: {}", picture.slope);
+                assert!((picture.high - 7.0).abs() < 1e-9, "{said}");
+                "data-suv"
+            }
+            None => {
+                let got = (picture.unit.as_str(), picture.slope);
+                assert_eq!(got, ("", 9.0), "{said}");
+                "data-nosuv"
+            }
+        };
+        assert!(open.page().contains(mark), "{said}");
+    }
+    // As the public one does: it writes 1 in all its slices, whatever the hour.
+    let unsaid = Dose {
+        decay_factor: "1",
+        ..COUNTS
+    };
+    let dir = philips(PHILIPS, "0.0031779", "11.5", &unsaid);
+    assert_eq!(first_picture(&dir).unit, "SUVbw");
+}
+
+#[test]
+fn a_pet_of_philips_with_a_doubt_has_no_uptake() {
+    const SUV: &str = "0.0031779";
+    let changed = |change: &dyn Fn(&mut Dose)| {
+        let mut dose = COUNTS;
+        change(&mut dose);
+        dose
+    };
+    for (name, maker, suv, activity, dose) in [
+        ("another maker", "ACME PET", SUV, "11.5", COUNTS),
+        ("no maker", "", SUV, "11.5", COUNTS),
+        ("not worked out", PHILIPS, "0", "11.5", COUNTS),
+        ("negative", PHILIPS, "-0.0031779", "-11.5", COUNTS),
+        ("no uptake", PHILIPS, "", "11.5", COUNTS),
+        ("no activity", PHILIPS, SUV, "", COUNTS),
+        ("no number", PHILIPS, "NaN", "11.5", COUNTS),
+        (
+            "no weight",
+            PHILIPS,
+            SUV,
+            "11.5",
+            changed(&|dose| dose.weight = ""),
+        ),
+        (
+            "no dose",
+            PHILIPS,
+            SUV,
+            "11.5",
+            changed(&|dose| dose.dose = ""),
+        ),
+        (
+            "made again later",
+            PHILIPS,
+            SUV,
+            "11.5",
+            changed(&|dose| dose.series[1] = "150000"),
+        ),
+        (
+            "no attenuation",
+            PHILIPS,
+            SUV,
+            "11.5",
+            changed(&|dose| dose.corrected = "DECY"),
+        ),
+    ] {
+        let dir = philips(maker, suv, activity, &dose);
+        assert_eq!(first_picture(&dir).unit, "", "{name}");
+    }
+    // One slice says another thing.
+    let dir = study("facts-philips-one", |spec, slice| {
+        dosed(spec, slice, &COUNTS);
+        let suv = if slice == 5 { "0.003200" } else { SUV };
+        extra_text(spec, (0x7053, 0x0010), "LO", PHILIPS);
+        extra_text(spec, (0x7053, 0x1000), "DS", suv);
+        extra_text(spec, (0x7053, 0x1009), "DS", "11.5");
+    });
+    assert_eq!(first_picture(&dir).unit, "");
+}
+
 /// A body of activity 1000 with organs of three times that and a spot of
 /// twenty. The file asks for a window where nearly all is white.
 #[test]

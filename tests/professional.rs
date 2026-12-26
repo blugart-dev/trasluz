@@ -380,6 +380,43 @@ fn a_band_of_zeros_across_a_slice_is_lost_data() {
     assert_healthy(&doctor(study(20..30, 20..40).path()));
 }
 
+/// The first rows of one slice of a CT without a zero, between two that have
+/// them. The air of a CT is -1024, and the first byte of that number is zero.
+#[test]
+fn black_rows_at_the_top_of_one_slice_are_lost_data() {
+    const HEIGHT: usize = 200;
+    const WIDTH: usize = 64;
+    let study = |black: &dyn Fn(usize) -> usize| {
+        let dir = TempDir::new("zero-top");
+        for z in 0..40 {
+            let mut spec = slice(z);
+            (spec.rows, spec.cols) = (HEIGHT as u16, WIDTH as u16);
+            spec.pixel_representation = 1;
+            spec.intercept = 0.0;
+            spec.samples = (0..HEIGHT * WIDTH)
+                .map(|at| match at % WIDTH {
+                    0..4 => -1024,
+                    _ => 40 + ((at * 31 + z * 17) % 90) as i32,
+                })
+                .collect();
+            spec.samples[..black(z) * WIDTH].fill(0);
+            dir.write(&format!("IM{z}"), &image_bytes(&spec));
+        }
+        doctor(dir.path())
+    };
+    // A twentieth of the picture, and less than a fifth.
+    for rows in [10, 39] {
+        let json = study(&|z| if z == 20 { rows } else { 0 });
+        assert_eq!(problems(&json), ["defect lost_data"], "{rows}");
+        assert_eq!(the_series(&json)["issues"][0]["count"], 1);
+    }
+    // Less than that, black in all of them, from one on, or more in each.
+    assert_healthy(&study(&|z| if z == 20 { 9 } else { 0 }));
+    assert_healthy(&study(&|_| 39));
+    assert_healthy(&study(&|z| if z < 20 { 0 } else { 39 }));
+    assert_healthy(&study(&|z| z));
+}
+
 /// Keeps anyone else from listing a folder while the result lives.
 #[cfg(windows)]
 fn locked(folder: &std::path::Path) -> std::fs::File {

@@ -674,9 +674,12 @@ by topic rather than by chronology.
     neighbouring slices on both sides with content exactly there.
   - A band of 8 rows or more from side to side, with image above and below, is
     enough if a quarter of it has content in both neighbours: nothing in a body
-    leaves that. From the top, as from the bottom, it takes a fifth of the image
-    and content all over: pictures do have black rows there. A smaller band at the
-    top is not noticed.
+    leaves that. From the top, as from the bottom, it takes content all over in both
+    neighbours, as pictures do have black rows there. From the bottom it also takes a
+    fifth of the image, and from the top a twentieth: in 51 healthy public folders,
+    as they are and upside down, not one slice came near any limit, down to 1/64.
+    A loss is told by its end at the end of a row, so it is not noticed where the
+    picture goes on with zeros of its own, as the air of an MR or a PET.
   - In compressed data long runs of zeros do not happen, so ends at sectors
     are enough. Huffman-coded JPEG can write a flat area as zeros: there the
     ends must be at multiples of 2048 bytes.
@@ -884,6 +887,13 @@ by topic rather than by chronology.
     bed meet have the hour of one and the factor of the other.
   - The same factor in the whole series, or none. Values of different doses under
     one scale would be compared by eye.
+  - Philips writes counts (`CNTS`) and two private scales: to SUV (`7053,1000`) and
+    to Bq/ml (`7053,1009`). The first is used only if the second one, with the dose,
+    the hours and the weight of the public fields, gives the same within 2 %, in
+    every slice. Neither is documented by who writes them in a way that can be
+    trusted alone. `DecayFactor` is not looked at there: in the public study it is 1
+    in every slice, which its own hours deny, and the scales are not made with it.
+    In that study both ways are at most 0.52 % apart.
 - PET opens from 0 to 7 SUV, a usual window, where the liver is grey and a lesion
   that shines is not lost in white. Without SUV, white is 7 times the mean of the
   body, which is about 1 by definition, but not over the thousandth part that shines

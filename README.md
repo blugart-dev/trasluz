@@ -140,8 +140,10 @@ medical device, and the images it shows are not enough for a diagnosis.**
 - PET opens from 0 to 7 SUV. **SUV** (by body weight) is only computed if the files
   leave no doubt: in Bq/ml, corrected for attenuation and decay to the start of the
   series or to the injection, with one dose, its hour, its half-life and the weight,
-  and times that fit together. If not, it is not shown, and the page says so. It is
-  as right as the dose, the hours and the weight that somebody typed.
+  and times that fit together. In the counts of Philips (`CNTS`), only if its private
+  scale to SUV and the one worked out from the dose agree within 2 %. If not, it is
+  not shown, and the page says so. It is as right as the dose, the hours and the
+  weight that somebody typed.
 - Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
   or a double click; `0` or its button shows the whole image again. A large
   image is moved by dragging it or with Shift and the arrow keys; while measuring,
@@ -815,8 +817,7 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
 - **Viewer:** one series at a time and in its own plane: no planes in other
   directions, series side by side or PET over CT; no areas, angles or more than one
-  distance, and nothing is saved. SUV by body weight only, not with the private
-  scale of Philips (`CNTS`). An ultrasound made smaller whose calibrated parts still
+  distance, and nothing is saved. SUV by body weight only. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,
   alternative kernels, CLI window presets/auto window, annotations, or scale

@@ -9,6 +9,8 @@ const DAY: f64 = 24.0 * 3600.0;
 const SAME_TIME: f64 = 1.0;
 /// How far the decay that a file says may be from the one that its times give.
 const SAME_DECAY: f64 = 0.01;
+/// The same for the uptake that Philips gives and the one that is worked out.
+const SAME_UPTAKE: f64 = 0.02;
 
 /// Of images without colour and of one series.
 pub(super) fn unit_of(modality: &str, images: &[&DicomImage]) -> Unit {
@@ -49,9 +51,10 @@ fn suv_of_all(images: &[&DicomImage]) -> Option<f64> {
         return None;
     }
     // Where two places of the bed meet, a slice may have the hour of one and
-    // the decay of the other.
+    // the decay of the other. In counts, the factor is of the scanner itself.
     let (good, bad): (Vec<_>, Vec<_>) = images
         .iter()
+        .filter(|image| is_in(&image.details, "BQML"))
         .filter_map(|image| decay_fits(image))
         .partition(|fits| *fits);
     (bad.is_empty() || good.len() > bad.len()).then_some(first)
@@ -68,11 +71,28 @@ fn suv_factor(image: &DicomImage) -> Option<f64> {
     }
     if is_in(details, "GML") {
         let by_weight = pet.suv_type.as_deref().is_none_or(|kind| kind == "BW");
-        return by_weight.then_some(1.0);
+        by_weight.then_some(1.0)
+    } else if is_in(details, "BQML") {
+        uptake_of_activity(image)
+    } else if is_in(details, "CNTS") {
+        // The scanner of Philips says it apart, and also how to get the
+        // activity. What is private is not in the standard: it is believed only
+        // if both ways lead to the same.
+        let positive = |factor: Option<f64>| factor.filter(|by| by.is_finite() && *by > 0.0);
+        let said = positive(pet.philips.to_uptake)?;
+        let worked_out = positive(pet.philips.to_activity)? * uptake_of_activity(image)?;
+        ((worked_out / said - 1.0).abs() <= SAME_UPTAKE).then_some(said)
+    } else {
+        None
     }
+}
+
+/// The same, of an image that is in Bq/ml.
+fn uptake_of_activity(image: &DicomImage) -> Option<f64> {
+    let pet = &image.details.pet;
     let corrected = |what: &str| pet.corrected.iter().any(|one| one == what);
     // With two doses, nobody knows which one is seen.
-    if !is_in(details, "BQML") || !corrected("ATTN") || !corrected("DECY") || pet.doses != 1 {
+    if !corrected("ATTN") || !corrected("DECY") || pet.doses != 1 {
         return None;
     }
     let grams = 1000.0 * pet.weight_kg.filter(|kg| (0.2..=500.0).contains(kg))?;

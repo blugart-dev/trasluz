@@ -255,12 +255,14 @@ fn is_band(gap: &Gap, row_bytes: usize) -> bool {
     rows.len() >= BAND_ROWS && gap.start != Edge::Frame && gap.end != Edge::Frame
 }
 
-/// Whether they go from the top to the end of a row, and no further.
+/// Whether they go from the top to the end of a row, and no further. Half of
+/// the first sample after them may be zero too, as in the usual -1024 of the
+/// air: `FC00`.
 fn is_top(gap: &Gap, row_bytes: usize) -> bool {
     gap.start == Edge::Frame
         && gap.end != Edge::Frame
         && gap.bytes.end >= BAND_ROWS * row_bytes
-        && gap.bytes.end.is_multiple_of(row_bytes)
+        && gap.bytes.end % row_bytes < 2
 }
 
 /// Compressed data are never zero for long, except where they end and where
@@ -352,6 +354,9 @@ fn contradicted(gap: &Gap, frame: (usize, usize), sides: [Option<&FrameZeros>; 2
         (Edge::Cut, Edge::Cut) => share >= 0.5,
         // The body goes on in the slices before and after.
         _ if both && is_band(gap, row_bytes) && share >= 0.25 => true,
+        // Healthy pictures have black rows there, but not only one of them,
+        // between two that have content all over.
+        _ if is_top(gap, row_bytes) && all_missing(20) => true,
         // The copy stopped here, wherever that was.
         (_, Edge::Frame) if whole_rows => all_missing(5),
         (Edge::Cut, Edge::Frame) => {
@@ -359,7 +364,6 @@ fn contradicted(gap: &Gap, frame: (usize, usize), sides: [Option<&FrameZeros>; 2
                 || part_missing(20) && from_start(NEAR_LONE_CUT)
         }
         (_, Edge::Frame) => all_missing(20) || part_missing(5) && from_start(NEAR_LONE_CUT),
-        _ if is_top(gap, row_bytes) => all_missing(5),
         // It began in the frame before.
         (Edge::Frame, Edge::Cut) if whole_rows => all_missing(5),
         (Edge::Frame, Edge::Cut) => all_missing(frame_bytes) && from_end(NEAR_CUT),

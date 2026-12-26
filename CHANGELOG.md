@@ -22,7 +22,7 @@ with `0.`, anything may change from one to the next.
 - A copy with only segmentations, doses, plans or reports is `unchecked`, not
   `unusable`, and no text to ask for another one is offered.
 - A black band across a slice, where the slices next to it have content, is lost data
-  also in the middle, and at the top from a fifth of the image.
+  also in the middle, and at the top from a twentieth of the image.
 - The viewer has what a professional looks for first: the description of the series
   and the date of the study, the sides of the patient at the edges of the image, the
   width and level of the window as numbers (typed, or with the right button of the
@@ -30,7 +30,8 @@ with `0.`, anything may change from one to the next.
   pointer in HU, SUV, Bq/ml or as it is in the file. Descriptions and dates may say
   who somebody is: they are only in the viewer, not in the report, JSON or MCP.
 - PET opens from 0 to 7 SUV if its files leave no doubt of how to compute it, and if
-  not with a like window. Before, some opened with the liver all white.
+  not with a like window. Before, some opened with the liver all white. Those of
+  Philips in counts have SUV if its two private scales and the dose agree.
 - An ultrasound can be measured where it says its scale.
 - While measuring, dragging no longer changes the image, also if it cannot be measured.
 
