@@ -368,6 +368,7 @@ fn write_cli_specs(dir: &TempDir, specs: &[ImageSpec]) {
 fn cli_trasluz(args: &[String]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
+        .args(["--lang", "en"])
         .output()
         .expect("spawn trasluz")
 }
@@ -375,6 +376,7 @@ fn cli_trasluz(args: &[String]) -> std::process::Output {
 fn cli_trasluz_with_env(args: &[String], key: &str, value: &str) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
+        .args(["--lang", "en"])
         .env(key, value)
         .output()
         .expect("spawn trasluz")

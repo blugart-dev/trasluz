@@ -3,11 +3,11 @@
 use std::fmt::Write;
 
 use super::report::finding_lines;
-use super::text::{count, images};
 use super::{
     DoctorReport, FileIssue, Issue, Language, MediaPathEntry, SeriesReport, Severity, Status,
     StudyReport,
 };
+use crate::i18n::Catalog;
 
 /// Series shown open in each study; the rest is one click away.
 const SERIES_SHOWN: usize = 4;
@@ -99,8 +99,8 @@ impl Page {
         let _ = write!(self.out, "<{open}>{}</{name}>", esc(text));
     }
 
-    fn pick(&self, es: &'static str, en: &'static str) -> &'static str {
-        self.lang.pick(es, en)
+    fn texts(&self) -> &'static Catalog {
+        self.lang.texts()
     }
 
     fn findings<'a>(&mut self, items: impl Iterator<Item = (Severity, &'a str)>) {
@@ -124,10 +124,7 @@ impl Page {
             self.raw("</li>");
         }
         if let Some(more) = items.len().checked_sub(LIST_LIMIT).filter(|more| *more > 0) {
-            let text = match self.lang {
-                Language::Es => format!("… y {more} más."),
-                Language::En => format!("… and {more} more."),
-            };
+            let text = (self.texts().page.and_more)(&self.lang.integer(more));
             self.element("li", &text);
         }
         self.raw("</ul>");
@@ -148,8 +145,9 @@ impl Page {
         if report.what_to_do.is_empty() {
             return;
         }
+        let texts = &self.texts().page;
         self.raw("<section class=\"card\">");
-        self.element("h2", self.pick("Qué hacer", "What to do"));
+        self.element("h2", texts.what_to_do);
         for advice in &report.what_to_do {
             self.element("p", advice);
         }
@@ -157,17 +155,11 @@ impl Page {
             let _ = write!(
                 self.out,
                 "<textarea id=\"request-text\" spellcheck=\"false\" aria-label=\"{}\">{}</textarea><p><button type=\"button\" id=\"copy-request\" data-copied=\"{}\" data-failed=\"{}\">{}</button> <span id=\"copy-status\" class=\"muted\" aria-live=\"polite\"></span></p>",
-                self.lang.pick(
-                    "Texto para pedir otra copia",
-                    "Text to ask for another copy"
-                ),
+                esc(texts.request_label),
                 esc(&report.request_text),
-                self.lang.pick("Copiado", "Copied"),
-                self.lang.pick(
-                    "No se ha podido copiar: seleccione el texto y pulse Ctrl+C.",
-                    "Could not copy: select the text and press Ctrl+C."
-                ),
-                self.lang.pick("Copiar solicitud", "Copy request"),
+                esc(texts.copied),
+                esc(texts.copy_failed),
+                esc(texts.copy),
             );
         }
         self.raw("</section>\n");
@@ -178,10 +170,7 @@ impl Page {
             return;
         }
         self.raw("<section class=\"card\">");
-        self.element(
-            "h2",
-            self.pick("Cómo ver las imágenes", "How to see the images"),
-        );
+        self.element("h2", self.texts().page.how_to_see);
         for advice in &report.how_to_view {
             self.element("p", advice);
         }
@@ -199,19 +188,13 @@ impl Page {
                     esc(&series.plain_name)
                 );
             }
-            None => self.element(
-                "div class=\"thumb none\"",
-                self.pick("Sin vista previa", "No preview"),
-            ),
+            None => self.element("div class=\"thumb none\"", self.texts().page.no_preview),
         }
         self.raw("<div class=\"text\">");
         self.element("h4", &series.plain_name);
         self.raw("<p>");
         if series.preferred_for_3d && several_volumes {
-            self.element(
-                "span class=\"tag best\"",
-                self.pick("Mejor para 3D", "Best for 3D"),
-            );
+            self.element("span class=\"tag best\"", self.texts().page.best_for_3d);
             self.raw(" ");
         }
         self.element("span class=\"tag\"", &series.role);
@@ -263,21 +246,14 @@ impl Page {
         if rest.is_empty() {
             return;
         }
-        let mut summary = count(
-            self.lang,
-            rest.len(),
-            ("serie más", "series más"),
-            ("more series", "more series"),
-        );
+        let texts = self.texts();
+        let mut summary = self.lang.count(&texts.words.more_series, rest.len());
         let bad = rest
             .iter()
             .filter(|series| matches!(series.status_code, Status::Problem | Status::Unusable))
             .count();
         if bad > 0 {
-            summary.push_str(&match self.lang {
-                Language::Es => format!(" ({bad} con problemas)"),
-                Language::En => format!(" ({bad} with problems)"),
-            });
+            summary.push_str(&(texts.page.with_problems)(&self.lang.integer(bad)));
         }
         self.raw("<details class=\"rest\">");
         self.element("summary", &summary);
@@ -292,19 +268,10 @@ impl Page {
             return;
         }
         self.raw("<section class=\"card\">");
-        self.element("h2", self.pick("Qué hay dentro", "What is inside"));
-        self.element(
-            "p class=\"muted\"",
-            self.pick(
-                "Cada serie es un grupo de imágenes tomadas seguidas. En un TAC o una resonancia, cada imagen es un corte: una rebanada fina del cuerpo.",
-                "Each series is a group of images taken in a row. In a CT or MRI scan each image is a slice: a thin cut of the body.",
-            ),
-        );
-        let lang = self.lang;
-        let title = |index: usize| match lang {
-            Language::Es => format!("Estudio {}", index + 1),
-            Language::En => format!("Study {}", index + 1),
-        };
+        let texts = self.texts();
+        self.element("h2", texts.page.inside);
+        self.element("p class=\"muted\"", texts.page.what_a_series_is);
+        let title = |index: usize| (texts.words.study)(&(index + 1).to_string());
         if let [only] = report.studies.as_slice() {
             self.study(only, None);
         } else {
@@ -343,8 +310,8 @@ impl Page {
                 Some(file) => page.element("code", file),
                 None => page.raw(&esc(&issue.label)),
             }
-            page.raw(": ");
-            page.raw(&esc(&issue.message));
+            // What goes between a name and its message.
+            page.raw(&esc(&page.lang.labelled("", &issue.message)));
             if let Some(compression) = &issue.compression {
                 page.raw(&esc(&format!(" ({compression})")));
             }
@@ -354,53 +321,25 @@ impl Page {
     fn technical(&mut self, report: &DoctorReport) {
         let lang = self.lang;
         self.raw("<details class=\"card technical\">");
-        self.element(
-            "summary",
-            self.pick("Detalles técnicos", "Technical details"),
-        );
-        let mut facts = vec![count(
-            lang,
-            report.input.file_count,
-            ("archivo", "archivos"),
-            ("file", "files"),
-        )];
+        let texts = self.texts();
+        self.element("summary", texts.page.technical);
+        let mut facts = vec![lang.count(&texts.words.files, report.input.file_count)];
         if let Some(index) = &report.media.dicomdir {
-            facts.push(match lang {
-                Language::Es => format!(
-                    "el DICOMDIR nombra {} y están {}",
-                    index.referenced_count, index.present_referenced_count
-                ),
-                Language::En => format!(
-                    "the DICOMDIR names {}, of which {} are present",
-                    index.referenced_count, index.present_referenced_count
-                ),
-            });
+            facts.push((texts.page.index_counts)(
+                &lang.integer(index.referenced_count),
+                &lang.integer(index.present_referenced_count),
+            ));
         }
         self.element("p", &format!("{}.", facts.join("; ")));
         if let Some(index) = &report.media.dicomdir {
-            self.paths(
-                self.pick("Faltan (según el DICOMDIR):", "Missing (by the DICOMDIR):"),
-                &index.missing,
-            );
-            self.paths(
-                self.pick(
-                    "Están, pero el DICOMDIR no las nombra:",
-                    "Present, but not in the DICOMDIR:",
-                ),
-                &index.unreferenced,
-            );
+            self.paths(texts.page.missing, &index.missing);
+            self.paths(texts.page.unlisted, &index.unreferenced);
         }
         if let Some(zip) = &report.media.zip {
-            self.paths(
-                self.pick("Archivos del ZIP no abiertos:", "ZIP files not opened:"),
-                &zip.unsafe_entries,
-            );
+            self.paths(texts.page.zip_not_opened, &zip.unsafe_entries);
         }
         if !report.non_dicom.is_empty() {
-            self.element(
-                "p",
-                self.pick("Archivos que no son DICOM:", "Files that are not DICOM:"),
-            );
+            self.element("p", texts.page.not_dicom);
             // The ones that matter first.
             let mut entries: Vec<_> = report.non_dicom.iter().collect();
             entries.sort_by_key(|entry| !entry.suspicious);
@@ -423,13 +362,14 @@ impl Page {
             for series in &study.series {
                 let mut facts = vec![
                     format!("{} ({})", series.plain_name, series.role),
-                    images(lang, series.image_count),
+                    lang.count(&texts.words.images, series.image_count),
                 ];
                 if let (Some(rows), Some(cols)) = (series.rows, series.cols) {
                     facts.push(format!("{cols}×{rows}"));
                 }
                 if let Some([slice, row, col]) = series.spacing_mm {
-                    facts.push(format!("{col:.3}×{row:.3}×{slice:.3} mm"));
+                    let [col, row, slice] = [col, row, slice].map(|mm| lang.decimal(mm, 3));
+                    facts.push(format!("{col}×{row}×{slice} mm"));
                 }
                 if !report.uids_replaced {
                     facts.push(format!("UID {}", series.uid));
@@ -447,13 +387,7 @@ impl Page {
     fn footer(&mut self, report: &DoctorReport) {
         let texts = &report.disclaimers;
         self.raw("<footer>");
-        self.element(
-            "p",
-            self.pick(
-                "Este informe contiene imágenes del paciente. Guárdelo y compártalo como un documento médico.",
-                "This report contains images of the patient. Keep and share it as a medical document.",
-            ),
-        );
+        self.element("p", self.texts().page.keep_private);
         for text in [
             format!("{} {}", texts.thumbnails, texts.privacy),
             format!("{} {}", texts.medical, texts.no_interpretation),
@@ -466,18 +400,19 @@ impl Page {
 }
 
 pub(crate) fn render_html(report: &DoctorReport) -> String {
-    let lang = Language::parse(&report.language).unwrap_or(Language::Es);
+    let lang = Language::parse(&report.language).unwrap_or(Language::En);
+    let texts = lang.texts();
     let mut page = Page {
         lang,
         out: String::new(),
     };
-    let title = page.pick("Comprobación de su copia", "Check of your copy");
     let _ = write!(
         page.out,
-        "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">\n<title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n",
-        lang.code()
+        "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">\n<title>{} · Trasluz</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n",
+        lang.code(),
+        esc(texts.page.title)
     );
-    page.element("h1", title);
+    page.element("h1", texts.tagline);
     let (class, icon) = tone(report.verdict_code);
     let _ = write!(page.out, "<section class=\"card verdict-card {class}\">");
     if report.verdict_code == Status::NoStudies {
@@ -486,7 +421,9 @@ pub(crate) fn render_html(report: &DoctorReport) -> String {
         for hint in hints {
             page.element("p", &hint.message);
         }
-        page.raw("</section>\n</main>\n</body>\n</html>\n");
+        page.raw("</section>\n<footer>");
+        page.element("p", &report.disclaimers.medical);
+        page.raw("</footer>\n</main>\n</body>\n</html>\n");
         return page.out;
     }
     page.element(
@@ -498,17 +435,9 @@ pub(crate) fn render_html(report: &DoctorReport) -> String {
         page.element("p class=\"limits\"", &report.disclaimers.integrity);
     }
     page.raw("</section>\n");
-    page.findings_section(
-        report,
-        Severity::Defect,
-        lang.pick("Qué está mal", "What is wrong"),
-    );
+    page.findings_section(report, Severity::Defect, texts.page.what_is_wrong);
     page.what_to_do(report);
-    page.findings_section(
-        report,
-        Severity::Notice,
-        lang.pick("Conviene saber", "Good to know"),
-    );
+    page.findings_section(report, Severity::Notice, texts.page.good_to_know);
     page.how_to_view(report);
     page.contents(report);
     page.technical(report);

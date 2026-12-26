@@ -103,7 +103,9 @@ into focused modules.
 
 ### CLI and MCP
 
-- `src/cli.rs` parses commands, runs CLI operations, and writes JSON/PNG output.
+- `src/cli.rs` finds the command, runs CLI operations, and writes JSON/PNG
+  output. `src/cli/options.rs` parses their options and `src/cli/messages.rs`
+  has the choice of language, the help and errors in words.
 - `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
   paths, double click), and decides where the report goes.
 - `src/mcp.rs` defines shared MCP protocol/session types and public server entry
@@ -125,8 +127,7 @@ into focused modules.
   `region_statistics`, `volume_extrema`, `line_profile`).
 - `src/mcp/args.rs`, `args_render.rs`, `args_probe.rs`, and `args_line.rs`
   parse and validate tool arguments.
-- `src/doctor.rs` defines the study check: options, `Language`, privacy,
-  progress, `Severity`, `Status`, the report types and the entry points
+- `src/doctor.rs` defines the study check: options, privacy, progress, `Severity`, `Status`, the report types and the entry points
   `diagnose_path` and `render_html_report`.
   - `problem.rs`: inputs that cannot be checked, in words.
   - `media.rs`: the files of a folder, disc or ZIP; `zip.rs` reads the archive.
@@ -135,12 +136,26 @@ into focused modules.
     not open, `lost.rs` finds parts of images that the copy lost,
     `media_checks.rs` checks the ZIP and the `DICOMDIR`, `numbers.rs` looks for
     missing image numbers, `identity.rs`
-    compares patients, `series.rs` describes each series.
+    compares patients, `stacks.rs` makes sets of the images of a series and
+    `series.rs` describes them.
   - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
-    `html.rs`: the page. `text.rs`: plurals and lists.
+    `html.rs`: the page.
 - `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;
   `src/mcp/session.rs` additionally resolves confined folder or `.zip` input
   paths for it.
+
+### Languages
+
+- `src/i18n.rs` defines `Language`: the one of the system, plurals, numbers and
+  lists.
+- `src/i18n/catalog.rs` says which texts there are, as structs without defaults.
+  `en.rs`, `es.rs`, `fr.rs`, `de.rs`, `pt.rs` and `it.rs` each fill them in one
+  `static`, so a missing text does not compile.
+- `src/i18n/os.rs` asks Windows, the environment or macOS for the languages of
+  the user.
+
+To add a language: a module, a variant of `Language`, and what the compiler
+then asks for. `tests/languages.rs` has the list of those to compare.
 
 ## Data flow
 

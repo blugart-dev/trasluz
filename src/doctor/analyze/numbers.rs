@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::doctor::text::{join, sentence};
 use crate::doctor::{Issue, Language, Severity};
 
 /// Machines that count in larger steps do not count images.
@@ -131,42 +130,23 @@ pub(super) fn numbering_issue(
     } else {
         Severity::Notice
     };
+    let texts = &lang.texts().findings;
     match numbering {
         Numbering::Missing(count, holes) => {
             let mut list: Vec<String> = holes.iter().take(MAX_LISTED).map(hole_label).collect();
             if holes.len() > MAX_LISTED {
-                list.push(lang.pick("otros", "others").to_string());
+                list.push(lang.texts().words.other_numbers.to_string());
             }
-            let message = sentence(
-                lang,
-                *count,
-                (
-                    "Por la numeración, puede que falte 1 imagen (número {list}), o que el hospital la descartara.",
-                    "Por la numeración, puede que falten {} imágenes (números {list}), o que el hospital las descartara.",
-                ),
-                (
-                    "Going by the numbers, 1 image may be missing (number {list}), or the hospital may have discarded it.",
-                    "Going by the numbers, {} images may be missing (numbers {list}), or the hospital may have discarded them.",
-                ),
-            )
-            .replace("{list}", &join(lang, &list));
+            let message = lang.count_with(&texts.missing_numbers, *count, &lang.join(&list));
             Issue::counted(CODE, severity, *count, message)
         }
         Numbering::Every(step) => {
-            let message = match (lang, contiguous) {
-                (Language::Es, false) => format!(
-                    "Las imágenes están numeradas de {step} en {step}: puede que falten las de en medio, o que la máquina las numerara así."
-                ),
-                (Language::Es, true) => format!(
-                    "Las imágenes están numeradas de {step} en {step}, pero no quedan huecos entre los cortes; suele ser normal."
-                ),
-                (Language::En, false) => format!(
-                    "The images are numbered in steps of {step}: those in between may be missing, or the machine may have numbered them so."
-                ),
-                (Language::En, true) => format!(
-                    "The images are numbered in steps of {step}, but there are no gaps between slices; this is usually normal."
-                ),
+            let message = if contiguous {
+                texts.numbered_in_steps_contiguous
+            } else {
+                texts.numbered_in_steps
             };
+            let message = message(&step.to_string());
             Issue::new(CODE, severity, message)
         }
     }

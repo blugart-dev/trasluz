@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::dicom::{DicomImage, extract_series_uid, parse_dicom, parse_dicom_metadata};
-use crate::error::Error;
+use crate::error::{Error, SeriesProblem};
 use crate::limits::{KeptTally, shortened};
 
 use super::assemble::assemble_series_groups;
@@ -621,12 +621,13 @@ pub fn load_volume(dir: &Path, series_uid: &str) -> Result<Volume, Error> {
         return Ok(volume);
     }
     if let Some(reason) = skipped_reason {
-        return Err(Error::Usage(format!(
-            "series '{series_uid}' was skipped: {reason}"
-        )));
+        return Err(Error::Series(SeriesProblem::Skipped {
+            series: series_uid.to_string(),
+            reason,
+        }));
     }
-    Err(Error::Usage(format!(
-        "series '{series_uid}' was not found in directory {}",
-        dir.display()
-    )))
+    Err(Error::Series(SeriesProblem::NotFound {
+        series: series_uid.to_string(),
+        directory: Some(dir.to_path_buf()),
+    }))
 }

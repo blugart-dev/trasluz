@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dicom::parse_dicomdir;
 use crate::doctor::media::{InputKind, MediaInput, MediaProblemKind};
-use crate::doctor::text::sentence;
 use crate::doctor::zip::ZipEntryProblem;
 use crate::doctor::{
     DicomDirReport, Issue, Language, MediaPathEntry, Privacy, Severity, ZipReport,
 };
+use crate::i18n::Plural;
 
 use super::files::is_dicomdir;
 
@@ -44,12 +44,12 @@ pub(super) struct IndexAudit {
 fn path_entries<'a>(
     paths: impl Iterator<Item = &'a String>,
     privacy: &Privacy,
-    label: &str,
+    label: fn(&str) -> String,
 ) -> Vec<MediaPathEntry> {
     paths
         .enumerate()
         .map(|(index, path)| MediaPathEntry {
-            label: format!("{label} {}", index + 1),
+            label: label(&(index + 1).to_string()),
             file: privacy.file(path),
         })
         .collect()
@@ -139,62 +139,35 @@ pub(super) fn audit_index(
         })
         .cloned()
         .collect();
-    let mut push = |code: &'static str, severity, n: usize, es, en| {
+    let texts = &lang.texts().copy;
+    let mut push = |code: &'static str, severity, n: usize, text: &Plural| {
         if n > 0 {
-            issues.push(Issue::counted(code, severity, n, sentence(lang, n, es, en)));
+            issues.push(Issue::counted(code, severity, n, lang.count(text, n)));
         }
     };
     push(
         "dicomdir_corrupt",
         Severity::Defect,
         damaged,
-        (
-            "El índice del disco (DICOMDIR) está dañado; algunos visores no abrirán el disco.",
-            "{} índices del disco (DICOMDIR) están dañados; algunos visores no abrirán el disco.",
-        ),
-        (
-            "The disc index (DICOMDIR) is corrupt; some viewers will not open the disc.",
-            "{} disc indexes (DICOMDIR) are corrupt; some viewers will not open the disc.",
-        ),
+        &texts.index_corrupt,
     );
     push(
         "dicomdir_missing_files",
         Severity::Defect,
         missing.len(),
-        (
-            "Falta 1 archivo que el índice del disco (DICOMDIR) nombra.",
-            "Faltan {} archivos que el índice del disco (DICOMDIR) nombra.",
-        ),
-        (
-            "1 file named by the disc index (DICOMDIR) is missing.",
-            "{} files named by the disc index (DICOMDIR) are missing.",
-        ),
+        &texts.index_missing,
     );
     push(
         "dicomdir_unreferenced_files",
         Severity::Notice,
         unreferenced.len(),
-        (
-            "1 imagen está en la copia pero no en el índice del disco (DICOMDIR); algunos visores no la mostrarán.",
-            "{} imágenes están en la copia pero no en el índice del disco (DICOMDIR); algunos visores no las mostrarán.",
-        ),
-        (
-            "1 image is in the copy but not in the disc index (DICOMDIR); some viewers will not show it.",
-            "{} images are in the copy but not in the disc index (DICOMDIR); some viewers will not show them.",
-        ),
+        &texts.index_unlisted,
     );
     push(
         "dicomdir_unsafe_reference",
         Severity::Notice,
         outside,
-        (
-            "El índice del disco (DICOMDIR) nombra 1 archivo fuera del disco; no se ha abierto.",
-            "El índice del disco (DICOMDIR) nombra {} archivos fuera del disco; no se han abierto.",
-        ),
-        (
-            "The disc index (DICOMDIR) names 1 file outside the disc; it was not opened.",
-            "The disc index (DICOMDIR) names {} files outside the disc; they were not opened.",
-        ),
+        &texts.index_outside,
     );
     let report = DicomDirReport {
         present: true,
@@ -207,15 +180,11 @@ pub(super) fn audit_index(
         present_referenced_count: referenced.len() - missing.len(),
         missing_count: missing.len(),
         unreferenced_count: unreferenced.len(),
-        missing: path_entries(
-            missing.iter(),
-            privacy,
-            lang.pick("archivo que falta", "missing file"),
-        ),
+        missing: path_entries(missing.iter(), privacy, lang.texts().words.missing_file),
         unreferenced: path_entries(
             unreferenced.iter(),
             privacy,
-            lang.pick("imagen no listada", "unlisted image"),
+            lang.texts().words.unlisted_image,
         ),
     };
     IndexAudit {
@@ -238,57 +207,32 @@ pub(super) fn listing_issues(
             .filter(|problem| problem.kind == *kind)
             .count()
     };
+    let texts = &lang.texts().copy;
     let mut general = Vec::new();
     let mut zip_issues = Vec::new();
-    let n = count(&MediaProblemKind::LinkSkipped);
-    if n > 0 {
-        general.push(Issue::counted(
-            "link_skipped",
-            Severity::Notice,
-            n,
-            sentence(
-                lang,
-                n,
-                (
-                    "Hay 1 enlace a otra carpeta; no se ha seguido.",
-                    "Hay {} enlaces a otras carpetas; no se han seguido.",
-                ),
-                (
-                    "There is 1 link to another folder; it was not followed.",
-                    "There are {} links to other folders; they were not followed.",
-                ),
-            ),
-        ));
-    }
-    let n = count(&MediaProblemKind::ReadProblem);
-    if n > 0 {
-        general.push(Issue::counted(
-            "media_read_problem",
-            Severity::Defect,
-            n,
-            sentence(
-                lang,
-                n,
-                (
-                    "1 carpeta o archivo no se puede leer.",
-                    "{} carpetas o archivos no se pueden leer.",
-                ),
-                (
-                    "1 folder or file cannot be read.",
-                    "{} folders or files cannot be read.",
-                ),
-            ),
-        ));
-    }
+    let mut push = |code: &'static str, severity, kind: &MediaProblemKind, text: &Plural| {
+        let n = count(kind);
+        if n > 0 {
+            general.push(Issue::counted(code, severity, n, lang.count(text, n)));
+        }
+    };
+    push(
+        "link_skipped",
+        Severity::Notice,
+        &MediaProblemKind::LinkSkipped,
+        &texts.links,
+    );
+    push(
+        "media_read_problem",
+        Severity::Defect,
+        &MediaProblemKind::ReadProblem,
+        &texts.unreadable,
+    );
     if count(&MediaProblemKind::ZipCountMismatch) > 0 {
         zip_issues.push(Issue::new(
             "zip_count_mismatch",
             Severity::Defect,
-            lang.pick(
-                "El ZIP dice contener un número de archivos distinto del que tiene. Puede estar incompleto; vuelva a descargarlo.",
-                "The ZIP claims a different number of files than it has. It may be incomplete; download it again.",
-            )
-            .to_string(),
+            texts.zip_count.to_string(),
         ));
     }
     let entry_problems: Vec<&ZipEntryProblem> = media
@@ -299,68 +243,38 @@ pub(super) fn listing_issues(
             _ => None,
         })
         .collect();
-    let entries = |matching: &dyn Fn(&ZipEntryProblem) -> bool| {
-        entry_problems
+    let mut push = |code: &'static str, severity, kind: &ZipEntryProblem, text: &Plural| {
+        let n = entry_problems
             .iter()
-            .filter(|problem| matching(problem))
-            .count()
-    };
-    let mut push = |code: &'static str, severity, n: usize, es, en| {
+            .filter(|problem| **problem == kind)
+            .count();
         if n > 0 {
-            zip_issues.push(Issue::counted(code, severity, n, sentence(lang, n, es, en)));
+            zip_issues.push(Issue::counted(code, severity, n, lang.count(text, n)));
         }
     };
     push(
         "zip_encrypted_entry",
         Severity::Notice,
-        entries(&|problem| *problem == ZipEntryProblem::Encrypted),
-        (
-            "1 archivo del ZIP tiene contraseña. Descomprímalo con ella y arrastre la carpeta.",
-            "{} archivos del ZIP tienen contraseña. Descomprímalo con ella y arrastre la carpeta.",
-        ),
-        (
-            "1 file in the ZIP has a password. Extract it with the password and drop the folder.",
-            "{} files in the ZIP have a password. Extract it with the password and drop the folder.",
-        ),
+        &ZipEntryProblem::Encrypted,
+        &texts.zip_password,
     );
     push(
         "zip_entry_corrupt",
         Severity::Defect,
-        entries(&|problem| *problem == ZipEntryProblem::Corrupt),
-        (
-            "1 archivo del ZIP está dañado. Vuelva a descargar el ZIP.",
-            "{} archivos del ZIP están dañados. Vuelva a descargar el ZIP.",
-        ),
-        (
-            "1 file in the ZIP is corrupt. Download the ZIP again.",
-            "{} files in the ZIP are corrupt. Download the ZIP again.",
-        ),
+        &ZipEntryProblem::Corrupt,
+        &texts.zip_corrupt,
     );
     push(
         "zip_entry_too_large",
         Severity::Notice,
-        entries(&|problem| *problem == ZipEntryProblem::TooLarge),
-        (
-            "1 archivo del ZIP es demasiado grande para comprobarlo.",
-            "{} archivos del ZIP son demasiado grandes para comprobarlos.",
-        ),
-        (
-            "1 file in the ZIP is too large to check.",
-            "{} files in the ZIP are too large to check.",
-        ),
+        &ZipEntryProblem::TooLarge,
+        &texts.zip_too_large,
     );
     push(
         "zip_unsafe_path",
         Severity::Notice,
-        entries(&|problem| *problem == ZipEntryProblem::UnsafePath),
-        (
-            "1 archivo del ZIP apunta fuera de su carpeta; no se ha abierto.",
-            "{} archivos del ZIP apuntan fuera de su carpeta; no se han abierto.",
-        ),
-        (
-            "1 file in the ZIP points outside its folder; it was not opened.",
-            "{} files in the ZIP point outside their folder; they were not opened.",
-        ),
+        &ZipEntryProblem::UnsafePath,
+        &texts.zip_outside,
     );
     let methods: BTreeSet<&str> = entry_problems
         .iter()
@@ -373,14 +287,7 @@ pub(super) fn listing_issues(
         zip_issues.push(Issue::new(
             "zip_unsupported_compression",
             Severity::Notice,
-            match lang {
-                Language::Es => format!(
-                    "El ZIP usa una compresión que Trasluz no sabe leer ({method}). Descomprímalo y arrastre la carpeta."
-                ),
-                Language::En => format!(
-                    "The ZIP uses a compression Trasluz cannot read ({method}). Extract it and drop the folder."
-                ),
-            },
+            (texts.zip_compression)(method),
         ));
     }
     let unsafe_paths = media
@@ -391,7 +298,7 @@ pub(super) fn listing_issues(
     let zip = (media.kind == InputKind::Zip).then(|| ZipReport {
         entry_count: media.zip.as_ref().map_or(0, |zip| zip.entries.len()),
         file_count: media.files.len(),
-        unsafe_entries: path_entries(unsafe_paths, privacy, lang.pick("archivo", "file")),
+        unsafe_entries: path_entries(unsafe_paths, privacy, lang.texts().words.file),
         problems: zip_issues.clone(),
     });
     general.extend(zip_issues);

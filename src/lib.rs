@@ -7,6 +7,7 @@ pub mod cli;
 pub mod dicom;
 pub mod doctor;
 pub mod error;
+pub mod i18n;
 mod limits;
 pub mod mcp;
 pub mod render;

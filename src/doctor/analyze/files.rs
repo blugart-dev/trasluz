@@ -156,48 +156,38 @@ impl Category {
     }
 
     pub(super) fn label(self, lang: Language) -> &'static str {
+        let texts = &lang.texts().files;
         match self {
-            Self::Autorun => lang.pick("archivo de inicio automático", "startup information file"),
-            Self::Viewer => lang.pick("programa o visor", "viewer or executable"),
-            Self::Pdf => lang.pick("documento PDF", "PDF document"),
-            Self::Jpeg => lang.pick("imagen JPEG", "JPEG image"),
-            Self::Text => lang.pick("documento de texto", "text document"),
-            Self::Archive => lang.pick("ZIP", "ZIP file"),
-            Self::System => lang.pick("archivo del sistema", "system file"),
-            Self::Other => lang.pick("otro archivo", "other file"),
-            Self::Empty => lang.pick("archivo vacío", "empty file"),
-            Self::Truncated => lang.pick("archivo cortado", "truncated file"),
-            Self::Zeroed => lang.pick("archivo en blanco", "blank file"),
-            Self::Unrecognized => lang.pick("archivo irreconocible", "unrecognized file"),
+            Self::Autorun => texts.autorun,
+            Self::Viewer => texts.viewer,
+            Self::Pdf => texts.pdf,
+            Self::Jpeg => texts.jpeg,
+            Self::Text => texts.text,
+            Self::Archive => texts.archive,
+            Self::System => texts.system,
+            Self::Other => texts.other,
+            Self::Empty => texts.empty,
+            Self::Truncated => texts.truncated,
+            Self::Zeroed => texts.zeroed,
+            Self::Unrecognized => texts.unrecognized,
         }
     }
 
     pub(super) fn message(self, lang: Language) -> &'static str {
+        let texts = &lang.texts().files;
         match self {
-            Self::Empty => lang.pick(
-                "Está vacío; debería ser una imagen.",
-                "It is empty; it should be an image.",
-            ),
-            Self::Truncated => lang.pick(
-                "Está cortado; debería ser una imagen.",
-                "It is truncated; it should be an image.",
-            ),
-            Self::Zeroed => lang.pick(
-                "Está relleno de ceros; debería ser una imagen.",
-                "It is filled with zeros; it should be an image.",
-            ),
-            Self::Unrecognized => lang.pick(
-                "Su contenido es irreconocible; debería ser una imagen.",
-                "Its content is unrecognized; it should be an image.",
-            ),
-            Self::Archive => lang.pick(
-                "Es un ZIP dentro de la copia; su contenido no se ha comprobado.",
-                "It is a ZIP inside the copy; its content was not checked.",
-            ),
-            _ => lang.pick(
-                "Es normal que esté; no es una imagen médica.",
-                "It is normal to find it; it is not a medical image.",
-            ),
+            Self::Empty => texts.is_empty,
+            Self::Truncated => texts.is_cut,
+            Self::Zeroed => texts.is_zeroed,
+            Self::Unrecognized => texts.is_unrecognized,
+            Self::Archive => texts.is_archive,
+            Self::Autorun
+            | Self::Viewer
+            | Self::Pdf
+            | Self::Jpeg
+            | Self::Text
+            | Self::System
+            | Self::Other => texts.is_normal,
         }
     }
 }

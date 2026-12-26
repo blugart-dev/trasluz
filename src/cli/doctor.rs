@@ -13,6 +13,9 @@ use crate::doctor::{
 };
 use crate::error::Error;
 
+use super::messages::{heading, said, take_language};
+use super::options::{option_value, parse_flag, shows_free_text, split_option};
+
 struct Options {
     lang: Language,
     show_free_text: bool,
@@ -20,120 +23,30 @@ struct Options {
     json_out: Option<PathBuf>,
 }
 
-fn say(lang: Language, es: &str, en: &str) -> Error {
-    Error::Localized(lang.pick(es, en).to_string())
-}
-
-/// The language asked for, known before anything else can go wrong.
-fn asked_language(args: &[OsString]) -> Language {
-    let mut previous = "";
-    for arg in args.iter().filter_map(|arg| arg.to_str()) {
-        let value = ["--lang", "--language"].iter().find_map(|name| {
-            if previous == *name {
-                Some(arg)
-            } else {
-                arg.strip_prefix(name)?.strip_prefix('=')
-            }
-        });
-        if let Some(lang) = value.and_then(|value| Language::parse(value).ok()) {
-            return lang;
-        }
-        previous = arg;
-    }
-    Language::Es
-}
-
-fn parse_flag(lang: Language, name: &str, value: Option<&str>) -> Result<bool, Error> {
-    match value
-        .map(|value| value.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        None | Some("true" | "1" | "yes" | "on") => Ok(true),
-        Some("false" | "0" | "no" | "off") => Ok(false),
-        Some(_) => Err(say(
-            lang,
-            &format!("La opción --{name} solo admite «true» o «false»."),
-            &format!("Option --{name} takes only “true” or “false”."),
-        )),
-    }
-}
-
-fn parse_options(args: &[OsString]) -> Result<Options, Error> {
-    let lang = asked_language(args);
+fn parse_options(args: &[OsString], lang: Language) -> Result<Options, Error> {
+    let texts = &lang.texts().cli;
     let mut options = Options {
         lang,
         show_free_text: false,
         out: None,
         json_out: None,
     };
-    let mut lang_seen = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let text = arg.to_string_lossy();
-        let Some(option) = text.strip_prefix("--").filter(|name| !name.is_empty()) else {
-            return Err(say(
-                lang,
-                &format!(
-                    "No entiendo «{text}». Si es una ruta con espacios, póngala entre comillas."
-                ),
-                &format!(
-                    "I do not understand “{text}”. If it is a path with spaces, put it in quotes."
-                ),
-            ));
+        let (name, inline) = split_option(lang, &arg.to_string_lossy())?;
+        if shows_free_text(&name) {
+            options.show_free_text = parse_flag(lang, &name, inline.as_deref())?;
+            continue;
+        }
+        let option = format!("--{name}");
+        let place = match name.as_str() {
+            "out" | "html" | "report" => &mut options.out,
+            "json-out" | "json" | "json-file" => &mut options.json_out,
+            _ => return Err(said((texts.no_such_option)(&option))),
         };
-        let (name, inline) = match option.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
-            None => (option, None),
-        };
-        let mut value = || match inline {
-            Some(value) => Ok(OsString::from(value)),
-            None => args
-                .next()
-                .filter(|next| !next.to_string_lossy().starts_with("--"))
-                .cloned()
-                .ok_or_else(|| {
-                    say(
-                        lang,
-                        &format!("Falta el valor de la opción --{name}."),
-                        &format!("Option --{name} needs a value."),
-                    )
-                }),
-        };
-        let repeated = match name {
-            "show-free-text" | "expose-free-text" | "allow-free-text" | "include-free-text"
-            | "free-text" | "show-real-text" | "show-private-text" | "show-paths" => {
-                options.show_free_text = parse_flag(lang, name, inline)?;
-                false
-            }
-            "lang" | "language" => {
-                let value = value()?;
-                options.lang = Language::parse(&value.to_string_lossy()).map_err(|_| {
-                    say(
-                        lang,
-                        "La opción --lang solo admite «es» o «en».",
-                        "Option --lang takes only “es” or “en”.",
-                    )
-                })?;
-                std::mem::replace(&mut lang_seen, true)
-            }
-            "out" | "html" | "report" => options.out.replace(value()?.into()).is_some(),
-            "json-out" | "json" | "json-file" => {
-                options.json_out.replace(value()?.into()).is_some()
-            }
-            _ => {
-                return Err(say(
-                    lang,
-                    &format!("No existe la opción --{name}."),
-                    &format!("There is no option --{name}."),
-                ));
-            }
-        };
-        if repeated {
-            return Err(say(
-                lang,
-                &format!("La opción --{name} está repetida."),
-                &format!("Option --{name} is repeated."),
-            ));
+        let value = option_value(lang, &name, inline, &mut args)?;
+        if place.replace(value.into()).is_some() {
+            return Err(said((texts.repeated)(&option)));
         }
     }
     Ok(options)
@@ -152,8 +65,10 @@ fn report_folder(lang: Language) -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home(".local/share"))
     };
-    base.filter(|base| base.is_absolute())
-        .map(|base| base.join("trasluz").join(lang.pick("informes", "reports")))
+    base.filter(|base| base.is_absolute()).map(|base| {
+        base.join("trasluz")
+            .join(lang.texts().console.reports_folder)
+    })
 }
 
 /// Options for a file only its owner can read; reports show the patient.
@@ -189,7 +104,7 @@ fn is_on_copy(folder: &Path, input: &Path) -> io::Result<bool> {
 }
 
 fn save_new(folder: &Path, lang: Language, html: &str) -> io::Result<PathBuf> {
-    let name = lang.pick("informe", "report");
+    let name = lang.texts().console.report_file;
     let mut number = fs::read_dir(folder)?.count() + 1;
     loop {
         let path = folder.join(format!("{name}-{number}.html"));
@@ -231,15 +146,15 @@ fn save_report(input: &Path, lang: Language, html: &str) -> io::Result<PathBuf> 
 }
 
 fn cannot_save(lang: Language) -> Error {
-    Error::Localized(InputProblem::CannotSaveReport.message(lang).to_string())
+    said(InputProblem::CannotSaveReport.message(lang).to_string())
 }
 
 fn check(input: &Path, options: &Options) -> Result<(DoctorReport, PathBuf), Error> {
     let lang = options.lang;
     let mut doctor = DoctorOptions::new(lang, options.show_free_text);
     doctor.progress = true;
-    let report = diagnose_path(input, &doctor)
-        .map_err(|error| Error::Localized(explain_error(&error, lang)))?;
+    let report =
+        diagnose_path(input, &doctor).map_err(|error| said(explain_error(&error, lang)))?;
     let html = render_html_report(&report);
     let path = match &options.out {
         Some(path) => write_to(path, &html).map(|()| path.clone()),
@@ -258,32 +173,25 @@ fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
         0 => String::new(),
         _ => format!("\n{}", report.disclaimers.integrity),
     };
+    let texts = &lang.texts().console;
     tell(&format!(
         "\n{}{limits}\n\n{}\n  {}\n{}",
         report.summary.headline,
-        lang.pick("Informe guardado en:", "Report saved in:"),
+        texts.saved_in,
         path.display(),
-        lang.pick(
-            "Contiene imágenes del paciente: guárdelo y compártalo como un documento médico.",
-            "It contains images of the patient: keep and share it as a medical document."
-        )
+        texts.keep_private
     ));
 }
 
 /// `trasluz doctor <path> [options]`.
-pub(super) fn command(args: &[OsString]) -> Result<(), Error> {
-    let lang = asked_language(args);
+pub(super) fn command(args: &[OsString], lang: Language) -> Result<(), Error> {
     let Some((input, rest)) = args
         .split_first()
         .filter(|(input, _)| !input.to_string_lossy().starts_with("--"))
     else {
-        return Err(say(
-            lang,
-            "Diga qué quiere comprobar: trasluz doctor <carpeta, disco o ZIP>",
-            "Say what to check: trasluz doctor <folder, disc or ZIP> --lang en",
-        ));
+        return Err(said(lang.texts().cli.what_to_check.to_string()));
     };
-    let options = parse_options(rest)?;
+    let options = parse_options(rest, lang)?;
     let (report, path) = check(&clean_path(input), &options)?;
     let json = to_json(&report)?;
     if let Some(json_path) = &options.json_out {
@@ -325,16 +233,15 @@ fn looks_like_path(arg: &OsStr) -> bool {
 /// Whether the program was started by hand, with no command: by dropping
 /// something on it or with a double click.
 pub fn started_by_hand(args: &[OsString]) -> bool {
-    match args.first() {
-        None => true,
-        Some(first) => {
-            let text = first.to_string_lossy();
-            match text.strip_prefix("--") {
-                Some(option) => option.starts_with("lang"),
-                None => !super::is_command(&text) && looks_like_path(first),
-            }
-        }
-    }
+    is_by_hand(&take_language(args).1)
+}
+
+/// The same, once the language has been taken out.
+pub(super) fn is_by_hand(args: &[OsString]) -> bool {
+    args.first().is_none_or(|first| {
+        let text = first.to_string_lossy();
+        !text.starts_with("--") && !super::is_command(&text) && looks_like_path(first)
+    })
 }
 
 fn open_in_browser(path: &Path) -> bool {
@@ -364,10 +271,7 @@ fn check_and_open(input: &Path, options: &Options) -> Result<(), Error> {
     let (report, path) = check(input, options)?;
     tell_result(options.lang, &report, &path);
     if !open_in_browser(&path) {
-        tell(options.lang.pick(
-            "No he podido abrirlo: búsquelo en esa carpeta y haga doble clic.",
-            "I could not open it: find it in that folder and double-click it.",
-        ));
+        tell(options.lang.texts().console.cannot_open);
     }
     Ok(())
 }
@@ -382,38 +286,14 @@ fn dropped_path(lang: Language, paths: &[OsString]) -> Result<PathBuf, Error> {
     if joined.exists() {
         return Ok(joined);
     }
-    Err(say(
-        lang,
-        "Ha arrastrado varias cosas. Arrastre solo una: la carpeta, el disco o el ZIP.",
-        "You dropped several things. Drop just one: the folder, the disc or the ZIP.",
-    ))
+    Err(said(lang.texts().console.several_things.to_string()))
 }
 
 fn ask_for_copies(options: &Options) -> Result<(), Error> {
     let lang = options.lang;
-    tell(lang.pick(
-        "Trasluz: compruebe sus imágenes médicas. No es un dispositivo médico.
-
-Este programa comprueba la copia de una prueba médica (TAC, resonancia,
-radiografía…) que le dieron en un disco, una carpeta o un ZIP.
-
-Cómo se usa:
-  - Arrastre la carpeta, el disco o el ZIP a esta ventana y pulse Intro.
-  - O, la próxima vez, suéltelo encima del icono del programa.
-
-No cambia nada en la copia ni envía nada por internet.",
-        "Trasluz: check your medical images. Not a medical device.
-
-This program checks the copy of a medical imaging study (CT, MRI, X-ray…)
-you were given on a disc, in a folder or as a ZIP.
-
-How to use it:
-  - Drag the folder, the disc or the ZIP into this window and press Enter.
-  - Or, next time, drop it on the icon of the program.
-
-It changes nothing in the copy and sends nothing over the internet.",
-    ));
-    let mut last = Err(Error::Usage(format!("missing command\n{}", super::USAGE)));
+    let texts = lang.texts();
+    tell(&format!("{}\n\n{}", heading(texts), texts.console.intro));
+    let mut last = Err(said(texts.cli.what_to_check.to_string()));
     let mut line = String::new();
     loop {
         let _ = write!(io::stderr(), "\n> ");
@@ -429,21 +309,18 @@ It changes nothing in the copy and sends nothing over the internet.",
         if let Err(error) = &last {
             tell(&format!("\n{error}"));
         }
-        tell(lang.pick(
-            "\nPara comprobar otra copia, arrástrela aquí y pulse Intro. Para terminar, cierre la ventana.",
-            "\nTo check another copy, drag it here and press Enter. To finish, close the window.",
-        ));
+        tell(&format!("\n{}", texts.console.another));
     }
 }
 
 /// `trasluz` alone or with something dropped on it.
-pub(super) fn by_hand(args: &[OsString]) -> Result<(), Error> {
+pub(super) fn by_hand(args: &[OsString], lang: Language) -> Result<(), Error> {
     let first_option = args
         .iter()
         .position(|arg| arg.to_string_lossy().starts_with("--"))
         .unwrap_or(args.len());
     let (paths, options) = args.split_at(first_option);
-    let options = parse_options(options)?;
+    let options = parse_options(options, lang)?;
     if paths.is_empty() {
         ask_for_copies(&options)
     } else {
@@ -454,13 +331,11 @@ pub(super) fn by_hand(args: &[OsString]) -> Result<(), Error> {
 /// A window opened by a drop closes with the program, taking its messages
 /// with it: wait until they have been read.
 pub fn wait_before_closing(args: &[OsString]) {
-    if !started_by_hand(args) || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    let (lang, args, _) = take_language(args);
+    if !is_by_hand(&args) || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return;
     }
-    tell(asked_language(args).pick(
-        "\nPulse Intro para cerrar esta ventana.",
-        "\nPress Enter to close this window.",
-    ));
+    tell(&format!("\n{}", lang.texts().console.press_to_close));
     let _ = io::stdin().lock().read_line(&mut String::new());
 }
 
@@ -491,6 +366,8 @@ mod tests {
         assert!(by_hand(&["E:\\"]));
         assert!(by_hand(&["C:\\Users\\Ana\\TAC"]));
         assert!(by_hand(&["--lang", "en"]));
+        assert!(by_hand(&["--lang=xx"]));
+        assert!(!by_hand(&["--lang", "en", "series"]));
         assert!(!by_hand(&["bogus"]));
         assert!(!by_hand(&["series", "C:\\"]));
         assert!(!by_hand(&["--bogus"]));

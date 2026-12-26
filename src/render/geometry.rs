@@ -366,11 +366,11 @@ pub(super) fn canonical_plane_native_index(
         geometry.counts[config.normal_axis]
     };
     if index >= count {
-        let max = count.saturating_sub(1);
-        return Err(render_error(format!(
-            "{} index {index} is out of range 0..{max}",
-            plane.as_str()
-        )));
+        return Err(Error::NoSuchSlice {
+            plane: plane.as_str(),
+            index,
+            last: count.saturating_sub(1),
+        });
     }
     let (normal_patient, _, _, _, _) = plane_definition(plane);
     let component = geometry.axes[config.normal_axis][normal_patient];

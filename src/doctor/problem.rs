@@ -28,67 +28,23 @@ pub enum InputProblem {
 
 impl InputProblem {
     pub fn message(self, lang: Language) -> &'static str {
+        let texts = &lang.texts().inputs;
         match self {
-            Self::NotFound => lang.pick(
-                "No encuentro esa carpeta o ese archivo. Si es un disco, compruebe que sigue puesto.",
-                "I cannot find that folder or file. If it is a disc, check that it is still inserted.",
-            ),
-            Self::NoPermission => lang.pick(
-                "Windows no me deja leer esa carpeta. Cópiela al escritorio y arrastre la copia.",
-                "The system does not let me read that folder. Copy it to the desktop and drop the copy.",
-            ),
-            Self::Unreadable => lang.pick(
-                "No he podido leerlo. Si es un disco, límpielo y pruebe otra vez, o pruebe en otro ordenador.",
-                "I could not read it. If it is a disc, clean it and try again, or try another computer.",
-            ),
-            Self::OtherArchive => lang.pick(
-                "No puedo leer este tipo de archivo comprimido (.rar, .7z, .iso…). Descomprímalo (un .iso se abre con doble clic) y arrastre la carpeta.",
-                "I cannot read this kind of archive (.rar, .7z, .iso…). Extract it (an .iso opens with a double click) and drop the folder.",
-            ),
-            Self::Shortcut => lang.pick(
-                "Eso es un acceso directo. Arrastre la carpeta de verdad.",
-                "That is a shortcut. Drop the real folder.",
-            ),
-            Self::Link => lang.pick(
-                "Eso es un enlace a otra carpeta. Arrastre la carpeta de verdad.",
-                "That is a link to another folder. Drop the real folder.",
-            ),
-            Self::SingleImage => lang.pick(
-                "Eso es un solo archivo de imagen. Arrastre la carpeta entera.",
-                "That is a single image file. Drop the whole folder.",
-            ),
-            Self::NotAStudy => lang.pick(
-                "Eso no es un estudio. Arrastre la carpeta, el disco o el ZIP que le dieron.",
-                "That is not a study. Drop the folder, disc or ZIP you were given.",
-            ),
-            Self::NotReallyZip => lang.pick(
-                "El archivo se llama .zip, pero no lo es. Vuelva a descargarlo.",
-                "The file is named .zip, but it is not one. Download it again.",
-            ),
-            Self::ZipIncomplete => lang.pick(
-                "El ZIP está incompleto. Vuelva a descargarlo.",
-                "The ZIP is incomplete. Download it again.",
-            ),
-            Self::ZipDamaged => lang.pick(
-                "El ZIP está dañado. Vuelva a descargarlo.",
-                "The ZIP is damaged. Download it again.",
-            ),
-            Self::ZipTooBig => lang.pick(
-                "El ZIP es demasiado grande para leerlo así. Descomprímalo y arrastre la carpeta.",
-                "The ZIP is too big to read directly. Extract it and drop the folder.",
-            ),
-            Self::ZipMultiPart => lang.pick(
-                "El ZIP está partido en varios trozos. Descomprímalo y arrastre la carpeta.",
-                "The ZIP is split into several parts. Extract it and drop the folder.",
-            ),
-            Self::TooManyFiles => lang.pick(
-                "Hay demasiados archivos. Arrastre solo la carpeta del estudio.",
-                "There are too many files. Drop only the study folder.",
-            ),
-            Self::CannotSaveReport => lang.pick(
-                "No he podido guardar el informe. Compruebe que hay espacio en el disco duro y permiso para escribir en esa carpeta.",
-                "I could not save the report. Check that the hard disk has free space and that you may write to that folder.",
-            ),
+            Self::NotFound => texts.not_found,
+            Self::NoPermission => texts.no_permission,
+            Self::Unreadable => texts.unreadable,
+            Self::OtherArchive => texts.other_archive,
+            Self::Shortcut => texts.shortcut,
+            Self::Link => texts.link,
+            Self::SingleImage => texts.single_image,
+            Self::NotAStudy => texts.not_a_study,
+            Self::NotReallyZip => texts.not_really_zip,
+            Self::ZipIncomplete => texts.zip_incomplete,
+            Self::ZipDamaged => texts.zip_damaged,
+            Self::ZipTooBig => texts.zip_too_big,
+            Self::ZipMultiPart => texts.zip_multi_part,
+            Self::TooManyFiles => texts.too_many_files,
+            Self::CannotSaveReport => texts.cannot_save_report,
         }
     }
 
@@ -122,12 +78,6 @@ pub fn explain_error(error: &Error, lang: Language) -> String {
     match error {
         Error::Path { source, .. } => explain_error(source, lang),
         Error::Localized(message) => message.clone(),
-        other => format!(
-            "{} ({other})",
-            lang.pick(
-                "No he podido terminar la comprobación.",
-                "I could not finish the check."
-            )
-        ),
+        other => (lang.texts().inputs.unfinished)(&other.to_string()),
     }
 }

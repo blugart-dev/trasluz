@@ -164,7 +164,8 @@ fn a_folder_without_studies_says_only_that() {
         let words: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(
             words.join(" "),
-            "Comprobación de su copia No hay estudios aquí."
+            "Trasluz: compruebe sus imágenes médicas No hay estudios aquí. \
+             No es un dispositivo médico ni una opinión médica."
         );
     }
 }

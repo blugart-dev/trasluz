@@ -629,6 +629,6 @@ fn mcp_doctor_checks_a_folder_and_says_why_a_zip_cannot_be_checked() {
     let broken = session.call_tool("doctor", json!({ "directory": "SECRETNAME.zip" }));
     assert_eq!(broken["isError"], true);
     let said = content_text(&broken);
-    assert!(said.contains("Vuelva a descargarlo"), "{said}");
+    assert!(said.contains("Download it again"), "{said}");
     assert!(!said.contains("SECRETNAME"), "{said}");
 }

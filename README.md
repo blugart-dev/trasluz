@@ -40,13 +40,44 @@ report and opens it in the browser. A double click on the icon explains this
 and waits for something to be dropped on the window.
 
 - The report goes to the user's own folder, never to the disc or folder being
-  checked: `%LOCALAPPDATA%\trasluz\informes` on Windows,
+  checked: `%LOCALAPPDATA%\trasluz` on Windows,
   `~/Library/Application Support/trasluz` on macOS, `$XDG_DATA_HOME/trasluz` or
-  `~/.local/share/trasluz` on Linux. It contains images of the patient.
+  `~/.local/share/trasluz` on Linux, in a folder named in the language of the
+  report (`reports`, `informes`, `rapports`…). It contains images of the patient.
 - Nothing is changed in the copy and nothing is sent over the internet.
 - The window stays open until Enter is pressed, so errors can be read.
-- Texts are in Spanish; `--lang en` gives English.
+- Texts are in the language of the system, if it is one of [those there
+  are](#languages), or else in English.
 - `TRASLUZ_NO_BROWSER=1` saves the report without opening it.
+
+## Languages
+
+| `--lang` | | |
+| --- | --- | --- |
+| `en` | English | |
+| `es` | Spanish | |
+| `fr` | French | **beta** |
+| `de` | German | **beta** |
+| `pt` | Portuguese (Brazil) | **beta** |
+| `it` | Italian | **beta** |
+
+**Beta** means that no native speaker has reviewed the texts. If one is odd or
+unclear, trust the English or the Spanish one, and please report it.
+
+- The report, the messages and errors of the program and `trasluz help` are in
+  these languages, with their plurals and number formats. The one of the
+  system is chosen: the display language of Windows; `LC_ALL`, `LC_MESSAGES`
+  or `LANG` elsewhere, and on macOS without them, the preferred languages. If
+  there is no match, English. `--lang` goes before that, anywhere in the
+  command.
+- The same in every language: names of commands and options, JSON keys and
+  codes (`verdict_code`, `severity`, `code`, `kind_code`…), and everything the
+  MCP server says, except a report asked for in another language. The texts
+  inside the JSON of `doctor` do change: programs should read the codes, or
+  give `--lang`.
+- Also in English everywhere: the exact technical reason why a file cannot be
+  read, and the warnings of a series (after a translated label), as they are
+  in the JSON.
 
 ## CLI contract
 
@@ -55,10 +86,13 @@ trasluz series <dir>
 trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
-trasluz <folder, disc or ZIP> [--lang es|en]
-trasluz doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
+trasluz <folder, disc or ZIP>
+trasluz doctor <folder, disc or ZIP> [--out report.html] [--json-out report.json] [--show-free-text]
 trasluz mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
+trasluz help
 ```
+
+All accept `--lang en|es|fr|de|pt|it` ([languages](#languages)).
 
 Flags may be given in any order after `<dir>`, as `--flag value` or
 `--flag=value`. Missing, duplicate, unknown, or invalid options are errors.
@@ -129,7 +163,7 @@ Writes compact JSON (one line, trailing newline):
 Write an 8-bit grayscale PNG for grayscale series, or an 8-bit RGB PNG for
 color series, to `--out`; nothing is written to stdout on success. Volume
 warnings (missing slices, tilt, lossy compression, burned-in text, no
-geometry, etc.) go to stderr as `warning: ...` lines. For color images,
+geometry, etc.) go to stderr, one per line, after the word for "warning". For color images,
 `slice` renders RGB frames without windowing (the required `--window` value is
 validated but ignored) and `mip` is refused as a gray-only operation.
 
@@ -340,7 +374,7 @@ rest.
 |---|---|---|
 | `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`. Series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings`, allow-listed `body_part`, `study_uid`, `b_value`/`diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`; descriptions are omitted unless `--show-free-text`. `detail=true` adds `skipped`. Metadata only; never decodes pixels |
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
-| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`es` default or `en`) | Same check and JSON schema as `trasluz doctor`, plus `html_report` (the self-contained HTML string). Decodes every image. If the input cannot be checked, the error says why in the chosen language, without paths. Uses the same privacy allow-list and never emits patient identity values |
+| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`en` default, or `es`, `fr`, `de`, `pt`, `it`) | Same check and JSON schema as `trasluz doctor`, plus `html_report` (the self-contained HTML string). Decodes every image. If the input cannot be checked, the error says why, in English and without paths. Uses the same privacy allow-list and never emits patient identity values |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale or RGB PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas). Color renders set `color=true`, `measurable=false`, `photometric_interpretation`, and `geometry_available`; geometry-less color series are viewable slice by slice on the axial plane only |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale PNG `image` content plus compact JSON text (`index` is `null`); refused for color images as a gray-only operation |
 | `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel. Color probes return RGB channel arrays (`channels`, aliases, and `value`) and report `patient_mm` only when geometry exists |

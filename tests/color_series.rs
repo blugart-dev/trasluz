@@ -173,7 +173,8 @@ fn colour_images_of_several_sizes_are_separate_groups() {
     }
     // The UID of the files no longer names one group.
     let error = drawn(&dir, UID, 0).expect_err("which one?");
-    assert!(error.contains("split into 2"), "{error}");
+    assert!(error.contains("split into several"), "{error}");
+    assert_eq!(error.matches(&format!("{UID}#")).count(), 2, "{error}");
 }
 
 #[test]

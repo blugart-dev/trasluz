@@ -17,44 +17,12 @@ mod html;
 mod media;
 mod problem;
 mod report;
-mod text;
 mod thumbnail;
 mod zip;
 
+pub use crate::i18n::Language;
 pub(crate) use media::copy_root;
 pub use problem::{InputProblem, explain_error};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Language {
-    Es,
-    En,
-}
-
-impl Language {
-    pub fn parse(text: &str) -> Result<Self, Error> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "es" => Ok(Language::Es),
-            "en" => Ok(Language::En),
-            other => Err(Error::Usage(format!(
-                "invalid --lang '{other}'; expected es or en"
-            ))),
-        }
-    }
-
-    pub const fn code(self) -> &'static str {
-        match self {
-            Language::Es => "es",
-            Language::En => "en",
-        }
-    }
-
-    pub(crate) const fn pick<'a>(self, es: &'a str, en: &'a str) -> &'a str {
-        match self {
-            Language::Es => es,
-            Language::En => en,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct DoctorOptions {
@@ -111,16 +79,15 @@ impl Progress {
             return;
         }
         *last = elapsed;
-        let mut line = match lang {
-            Language::Es => format!("Revisando {done}/{total} ({} %)", done * 100 / total),
-            Language::En => format!("Checking {done}/{total} ({}%)", done * 100 / total),
-        };
+        let texts = &lang.texts().console;
+        let mut line = (texts.checking)(
+            &lang.integer(done),
+            &lang.integer(total),
+            &lang.percent(done * 100 / total),
+        );
         let left = elapsed.as_secs_f64() / done as f64 * (total - done) as f64;
         if left >= 5.0 && elapsed.as_secs() >= 3 {
-            line.push_str(&match lang {
-                Language::Es => format!(", quedan unos {left:.0} s"),
-                Language::En => format!(", about {left:.0} s left"),
-            });
+            line.push_str(&(texts.time_left)(&lang.integer(left as usize)));
         }
         let mut stderr = std::io::stderr();
         let _ = if !self.terminal {
@@ -171,16 +138,14 @@ impl Status {
     }
 
     pub(crate) fn label(self, lang: Language) -> &'static str {
+        let texts = &lang.texts().status;
         match self {
-            Self::Ok => lang.pick(
-                "Completo hasta donde se puede comprobar",
-                "Complete as far as can be known",
-            ),
-            Self::Notice => lang.pick("Se puede usar, con avisos", "Usable, with notes"),
-            Self::Problem => lang.pick("Se puede usar, con problemas", "Usable with problems"),
-            Self::Unusable => lang.pick("No se puede usar", "Cannot be used"),
-            Self::Unchecked => lang.pick("No se ha podido comprobar", "Could not be checked"),
-            Self::NoStudies => lang.pick("No hay estudios aquí", "No studies here"),
+            Self::Ok => texts.ok,
+            Self::Notice => texts.notice,
+            Self::Problem => texts.problem,
+            Self::Unusable => texts.unusable,
+            Self::Unchecked => texts.unchecked,
+            Self::NoStudies => texts.no_studies,
         }
     }
 }
@@ -262,6 +227,8 @@ impl Privacy {
 #[derive(Debug, Clone, Serialize)]
 pub struct InputReport {
     pub kind: String,
+    /// `folder` or `zip`, in every language.
+    pub kind_code: &'static str,
     pub file_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -492,11 +459,7 @@ pub struct DoctorReport {
 
 pub fn diagnose_path(path: &Path, options: &DoctorOptions) -> Result<DoctorReport, Error> {
     let progress = Progress::new(options.progress);
-    progress.note(
-        options
-            .lang
-            .pick("Buscando los archivos…", "Looking for the files…"),
-    );
+    progress.note(options.lang.texts().console.looking);
     let media = media::open_media(path)?;
     Ok(analyze::analyze_media(&media, options, path, &progress))
 }

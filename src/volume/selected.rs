@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::dicom::{
     DicomImage, extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames,
 };
-use crate::error::Error;
+use crate::error::{Error, SeriesProblem};
 use crate::limits::{KeptTally, shortened};
 
 use super::assemble::assemble_series_groups;
@@ -340,17 +340,23 @@ pub(super) fn load_selected_series_metadata_impl(
         }
     }
     if let Some((file_name, reason)) = unreadable {
-        let message = if private_details {
-            format!(
-                "cannot select series '{reported_series_uid}': a file could not be read; refusing to assemble a possibly partial series"
-            )
-        } else {
-            format!(
-                "cannot select series '{reported_series_uid}': file '{file_name}' could not be read ({reason}); refusing to assemble a possibly partial series"
-            )
-        };
-        return Err(Error::Usage(message));
+        return Err(Error::Series(SeriesProblem::Unreadable {
+            series: reported_series_uid.to_string(),
+            file: (!private_details).then_some((file_name, reason)),
+        }));
     }
+    let skipped = |reason: String| {
+        Error::Series(SeriesProblem::Skipped {
+            series: reported_series_uid.to_string(),
+            reason,
+        })
+    };
+    let not_found = || {
+        Error::Series(SeriesProblem::NotFound {
+            series: reported_series_uid.to_string(),
+            directory: (!private_details).then(|| dir.to_path_buf()),
+        })
+    };
     let pictures = !paths_and_images.is_empty()
         && paths_and_images
             .iter()
@@ -364,26 +370,13 @@ pub(super) fn load_selected_series_metadata_impl(
                 problems.join("; ")
             )
         };
-        return Err(Error::Usage(format!(
-            "series '{reported_series_uid}' was skipped: {reason}"
-        )));
+        return Err(skipped(reason));
     }
     if !non_image_problems.is_empty() && paths_and_images.is_empty() {
-        return Err(Error::Usage(format!(
-            "series '{reported_series_uid}' was skipped: {}",
-            non_image_problems.join("; ")
-        )));
+        return Err(skipped(non_image_problems.join("; ")));
     }
     if paths_and_images.is_empty() {
-        let message = if private_details {
-            format!("series '{reported_series_uid}' was not found")
-        } else {
-            format!(
-                "series '{reported_series_uid}' was not found in directory {}",
-                dir.display()
-            )
-        };
-        return Err(Error::Usage(message));
+        return Err(not_found());
     }
     let paths: Vec<PathBuf> = paths_and_images
         .iter()
@@ -399,9 +392,7 @@ pub(super) fn load_selected_series_metadata_impl(
         } else {
             err.to_string()
         };
-        Error::Usage(format!(
-            "series '{reported_series_uid}' was skipped: {reason}"
-        ))
+        skipped(reason)
     })?;
     if let Some(position) = groups
         .iter()
@@ -427,31 +418,13 @@ pub(super) fn load_selected_series_metadata_impl(
             slice_sources,
         })
     } else if groups.len() > 1 && series_uid == original_series_uid {
-        if private_details {
-            Err(Error::Usage(format!(
-                "series '{reported_series_uid}' was split into {} volumes; select a derived volume from list_series",
-                groups.len()
-            )))
-        } else {
-            let uids: Vec<String> = groups
-                .iter()
-                .map(|group| group.volume.series_uid.clone())
-                .collect();
-            Err(Error::Usage(format!(
-                "series '{reported_series_uid}' was split into {} volumes; select one of: {}",
-                groups.len(),
-                uids.join(", ")
-            )))
-        }
+        let parts = groups.iter().map(|group| group.volume.series_uid.clone());
+        Err(Error::Series(SeriesProblem::Split {
+            series: reported_series_uid.to_string(),
+            count: groups.len(),
+            parts: (!private_details).then(|| parts.collect()),
+        }))
     } else {
-        let message = if private_details {
-            format!("series '{reported_series_uid}' was not found")
-        } else {
-            format!(
-                "series '{reported_series_uid}' was not found in directory {}",
-                dir.display()
-            )
-        };
-        Err(Error::Usage(message))
+        Err(not_found())
     }
 }

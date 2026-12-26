@@ -326,10 +326,11 @@ fn a_long_cine_is_read_frame_by_frame() {
     let mip = [
         &["mip", path, "--series", UID, "--plane", "axial"][..],
         &["--window", "127,255", "--out", out.to_str().unwrap()],
+        &["--lang", "en"],
     ];
     let error = within(ENOUGH, "mip", || trasluz::cli::run(&args(&mip.concat())));
     let error = error.unwrap_err().to_string();
-    assert!(error.contains("not supported for color"), "{error}");
+    assert!(error.contains("no MIP of a colour series"), "{error}");
     let report = within(2 * ENOUGH, "doctor", || check(dir.path()));
     assert_eq!(report.summary.open_image_count, 64);
 }

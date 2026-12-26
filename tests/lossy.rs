@@ -31,6 +31,7 @@ fn dct_slice_bytes(uid: &str, z: f64, value: u16, ts_uid: &str, precision: u8) -
 fn run_trasluz(args: &[String]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
+        .args(["--lang", "en"])
         .output()
         .expect("run trasluz")
 }

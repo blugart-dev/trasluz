@@ -435,8 +435,9 @@ by topic rather than by chronology.
   - `trasluz probe <dir> --series UID --voxel x,y,z`
   - `trasluz <path>` checks it and opens the report (a file dropped on the
     program); `trasluz` alone explains this and reads a path.
-  - `trasluz doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]`
+  - `trasluz doctor <path> [--out report.html] [--json-out report.json] [--show-free-text]`
   - `trasluz mcp <dir> ...` starts the stdio server.
+  - `trasluz help` explains them. `--lang` is accepted anywhere in all.
 - Flags may appear in any order after `<dir>` and accept `--flag value` or
   `--flag=value`. Missing, duplicate, unknown, or invalid options are usage
   errors.
@@ -455,8 +456,41 @@ by topic rather than by chronology.
   file. Several are refused rather than checking only one of them.
 - The window waits for Enter only when a person started the program by hand
   and stdin is a terminal, so scripts never hang.
-- Errors of the study check are finished sentences in the chosen language
-  (`Error::Localized`); the rest of the CLI, for engineers, stays in English.
+- Errors are finished sentences in the chosen language (`Error::Localized`),
+  without an `error:` label. What the parser or the geometry say about a file
+  is quoted in English after a translated sentence: it is the same text as in
+  the JSON, it is for whoever repairs the file, and there are hundreds.
+
+## Languages
+
+- The texts for people are in English, Spanish, French, German, Brazilian
+  Portuguese and Italian. The last four are marked as beta in the README until
+  a native speaker reviews them.
+- A catalogue is a struct with one field per text and no default, and each
+  language a `static` of it. Texts with data are functions from the data to
+  the text, written with a macro in which a placeholder that is missing or
+  unknown does not compile. Nothing is looked up by name while running, and
+  there is no fallback text: English is a fallback only for the language.
+- A text is a whole sentence. Joining pieces is limited to lists, a label and
+  its text, and the reasons after "for the dentist or the technician", which
+  the grammar of the six languages allows.
+- Plurals: one form for 1 and another for the rest, except in French and
+  Portuguese, where 0 is singular too. Adding a language with more forms means
+  changing `Plural`.
+- Numbers: `1,300` and `0.5` in English, `1.300` and `0,5` in German,
+  Portuguese and Italian, `1300`, `10 000` and `0,5` in Spanish, `1 300` and
+  `0,5` in French, with spaces that do not break. The JSON has numbers as numbers.
+- Catalogues hold plain text. Only `html.rs` makes HTML, and it escapes every
+  text, translated or not. Which texts of the files may appear is decided
+  before choosing words, so privacy does not depend on the language;
+  `tests/languages.rs` checks both in all six.
+- Medical terms are the ones patients see on their papers (*scanner* in French,
+  *TAC* in Italian, *tomografia* in Portuguese), not the DICOM ones.
+- The language of Windows is the one of its windows, not the regional format.
+  Elsewhere the environment decides, as for other command-line programs; an
+  application opened from the macOS Finder has none, so the system is asked.
+- MCP is for programs and models: one language, English, for descriptions,
+  errors and defaults. Only the report can be asked for in another.
 
 ## Study doctor (health check)
 
@@ -568,10 +602,11 @@ by topic rather than by chronology.
     tool keeps the valid ones: `list_series` shows them and the other tools
     ask for them.
 - `schema_version` 2 of the JSON adds `verdict_code`, `status_code`,
-  `role_code`, issue `code` and `severity`, `what_to_do` and `how_to_view`.
+  `role_code`, `kind_code`, issue `code` and `severity`, `what_to_do` and
+  `how_to_view`.
 - MCP:
   - The read-only `doctor` tool accepts a confined folder or relative `.zip`
-    path (or opaque folder id) plus `lang` (`es` default/`en`), applies the
+    path (or opaque folder id) plus `lang` (`en` by default), applies the
     server's privacy mode, runs the same library check, and returns the JSON
     report plus `html_report` as text content.
 

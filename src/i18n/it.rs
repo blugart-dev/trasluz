@@ -1,0 +1,518 @@
+//! Italian. Not yet reviewed by a native speaker.
+
+use super::catalog::*;
+
+pub(super) static CATALOG: Catalog = Catalog {
+    tagline: "Trasluz: controlli le sue immagini mediche",
+    numbers: Numbers {
+        zero_is_singular: false,
+        group_from: 1000,
+        group: '.',
+        decimal: ",",
+        percent: "%",
+    },
+    words: Words {
+        images: plural!("{n} immagine", "{n} immagini"),
+        series: plural!("{n} serie", "{n} serie"),
+        more_series: plural!("{n} altra serie", "{n} altre serie"),
+        studies: plural!("{n} esame", "{n} esami"),
+        files: plural!("{n} file", "{n} file"),
+        // "ed" before another "e".
+        and: |next| if next.starts_with('e') { "ed" } else { "e" },
+        labelled: say!(label, text; "{label}: {text}"),
+        other_series: "altre",
+        other_numbers: "altri",
+        file: say!(n; "file {n}"),
+        missing_file: say!(n; "file mancante {n}"),
+        unlisted_image: say!(n; "immagine fuori dall'indice {n}"),
+        study: say!(n; "Esame {n}"),
+        unknown: "sconosciuta",
+        folder: "cartella",
+        zip: "ZIP",
+        undetermined: "non determinabile",
+    },
+    status: StatusTexts {
+        ok: "Completo, per quanto si può controllare",
+        notice: "Utilizzabile, con avvisi",
+        problem: "Utilizzabile, con problemi",
+        unusable: "Non utilizzabile",
+        unchecked: "Non è stato possibile controllare",
+        no_studies: "Qui non ci sono esami",
+    },
+    roles: Roles {
+        volume: "Volume 3D",
+        localizer: "Immagine di centratura",
+        derived: "Serie derivata",
+        single: "Immagine singola",
+        color: "Serie a colori",
+        loose: "Immagini separate",
+        unordered: "Immagini senza ordine 3D",
+        unusable: "Non si apre",
+    },
+    not_for_3d: NotFor3d {
+        localizer: "È l'immagine di riferimento con cui il tecnico prepara l'esame; non serve per il 3D.",
+        derived: "È stata calcolata a partire da un'altra serie; per il 3D è meglio l'originale, se c'è.",
+        single: "È una sola immagine; non serve per il 3D.",
+        color: "Sono immagini a colori; si guardano una per una, non in 3D.",
+        loose: "Si guardano una per una. Non indicano la loro posizione nel corpo, quindi non servono per il 3D.",
+        unordered: "I file si leggono, ma non formano una serie ordinata; così com'è, non serve per il 3D.",
+        unusable: "Non si può usare in 3D.",
+    },
+    modalities: Modalities {
+        ct: "TAC",
+        mr: "RM",
+        ultrasound: "Ecografia",
+        pet: "PET",
+        nuclear: "Scintigrafia",
+        xray: "Radiografia",
+        mammogram: "Mammografia",
+        fluoroscopy: "Fluoroscopia",
+        capture: "Acquisizione secondaria",
+        other: "Immagine medica",
+    },
+    body: BodyParts {
+        scan_of: say!(scan, part; "{scan} – {part}"),
+        abdomen: "addome",
+        abdomen_pelvis: "addome e bacino",
+        ankle: "caviglia",
+        arm: "braccio",
+        bladder: "vescica",
+        brain: "cervello",
+        breast: "seno",
+        chest: "torace",
+        cervical_spine: "colonna cervicale",
+        elbow: "gomito",
+        femur: "femore",
+        foot: "piede",
+        hand: "mano",
+        head: "testa",
+        head_neck: "testa e collo",
+        heart: "cuore",
+        hip: "anca",
+        kidney: "rene",
+        knee: "ginocchio",
+        liver: "fegato",
+        lumbar_spine: "colonna lombare",
+        lung: "polmone",
+        neck: "collo",
+        pelvis: "bacino",
+        prostate: "prostata",
+        sacrum: "osso sacro",
+        shoulder: "spalla",
+        spine: "colonna vertebrale",
+        thoracic_spine: "colonna dorsale",
+        thyroid: "tiroide",
+        ureter: "uretere",
+        urethra: "uretra",
+        uterus: "utero",
+        wrist: "polso",
+    },
+    compressions: Compressions {
+        encapsulated: "senza compressione, incapsulato",
+        rle: "RLE senza perdita",
+        jpeg_baseline: "JPEG di base",
+        jpeg_extended: "JPEG esteso sequenziale",
+        jpeg_lossless: "JPEG senza perdita",
+        jpeg_lossless_14: "JPEG senza perdita, processo 14",
+        jpeg_lossless_sv1: "JPEG senza perdita SV1",
+        jpeg_ls_lossless: "JPEG-LS senza perdita",
+        jpeg_ls_near: "JPEG-LS quasi senza perdita",
+        j2k_lossless: "JPEG 2000 senza perdita",
+        j2k_part_2: "JPEG 2000 parte 2",
+        jpip: "JPIP con riferimento",
+        jpip_deflate: "JPIP con riferimento e DEFLATE",
+        mpeg2_main: "MPEG2 profilo principale / livello principale",
+        mpeg2_high: "MPEG2 profilo principale / livello alto",
+        h264_high: "MPEG-4 AVC/H.264 profilo alto / livello 4.1",
+        h264_bd: "MPEG-4 AVC/H.264 profilo alto compatibile con BD / livello 4.1",
+        h264_2d: "MPEG-4 AVC/H.264 profilo alto / livello 4.2 per video 2D",
+        h264_3d: "MPEG-4 AVC/H.264 profilo alto / livello 4.2 per video 3D",
+        h264_stereo: "MPEG-4 AVC/H.264 profilo alto stereo / livello 4.2",
+        hevc_main: "HEVC/H.265 profilo principale / livello 5.1",
+        hevc_main_10: "HEVC/H.265 profilo principale 10 bit / livello 5.1",
+        htj2k_lossless: "JPEG 2000 ad alta velocità senza perdita",
+        htj2k_rpcl: "JPEG 2000 ad alta velocità con RPCL",
+        htj2k: "JPEG 2000 ad alta velocità",
+    },
+    files: Files {
+        autorun: "file di avvio automatico",
+        viewer: "programma o visualizzatore",
+        pdf: "documento PDF",
+        jpeg: "immagine JPEG",
+        text: "documento di testo",
+        archive: "file ZIP",
+        system: "file di sistema",
+        other: "altro file",
+        empty: "file vuoto",
+        truncated: "file troncato",
+        zeroed: "file azzerato",
+        unrecognized: "file non riconosciuto",
+        is_empty: "È vuoto; dovrebbe essere un'immagine.",
+        is_cut: "È troncato; dovrebbe essere un'immagine.",
+        is_zeroed: "È pieno di zeri; dovrebbe essere un'immagine.",
+        is_unrecognized: "Il suo contenuto non è riconoscibile; dovrebbe essere un'immagine.",
+        is_archive: "È uno ZIP dentro la copia; il suo contenuto non è stato controllato.",
+        is_normal: "È normale che ci sia; non è un'immagine medica.",
+        image_truncated: "È troncato.",
+        image_corrupt: "È danneggiato.",
+        image_unreadable: "Non si può leggere.",
+        image_compression: "Trasluz non sa leggere la sua compressione.",
+        image_unsupported: "Trasluz non sa leggere questo tipo di immagine.",
+        image_too_large: "È troppo grande per Trasluz.",
+        not_an_image: "Non contiene un'immagine.",
+        lost_a_part: "Si apre, ma sembra aver perso una parte.",
+        some_images_corrupt: "Una parte delle sue immagini è danneggiata.",
+    },
+    opens: Opens {
+        none: "Non si apre nessuna immagine.",
+        the_only_one: "L'immagine si apre bene.",
+        all: say!(total; "Si aprono tutte le {total} immagini."),
+        some: plural!(total; "Si apre {n} immagine su {total}.", "Si aprono {n} immagini su {total}."),
+    },
+    verdict: Verdict {
+        of_the_study: "dell'esame",
+        of_the_studies: say!(n; "dei {n} esami"),
+        the_only_one: say!(of; "L'unica immagine {of} si apre"),
+        all: say!(total, of; "Si aprono tutte le {total} immagini {of}"),
+        some: plural!(total, of; "Si apre {n} delle {total} immagini {of}", "Si aprono {n} delle {total} immagini {of}"),
+        no_problems: say!(opens; "Non ho trovato problemi. {opens}."),
+        but_lost: plural!(
+            ", ma {n} sembra aver perso una parte",
+            ", ma {n} sembrano aver perso una parte"
+        ),
+        but_some_3d: "; qualche serie può venire male in 3D",
+        but_3d: "; la ricostruzione in 3D può venire male",
+        nothing_opens: "Non si apre nessuna immagine dell'esame.",
+        unchecked: "Trasluz non è riuscito ad aprire le immagini, ma la copia potrebbe essere buona.",
+    },
+    findings: Findings {
+        truncated: plural!(
+            "{n} immagine è troncata: il suo file è incompleto.",
+            "{n} immagini sono troncate: i loro file sono incompleti."
+        ),
+        corrupt: plural!(
+            "{n} immagine è danneggiata e non si apre.",
+            "{n} immagini sono danneggiate e non si aprono."
+        ),
+        unreadable: plural!(
+            "{n} file non si può leggere dal disco.",
+            "{n} file non si possono leggere dal disco."
+        ),
+        too_large: plural!(
+            "{n} file è troppo grande perché Trasluz lo controlli; potrebbe essere buono.",
+            "{n} file sono troppo grandi perché Trasluz li controlli; potrebbero essere buoni."
+        ),
+        unsupported: plural!(
+            "{n} immagine usa un formato che Trasluz non sa leggere; potrebbe essere buona.",
+            "{n} immagini usano un formato che Trasluz non sa leggere; potrebbero essere buone."
+        ),
+        compression: plural!(name;
+            "{n} immagine usa una compressione che Trasluz non sa leggere ({name}); potrebbe essere buona.",
+            "{n} immagini usano una compressione che Trasluz non sa leggere ({name}); potrebbero essere buone."
+        ),
+        corrupt_frames: plural!(
+            "{n} immagine è danneggiata e non si apre; le altre del suo file si aprono.",
+            "{n} immagini sono danneggiate e non si aprono; le altre dei loro file si aprono."
+        ),
+        lost_data: plural!(
+            "{n} immagine si apre, ma sembra aver perso una parte: c'è un vuoto nei suoi dati.",
+            "{n} immagini si aprono, ma sembrano aver perso una parte: ci sono vuoti nei loro dati."
+        ),
+        nonstandard: plural!(what;
+            "{n} immagine non segue la norma DICOM ({what}); qui si apre, ma altri programmi possono rifiutarla.",
+            "{n} immagini non seguono la norma DICOM ({what}); qui si aprono, ma altri programmi possono rifiutarle."
+        ),
+        no_file_header: "senza l'intestazione del file",
+        no_modality: "senza il tipo di esame",
+        no_series: "senza indicare la serie",
+        wrong_high_bit: "con i bit descritti male",
+        zero_spacing: "con scala zero",
+        extra_bytes: "con dati in più",
+        blank_all: plural!(only
+            "L'immagine è vuota: tutta di un solo tono.",
+            "Tutte le immagini ({n}) sono vuote: di un solo tono."
+        ),
+        blank_ends: plural!(
+            "{n} immagine all'estremità è vuota; di solito è normale.",
+            "{n} immagini alle estremità sono vuote; di solito è normale."
+        ),
+        blank_between: plural!(
+            "{n} immagine è vuota (tutta di un solo tono) tra altre che non lo sono.",
+            "{n} immagini sono vuote (di un solo tono) tra altre che non lo sono."
+        ),
+        blank_some: plural!(
+            "{n} immagine è vuota: tutta di un solo tono.",
+            "{n} immagini sono vuote: di un solo tono."
+        ),
+        missing_slices: plural!(mm;
+            "Manca {n} sezione in mezzo alla serie (ce n'è una ogni {mm} mm).",
+            "Mancano {n} sezioni in mezzo alla serie (ce n'è una ogni {mm} mm)."
+        ),
+        irregular_spacing: "Le sezioni non sono a distanze uguali; potrebbero mancare immagini.",
+        lossy: "Le immagini sono state salvate con una compressione che perde dettagli; per misurare o per il 3D è meglio la versione originale.",
+        lossy_color: "Le immagini sono state salvate con una compressione che perde qualche dettaglio; è normale per le immagini a colori.",
+        gantry_tilt: "Lo scanner era inclinato; alcuni programmi 3D deformano queste serie se non lo correggono.",
+        duplicates: plural!(
+            "{n} immagine è ripetuta, identica; non dà fastidio.",
+            "{n} immagini sono ripetute, identiche; non danno fastidio."
+        ),
+        no_geometry: plural!(
+            "{n} immagine non indica la sua posizione nel corpo; si può guardare, ma non serve per il 3D.",
+            "{n} immagini non indicano la loro posizione nel corpo; si possono guardare, ma non servono per il 3D."
+        ),
+        same_position: "Ci sono più immagini diverse nella stessa posizione.",
+        several_sizes: "Le immagini hanno dimensioni diverse.",
+        several_directions: "Le immagini sono state prese in direzioni diverse.",
+        several_modalities: "Le immagini sono di tipi di esame diversi.",
+        several_scales: "Le immagini hanno scale diverse.",
+        too_large_for_3d: "La serie è troppo grande per montarla in 3D qui.",
+        odd_positions: "Le posizioni delle immagini non combaciano tra loro.",
+        missing_numbers: plural!(list;
+            "Dalla numerazione, forse manca {n} immagine (numero {list}), oppure l'ospedale l'ha scartata.",
+            "Dalla numerazione, forse mancano {n} immagini (numeri {list}), oppure l'ospedale le ha scartate."
+        ),
+        numbered_in_steps: say!(step; "Le immagini sono numerate di {step} in {step}: forse mancano quelle in mezzo, oppure la macchina le ha numerate così."),
+        numbered_in_steps_contiguous: say!(step; "Le immagini sono numerate di {step} in {step}, ma non ci sono vuoti tra le sezioni; di solito è normale."),
+        across_studies: "Questa serie è divisa tra due esami; alcuni programmi la mostreranno a pezzi.",
+        identity_unclear: say!(fields; "I dati del paziente non coincidono in tutte le immagini ({fields}). Può essere la stessa persona, scritta in due modi; lo verifichi."),
+        several_patients: say!(fields; "Ci sono immagini di più di un paziente (cambia: {fields})."),
+        patient_name: "nome",
+        patient_id: "numero del paziente",
+        birth_date: "data di nascita",
+        accession_number: "numero della richiesta",
+    },
+    copy: CopyFindings {
+        damaged_files: plural!(
+            "{n} file che dovrebbe essere un'immagine è vuoto, troncato o danneggiato.",
+            "{n} file che dovrebbero essere immagini sono vuoti, troncati o danneggiati."
+        ),
+        nested_zip: plural!(only
+            "Dentro c'è uno ZIP con altre immagini, che non sono state controllate. Trascini quello ZIP per controllarle.",
+            "Dentro ci sono {n} ZIP con altre immagini, che non sono state controllate. Li trascini uno alla volta per controllarle."
+        ),
+        other_objects: plural!(
+            "C'è {n} file DICOM che non è un'immagine (un referto o delle annotazioni); è normale.",
+            "Ci sono {n} file DICOM che non sono immagini (referti o annotazioni); è normale."
+        ),
+        no_images: "Ci sono file di un esame, ma nessuna immagine.",
+        index_corrupt: plural!(only
+            "L'indice del disco (DICOMDIR) è danneggiato; alcuni visualizzatori non apriranno il disco.",
+            "{n} indici del disco (DICOMDIR) sono danneggiati; alcuni visualizzatori non apriranno il disco."
+        ),
+        index_missing: plural!(
+            "Manca {n} file citato nell'indice del disco (DICOMDIR).",
+            "Mancano {n} file citati nell'indice del disco (DICOMDIR)."
+        ),
+        index_unlisted: plural!(
+            "{n} immagine è nella copia, ma non nell'indice del disco (DICOMDIR); alcuni visualizzatori non la mostreranno.",
+            "{n} immagini sono nella copia, ma non nell'indice del disco (DICOMDIR); alcuni visualizzatori non le mostreranno."
+        ),
+        index_outside: plural!(
+            "L'indice del disco (DICOMDIR) cita {n} file fuori dal disco; non è stato aperto.",
+            "L'indice del disco (DICOMDIR) cita {n} file fuori dal disco; non sono stati aperti."
+        ),
+        links: plural!(
+            "C'è {n} collegamento a un'altra cartella; non è stato seguito.",
+            "Ci sono {n} collegamenti ad altre cartelle; non sono stati seguiti."
+        ),
+        unreadable: plural!(
+            "{n} cartella o file non si può leggere.",
+            "{n} cartelle o file non si possono leggere."
+        ),
+        zip_count: "Lo ZIP dichiara un numero di file diverso da quello che contiene. Potrebbe essere incompleto; lo scarichi di nuovo.",
+        zip_password: plural!(
+            "{n} file dello ZIP ha una password. Estragga lo ZIP con la password e trascini la cartella.",
+            "{n} file dello ZIP hanno una password. Estragga lo ZIP con la password e trascini la cartella."
+        ),
+        zip_corrupt: plural!(
+            "{n} file dello ZIP è danneggiato. Scarichi di nuovo lo ZIP.",
+            "{n} file dello ZIP sono danneggiati. Scarichi di nuovo lo ZIP."
+        ),
+        zip_too_large: plural!(
+            "{n} file dello ZIP è troppo grande per controllarlo.",
+            "{n} file dello ZIP sono troppo grandi per controllarli."
+        ),
+        zip_outside: plural!(
+            "{n} file dello ZIP punta fuori dalla sua cartella; non è stato aperto.",
+            "{n} file dello ZIP puntano fuori dalla loro cartella; non sono stati aperti."
+        ),
+        zip_compression: say!(method; "Lo ZIP usa una compressione che Trasluz non sa leggere ({method}). Lo estragga e trascini la cartella."),
+    },
+    general: General {
+        missing_slices: "mancano sezioni in mezzo.",
+        nonstandard: "non seguono la norma DICOM; qui si aprono, ma altri programmi possono rifiutarle.",
+        missing_numbers: "dalla numerazione, forse mancano immagini.",
+        irregular_spacing: "le sezioni non sono a distanze uguali.",
+        truncated: "ci sono immagini troncate.",
+        corrupt: "ci sono immagini danneggiate.",
+        corrupt_frames: "ci sono immagini danneggiate; le altre dei loro file si aprono.",
+        unreadable: "ci sono file che non si possono leggere.",
+        lost_data: "ci sono immagini che sembrano aver perso una parte.",
+        blank: "ci sono immagini vuote.",
+        no_geometry: "le immagini non indicano la loro posizione nel corpo; non servono per il 3D.",
+        lossy: "sono state salvate con una compressione che perde dettagli.",
+        unsupported: "usano un formato che Trasluz non sa leggere; potrebbero essere buone.",
+        unordered: "i file si leggono, ma non formano una serie ordinata.",
+        other: "hanno lo stesso avviso; guardi ogni serie.",
+    },
+    impact: Impact {
+        missing_slices: plural!("manca {n} sezione", "mancano {n} sezioni"),
+        irregular_spacing: "le sezioni non sono a distanze uguali",
+        lost_data: plural!(
+            "{n} immagine ha perso una parte",
+            "{n} immagini hanno perso una parte"
+        ),
+        blank: plural!("{n} immagine è vuota", "{n} immagini sono vuote"),
+        not_open: plural!("{n} immagine non si apre", "{n} immagini non si aprono"),
+        affected: say!(reasons; "Per il dentista o il tecnico: {reasons}; la ricostruzione in 3D può venire male."),
+        coarse: say!(mm; "Si può montare in 3D, ma con poco dettaglio: c'è una sezione ogni {mm} mm."),
+        good: "Va bene per lavorare in 3D.",
+    },
+    study: StudyTexts {
+        fine: "Non ho trovato problemi in questo esame.",
+        nothing_opens: "Non si apre nessuna immagine di questo esame.",
+        see_notes: "Si può usare; guardi gli avvisi di ogni serie.",
+    },
+    advice: Advice {
+        try_another_program: "Provi ad aprire la copia con un altro programma (vedi sotto) prima di chiederne un'altra.",
+        someone_else: "Ci sono immagini di un'altra persona: non condivida questa copia e avvisi chi gliel'ha data.",
+        clean_the_disc: "Se è un disco, lo pulisca e riprovi, oppure provi su un altro computer.",
+        ask_for_another: "Chieda un'altra copia alla clinica o all'ospedale che gliel'ha data. Può inviare questo testo:",
+        request: say!(problems; "Oggetto: Ho bisogno di un'altra copia del mio esame
+
+Buongiorno,
+
+la copia del mio esame che mi avete dato non va bene. Potete darmene un'altra completa, su un disco nuovo o da scaricare?
+
+Nome: ____________________
+Data dell'esame: ____________________
+
+Che cosa non va nella copia:
+{problems}
+
+Per il vostro reparto tecnico: per favore, esportate tutti i file DICOM originali, con il loro DICOMDIR se sono su un disco.
+
+Grazie."),
+    },
+    viewing: Viewing {
+        only_a_sample: "Questo rapporto mostra solo un campione di ogni serie. Per vedere tutte le immagini serve un visualizzatore.",
+        own_viewer: "La copia contiene programmi; di solito è il suo visualizzatore. Se si fida di chi gliel'ha data, è la cosa più semplice: lo apra su un computer con Windows.",
+        free_viewers: "Visualizzatori gratuiti per uso personale: MicroDicom (Windows) e Weasis (Windows, Mac e Linux). Ne installi uno e apra con esso questa stessa cartella; se è uno ZIP, prima lo estragga.",
+        three_d_one: "Per lavorare in 3D: 3D Slicer (gratuito), con la serie di tipo «Volume 3D».",
+        three_d_several: "Per lavorare in 3D: 3D Slicer (gratuito), con la serie indicata come «Migliore per il 3D».",
+    },
+    limits: Limits {
+        not_a_device: "Non è un dispositivo medico",
+        medical: "Non è un dispositivo medico né un parere medico.",
+        no_interpretation: "Non dice nulla sulla sua salute: controlla solo i file.",
+        completeness: "Se manca una serie intera, o mancano immagini all'inizio o alla fine di una serie, non si può sapere: non è possibile confermare che ci sia tutto.",
+        integrity: "Che un'immagine si apra non garantisce che sia intatta: DICOM non contiene nessuna somma di controllo. Cerco vuoti pieni di zeri, che è ciò che lascia una copia interrotta o un disco rovinato, ma non posso vedere un vuoto in una zona che era già nera, né dati sostituiti da altri.",
+        privacy: "Nomi, testi e nomi dei file non vengono scritti.",
+        privacy_free_text: "Testi, nomi dei file e UID sono mostrati come sono nella copia: possono contenere il nome o altri dati del paziente. I campi di nome, numero e data di nascita non vengono scritti.",
+        thumbnails: "Le miniature possono avere del testo impresso nell'immagine stessa, come il nome.",
+    },
+    page: PageTexts {
+        title: "Controllo della sua copia",
+        what_is_wrong: "Che cosa non va",
+        what_to_do: "Che cosa fare",
+        good_to_know: "Buono a sapersi",
+        how_to_see: "Come vedere le immagini",
+        inside: "Che cosa c'è dentro",
+        what_a_series_is: "Ogni serie è un gruppo di immagini prese di seguito. In una TAC o in una risonanza ogni immagine è una sezione: una fetta sottile del corpo.",
+        no_preview: "Nessuna anteprima",
+        best_for_3d: "Migliore per il 3D",
+        and_more: say!(n; "… e altri {n}."),
+        with_problems: say!(n; " ({n} con problemi)"),
+        request_label: "Testo per chiedere un'altra copia",
+        copy: "Copia la richiesta",
+        copied: "Copiato",
+        copy_failed: "Non è stato possibile copiare: selezioni il testo e prema Ctrl+C.",
+        technical: "Dettagli tecnici",
+        index_counts: say!(named, present; "il DICOMDIR ne cita {named}, di cui {present} presenti"),
+        missing: "Mancano (secondo il DICOMDIR):",
+        unlisted: "Ci sono, ma non nel DICOMDIR:",
+        zip_not_opened: "File dello ZIP non aperti:",
+        not_dicom: "File che non sono DICOM:",
+        keep_private: "Questo rapporto contiene immagini del paziente. Lo conservi e lo condivida come un documento medico.",
+    },
+    inputs: Inputs {
+        not_found: "Non trovo quella cartella o quel file. Se è un disco, controlli che sia ancora inserito.",
+        no_permission: "Il sistema non mi lascia leggere quella cartella. La copi sul desktop e trascini la copia.",
+        unreadable: "Non sono riuscito a leggerlo. Se è un disco, lo pulisca e riprovi, oppure provi su un altro computer.",
+        other_archive: "Non posso leggere questo tipo di archivio (.rar, .7z, .iso…). Lo estragga (un .iso si apre con un doppio clic) e trascini la cartella.",
+        shortcut: "Questo è un collegamento. Trascini la cartella vera.",
+        link: "Questo è un collegamento a un'altra cartella. Trascini la cartella vera.",
+        single_image: "Questo è un solo file di immagine. Trascini la cartella intera.",
+        not_a_study: "Questo non è un esame. Trascini la cartella, il disco o lo ZIP che le hanno dato.",
+        not_really_zip: "Il file si chiama .zip, ma non lo è. Lo scarichi di nuovo.",
+        zip_incomplete: "Lo ZIP è incompleto. Lo scarichi di nuovo.",
+        zip_damaged: "Lo ZIP è danneggiato. Lo scarichi di nuovo.",
+        zip_too_big: "Lo ZIP è troppo grande per leggerlo così. Lo estragga e trascini la cartella.",
+        zip_multi_part: "Lo ZIP è diviso in più parti. Lo estragga e trascini la cartella.",
+        too_many_files: "Ci sono troppi file. Trascini solo la cartella dell'esame.",
+        cannot_save_report: "Non sono riuscito a salvare il rapporto. Controlli che ci sia spazio sul disco rigido e che possa scrivere in quella cartella.",
+        unfinished: say!(detail; "Non sono riuscito a finire il controllo. ({detail})"),
+    },
+    console: Console {
+        looking: "Cerco i file…",
+        checking: say!(done, total, percent; "Controllo {done}/{total} ({percent})"),
+        time_left: say!(seconds; ", mancano circa {seconds} s"),
+        saved_in: "Rapporto salvato in:",
+        keep_private: "Contiene immagini del paziente: lo conservi e lo condivida come un documento medico.",
+        cannot_open: "Non sono riuscito ad aprirlo: lo cerchi in quella cartella e faccia doppio clic.",
+        intro: "Questo programma controlla la copia di un esame medico (TAC, risonanza,
+radiografia…) che le hanno dato su un disco, in una cartella o come ZIP.
+
+Come si usa:
+  - Trascini la cartella, il disco o lo ZIP in questa finestra e prema Invio.
+  - Oppure, la prossima volta, lo lasci cadere sull'icona del programma.
+
+Non cambia nulla nella copia e non invia nulla su Internet.",
+        another: "Per controllare un'altra copia, la trascini qui e prema Invio. Per finire, chiuda la finestra.",
+        press_to_close: "Prema Invio per chiudere questa finestra.",
+        several_things: "Ha trascinato più cose. Ne trascini solo una: la cartella, il disco o lo ZIP.",
+        reports_folder: "rapporti",
+        report_file: "rapporto",
+    },
+    cli: Cli {
+        what_to_check: "Dica che cosa vuole controllare: trasluz doctor <cartella, disco o ZIP>",
+        true_or_false: say!(option; "L'opzione {option} accetta solo «true» o «false»."),
+        not_understood: say!(text; "Non capisco «{text}». Se è un percorso con spazi, lo metta tra virgolette."),
+        needs_a_value: say!(option; "Manca il valore dell'opzione {option}."),
+        languages: say!(codes; "L'opzione --lang accetta solo una di queste lingue: {codes}."),
+        no_such_option: say!(option; "L'opzione {option} non esiste."),
+        repeated: say!(option; "L'opzione {option} è ripetuta."),
+        required: say!(option; "Manca l'opzione {option}."),
+        no_such_command: say!(command; "Il comando «{command}» non esiste."),
+        needs_a_folder: say!(command; "«{command}» ha bisogno di una cartella, e una sola."),
+        whole_number: say!(option, text; "{option} deve essere un numero intero, 0 o più, non «{text}»."),
+        positive_number: say!(option, text; "{option} deve essere un numero intero, 1 o più, non «{text}»."),
+        at_most: say!(option, limit; "{option} accetta al massimo {limit}."),
+        bad_voxel: say!(text; "--voxel deve avere tre numeri interi, x,y,z, non «{text}»."),
+        bad_plane: say!(text; "--plane deve essere axial, coronal o sagittal, non «{text}»."),
+        bad_window: say!(text; "--window deve avere un centro e una larghezza maggiore di 0, come 40,400, non «{text}»."),
+        no_color_mip: "Non esiste la MIP di una serie a colori: solo di immagini in scala di grigi.",
+        outside: say!(point, size; "Il punto {point} è fuori dalla serie, che misura {size}."),
+        no_such_slice: say!(index, last; "Non c'è nessuna sezione {index}: vanno da 0 a {last}."),
+        series_not_found: say!(series; "Non trovo la serie {series} in quella cartella. «trasluz series» elenca quelle che ci sono."),
+        series_skipped: say!(series, reason; "La serie {series} non si può usare. Dettaglio tecnico, in inglese: {reason}"),
+        series_split: say!(series, parts; "La serie {series} è divisa in più serie. Ne scelga una: {parts}"),
+        series_unreadable: say!(series, file; "La serie {series} sarebbe incompleta: non si può leggere il suo file {file}."),
+        cannot_write: say!(path; "Non sono riuscito a scrivere {path}. Controlli che la cartella esista e che possa scriverci."),
+        technical: say!(detail; "Non è stato possibile farlo. Dettaglio tecnico, in inglese: {detail}"),
+        warning: "avviso",
+    },
+    help: Help {
+        usage: "Uso",
+        copy: "cartella, disco o ZIP",
+        folder: "cartella",
+        open: "Controlla la copia di un esame e apre il rapporto.",
+        doctor: "Lo stesso controllo, scegliendo dove salvarlo.",
+        series: "Elenca le serie della cartella, in JSON.",
+        slice: "Salva una sezione come immagine PNG.",
+        mip: "Salva una proiezione di massima intensità come immagine PNG.",
+        probe: "Dà il valore e la posizione di un punto, in JSON.",
+        mcp: "Offre la cartella ad assistenti di IA tramite MCP, in inglese.",
+        lang: "Lingua dei messaggi. Senza, quella del sistema.",
+    },
+};

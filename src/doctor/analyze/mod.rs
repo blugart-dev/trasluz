@@ -5,7 +5,6 @@ use std::path::Path;
 
 use super::media::{InputKind, MediaInput};
 use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
-use super::text::sentence;
 use super::{
     DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry, Privacy,
     Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
@@ -21,6 +20,7 @@ mod names;
 mod numbers;
 mod scan;
 mod series;
+mod stacks;
 
 use failures::{FailKind, FailedRecord, failure_issues};
 use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};
@@ -202,10 +202,7 @@ fn describe_other_files(
         out.has_viewer |= matches!(category, Category::Viewer | Category::Autorun);
         out.entries.push(NonDicomEntry {
             category: category.label(lang).to_string(),
-            label: match lang {
-                Language::Es => format!("archivo {}", index + 1),
-                Language::En => format!("file {}", index + 1),
-            },
+            label: (lang.texts().words.file)(&(index + 1).to_string()),
             message: category.message(lang).to_string(),
             file: privacy.file(&file.key),
             suspicious: category.is_damage(),
@@ -221,31 +218,18 @@ fn identity_issue(identities: &Identities, lang: Language) -> Option<Issue> {
         .map(|field| field_label(lang, field).to_string())
         .collect();
     let fields = fields.join(", ");
+    let texts = &lang.texts().findings;
     match identities.worst() {
         Match::Same => None,
         Match::Unclear => Some(Issue::new(
             "identity_unclear",
             Severity::Notice,
-            match lang {
-                Language::Es => format!(
-                    "Los datos del paciente no coinciden en todas las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras; compruébelo."
-                ),
-                Language::En => format!(
-                    "The patient data differ between images ({fields}). It may be one person written in two ways; check it."
-                ),
-            },
+            (texts.identity_unclear)(&fields),
         )),
         Match::Different => Some(Issue::new(
             "multiple_patients",
             Severity::Defect,
-            match lang {
-                Language::Es => {
-                    format!("Hay imágenes de más de un paciente (cambia: {fields}).")
-                }
-                Language::En => {
-                    format!("There are images of more than one patient (differing: {fields}).")
-                }
-            },
+            (texts.several_patients)(&fields),
         )),
     }
 }
@@ -275,11 +259,7 @@ fn build_study(
                 report.issues.push(Issue::new(
                     "series_across_studies",
                     Severity::Notice,
-                    lang.pick(
-                        "Esta serie está repartida entre dos estudios; algunos programas la mostrarán a trozos.",
-                        "This series is spread over two studies; some programs will show it in pieces.",
-                    )
-                    .to_string(),
+                    lang.texts().findings.across_studies.to_string(),
                 ));
                 report.status_code = Status::new(&report.issues, report.usable);
                 report.status = report.status_code.label(lang).to_string();
@@ -329,18 +309,11 @@ fn build_study(
         series_count: series.len(),
         usable,
         usable_reason: match status {
-            Status::Ok => lang.pick(
-                "No he encontrado problemas en este estudio.",
-                "I found no problems in this study.",
-            ),
-            Status::Unusable | Status::Unchecked | Status::NoStudies => lang.pick(
-                "No se abre ninguna imagen de este estudio.",
-                "No image of this study can be opened.",
-            ),
-            Status::Notice | Status::Problem => lang.pick(
-                "Se puede usar; mire los avisos de cada serie.",
-                "It can be used; see the notes of each series.",
-            ),
+            Status::Ok => lang.texts().study.fine,
+            Status::Unusable | Status::Unchecked | Status::NoStudies => {
+                lang.texts().study.nothing_opens
+            }
+            Status::Notice | Status::Problem => lang.texts().study.see_notes,
         }
         .to_string(),
         identity_inconsistent: inconsistent,
@@ -413,24 +386,14 @@ fn add_previews(media: &MediaInput, studies: &mut [StudyReport], candidates: &[S
 }
 
 fn other_file_issues(files: &OtherFiles, lang: Language) -> Vec<Issue> {
+    let texts = &lang.texts().copy;
     let mut issues = Vec::new();
     if files.damaged > 0 {
         issues.push(Issue::counted(
             "damaged_files",
             Severity::Defect,
             files.damaged,
-            sentence(
-                lang,
-                files.damaged,
-                (
-                    "1 archivo que debería ser una imagen está vacío, cortado o dañado.",
-                    "{} archivos que deberían ser imágenes están vacíos, cortados o dañados.",
-                ),
-                (
-                    "1 file that should be an image is empty, truncated or damaged.",
-                    "{} files that should be images are empty, truncated or damaged.",
-                ),
-            ),
+            lang.count(&texts.damaged_files, files.damaged),
         ));
     }
     if files.zips_with_images > 0 {
@@ -438,18 +401,7 @@ fn other_file_issues(files: &OtherFiles, lang: Language) -> Vec<Issue> {
             "nested_zip",
             Severity::Notice,
             files.zips_with_images,
-            sentence(
-                lang,
-                files.zips_with_images,
-                (
-                    "Dentro hay un ZIP con más imágenes, que no se han comprobado. Arrastre ese ZIP para comprobarlas.",
-                    "Dentro hay {} ZIP con más imágenes, que no se han comprobado. Arrástrelos de uno en uno para comprobarlas.",
-                ),
-                (
-                    "There is a ZIP inside with more images, which were not checked. Drop that ZIP to check them.",
-                    "There are {} ZIP files inside with more images, which were not checked. Drop them one by one to check them.",
-                ),
-            ),
+            lang.count(&texts.nested_zip, files.zips_with_images),
         ));
     }
     issues
@@ -483,18 +435,7 @@ fn copy_issues(
             "non_image_objects",
             Severity::Info,
             objects,
-            sentence(
-                lang,
-                objects,
-                (
-                    "Hay 1 archivo DICOM que no es una imagen (un informe o unas marcas); es normal.",
-                    "Hay {} archivos DICOM que no son imágenes (informes o marcas); es normal.",
-                ),
-                (
-                    "There is 1 DICOM file that is not an image (a report or annotations); this is normal.",
-                    "There are {} DICOM files that are not images (reports or annotations); this is normal.",
-                ),
-            ),
+            lang.count(&lang.texts().copy.other_objects, objects),
         ));
     }
     issues
@@ -602,11 +543,7 @@ pub(crate) fn analyze_media(
         issues.push(Issue::new(
             "no_images",
             Severity::Defect,
-            lang.pick(
-                "Hay archivos de un estudio, pero ninguna imagen.",
-                "There are files of a study, but no images.",
-            )
-            .to_string(),
+            lang.texts().copy.no_images.to_string(),
         ));
     }
     let usable_series = all_series().filter(|series| series.usable).count();
@@ -632,9 +569,10 @@ pub(crate) fn analyze_media(
     let request_text = request_text(&findings);
     let what_to_do = what_to_do(&findings);
     let how_to_view = how_to_view(&findings, other_files.has_viewer);
-    let kind = match media.kind {
-        InputKind::Folder => lang.pick("carpeta", "folder"),
-        InputKind::Zip => lang.pick("ZIP", "zip"),
+    let words = &lang.texts().words;
+    let (kind, kind_code) = match media.kind {
+        InputKind::Folder => (words.folder, "folder"),
+        InputKind::Zip => (words.zip, "zip"),
     };
     let disclaimers = disclaimers(lang, privacy.show_free_text);
     let index_count = |of: fn(&super::DicomDirReport) -> usize| index.report.as_ref().map_or(0, of);
@@ -647,13 +585,14 @@ pub(crate) fn analyze_media(
         verdict_code: status,
         input: InputReport {
             kind: kind.to_string(),
+            kind_code,
             file_count: media.files.len(),
             source: path
                 .file_name()
                 .filter(|_| privacy.show_free_text)
                 .map(|name| name.to_string_lossy().into_owned()),
         },
-        completeness: lang.pick("no se puede determinar", "unknown").to_string(),
+        completeness: words.undetermined.to_string(),
         summary: SummaryReport {
             headline: if no_studies {
                 verdict.clone()

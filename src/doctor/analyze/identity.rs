@@ -196,11 +196,12 @@ impl Identities {
 }
 
 pub(super) fn field_label(lang: Language, field: &str) -> &'static str {
+    let texts = &lang.texts().findings;
     match field {
-        "patient_name" => lang.pick("nombre", "patient name"),
-        "patient_id" => lang.pick("número de paciente", "patient ID"),
-        "patient_birth_date" => lang.pick("fecha de nacimiento", "date of birth"),
-        _ => lang.pick("número de petición", "accession number"),
+        "patient_name" => texts.patient_name,
+        "patient_id" => texts.patient_id,
+        "patient_birth_date" => texts.birth_date,
+        _ => texts.accession_number,
     }
 }
 

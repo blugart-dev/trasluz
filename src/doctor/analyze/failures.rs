@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use crate::dicom::{DicomSummary, TransferSyntax};
 use crate::doctor::media::ReadError;
-use crate::doctor::text::sentence;
 use crate::doctor::{FileIssue, Issue, Language, Privacy, Severity};
 use crate::error::Error;
+use crate::i18n::Plural;
 
 use super::compression::compression_name_for_uid;
 
@@ -66,12 +66,8 @@ pub(super) fn file_issue(
     key: &str,
     message: &str,
 ) -> FileIssue {
-    let number = index + 1;
     FileIssue {
-        label: match lang {
-            Language::Es => format!("archivo {number}"),
-            Language::En => format!("file {number}"),
-        },
+        label: (lang.texts().words.file)(&(index + 1).to_string()),
         file: privacy.file(key),
         message: message.to_string(),
         compression: None,
@@ -138,31 +134,21 @@ impl FailedRecord {
             if privacy.show_free_text || is_standard_syntax(uid) {
                 uid.to_string()
             } else {
-                lang.pick("desconocida", "unknown").to_string()
+                lang.texts().words.unknown.to_string()
             }
         })
     }
 
     pub(super) fn file_issue(&self, lang: Language, privacy: &Privacy, key: &str) -> FileIssue {
+        let texts = &lang.texts().files;
         let message = match self.kind {
-            FailKind::Truncated => lang.pick("Está cortado.", "It is truncated."),
-            FailKind::Corrupt => lang.pick("Está dañado.", "It is corrupt."),
-            FailKind::Unreadable => lang.pick("No se puede leer.", "It cannot be read."),
-            FailKind::UnsupportedCompression => lang.pick(
-                "Trasluz no sabe leer su compresión.",
-                "Trasluz cannot read its compression.",
-            ),
-            FailKind::Unsupported => lang.pick(
-                "Trasluz no sabe leer este tipo de imagen.",
-                "Trasluz cannot read this kind of image.",
-            ),
-            FailKind::TooLarge => lang.pick(
-                "Es demasiado grande para Trasluz.",
-                "It is too large for Trasluz.",
-            ),
-            FailKind::NonImage => {
-                lang.pick("No contiene una imagen.", "It does not hold an image.")
-            }
+            FailKind::Truncated => texts.image_truncated,
+            FailKind::Corrupt => texts.image_corrupt,
+            FailKind::Unreadable => texts.image_unreadable,
+            FailKind::UnsupportedCompression => texts.image_compression,
+            FailKind::Unsupported => texts.image_unsupported,
+            FailKind::TooLarge => texts.image_too_large,
+            FailKind::NonImage => texts.not_an_image,
         };
         FileIssue {
             compression: self.compression(lang, privacy),
@@ -177,77 +163,43 @@ pub(super) fn failure_issues(
     lang: Language,
     privacy: &Privacy,
 ) -> Vec<Issue> {
-    let count = |kind| failed.iter().filter(|record| record.kind == kind).count();
+    let texts = &lang.texts().findings;
     let mut issues = Vec::new();
-    let mut push = |code: &'static str, severity, n: usize, es, en| {
+    let mut push = |code: &'static str, severity, kind, text: &Plural| {
+        let n = failed.iter().filter(|record| record.kind == kind).count();
         if n > 0 {
-            issues.push(Issue::counted(code, severity, n, sentence(lang, n, es, en)));
+            issues.push(Issue::counted(code, severity, n, lang.count(text, n)));
         }
     };
     push(
         "truncated_files",
         Severity::Defect,
-        count(FailKind::Truncated),
-        (
-            "1 imagen está cortada: su archivo está incompleto.",
-            "{} imágenes están cortadas: sus archivos están incompletos.",
-        ),
-        (
-            "1 image is truncated: its file is incomplete.",
-            "{} images are truncated: their files are incomplete.",
-        ),
+        FailKind::Truncated,
+        &texts.truncated,
     );
     push(
         "corrupt_files",
         Severity::Defect,
-        count(FailKind::Corrupt),
-        (
-            "1 imagen está dañada y no se puede abrir.",
-            "{} imágenes están dañadas y no se pueden abrir.",
-        ),
-        (
-            "1 image is corrupt and cannot be opened.",
-            "{} images are corrupt and cannot be opened.",
-        ),
+        FailKind::Corrupt,
+        &texts.corrupt,
     );
     push(
         "unreadable_files",
         Severity::Defect,
-        count(FailKind::Unreadable),
-        (
-            "1 archivo no se puede leer del disco.",
-            "{} archivos no se pueden leer del disco.",
-        ),
-        (
-            "1 file cannot be read from the disc.",
-            "{} files cannot be read from the disc.",
-        ),
+        FailKind::Unreadable,
+        &texts.unreadable,
     );
     push(
         "too_large",
         Severity::Notice,
-        count(FailKind::TooLarge),
-        (
-            "1 archivo es demasiado grande para que Trasluz lo compruebe; puede que esté bien.",
-            "{} archivos son demasiado grandes para que Trasluz los compruebe; puede que estén bien.",
-        ),
-        (
-            "1 file is too large for Trasluz to check; it may be fine.",
-            "{} files are too large for Trasluz to check; they may be fine.",
-        ),
+        FailKind::TooLarge,
+        &texts.too_large,
     );
     push(
         "unsupported_image",
         Severity::Notice,
-        count(FailKind::Unsupported),
-        (
-            "1 imagen usa un formato que Trasluz no sabe leer; puede que esté bien.",
-            "{} imágenes usan un formato que Trasluz no sabe leer; puede que estén bien.",
-        ),
-        (
-            "1 image uses a format Trasluz cannot read; it may be fine.",
-            "{} images use a format Trasluz cannot read; they may be fine.",
-        ),
+        FailKind::Unsupported,
+        &texts.unsupported,
     );
     let names: BTreeSet<String> = failed
         .iter()
@@ -260,19 +212,7 @@ pub(super) fn failure_issues(
             .filter(|record| record.kind == FailKind::UnsupportedCompression)
             .filter(|record| record.compression(lang, privacy).as_ref() == Some(&name))
             .count();
-        let message = sentence(
-            lang,
-            n,
-            (
-                "1 imagen usa una compresión que Trasluz no sabe leer ({name}); puede que esté bien.",
-                "{} imágenes usan una compresión que Trasluz no sabe leer ({name}); puede que estén bien.",
-            ),
-            (
-                "1 image uses a compression Trasluz cannot read ({name}); it may be fine.",
-                "{} images use a compression Trasluz cannot read ({name}); they may be fine.",
-            ),
-        )
-        .replace("{name}", &name);
+        let message = lang.count_with(&texts.compression, n, &name);
         issues.push(Issue::counted(
             "unsupported_compression",
             Severity::Notice,

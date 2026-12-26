@@ -20,9 +20,13 @@ fn study(dir: &TempDir) {
     }
 }
 
-/// Runs the program with its own user folder and `typed` as keyboard input.
+/// Runs the program with its own user folder and `typed` as keyboard input,
+/// in Spanish unless `args` choose another language.
 fn run(home: &TempDir, args: &[&str], typed: &str) -> (Output, String) {
+    let asked = args.iter().any(|arg| arg.starts_with("--lang"));
+    let lang: &[&str] = if asked { &[] } else { &["--lang=es"] };
     let mut child = Command::new(env!("CARGO_BIN_EXE_trasluz"))
+        .args(lang)
         .args(args)
         .env("TRASLUZ_NO_BROWSER", "1")
         .env("LOCALAPPDATA", home.path())
@@ -86,7 +90,7 @@ fn a_dropped_folder_gets_a_report_in_the_user_folder() {
     assert!(said.contains(reports[0].to_str().unwrap()), "{said}");
     assert!(said.contains("Contiene imágenes del paciente"), "{said}");
     assert!(said.contains("No he encontrado problemas"), "{said}");
-    assert!(said.contains("Revisando 3/3 (100 %)"), "{said}");
+    assert!(said.contains("Revisando 3/3 (100\u{a0}%)"), "{said}");
     let html = std::fs::read_to_string(&reports[0]).unwrap();
     assert!(html.contains("Se abren las 3 imágenes"));
     assert_eq!(files_under(media.path()), before, "the copy was changed");
@@ -151,7 +155,7 @@ fn mistakes_are_explained_in_the_chosen_language() {
         (&["C:\\a\\b", "C:\\c\\d", "--lang", "en"], "several things"),
         (&["C:\\a\\b"], "No encuentro esa carpeta"),
         (&["doctor"], "Diga qué quiere comprobar"),
-        (&["doctor", ".", "--lang", "fr"], "solo admite «es» o «en»"),
+        (&["doctor", ".", "--lang", "xx"], "en, es, fr, de, pt, it"),
         (&["doctor", ".", "--nada"], "No existe la opción --nada"),
         (&["doctor", ".", "--out"], "Falta el valor"),
         (&["doctor", ".", "--lang=en", "--out"], "needs a value"),

@@ -1,6 +1,5 @@
 //! Command-line argument parsing and command execution.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -8,132 +7,27 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::Error;
+use crate::i18n::Language;
 use crate::render::{
-    Plane, Window, render_mip, render_slice, slice_required_native_slices, write_png,
+    RenderedImage, render_mip, render_slice, slice_required_native_slices, write_png,
 };
 use crate::volume::{
     SeriesSummary, SkippedEntry, Volume, load_selected_series_metadata, scan_series_metadata,
 };
 
-const USAGE: &str = "Trasluz: check your medical images. Not a medical device.
-
-usage:
-  trasluz <folder, disc or ZIP>    check a study and open the report
-  trasluz series <dir>
-  trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
-  trasluz mip <dir> --series UID --plane P --window C,W --out f.png
-  trasluz probe <dir> --series UID --voxel x,y,z
-  trasluz doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
-  trasluz mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]";
-
 mod doctor;
+mod messages;
+mod options;
+
+use messages::{explain, help, said, take_language, with_help};
+use options::{Options, option_value, parse_flag, positive_number, shows_free_text, split_option};
 
 pub use doctor::{started_by_hand, wait_before_closing};
-
-type Options = BTreeMap<String, OsString>;
 
 #[derive(Serialize)]
 struct SeriesJson {
     series: Vec<SeriesSummary>,
     skipped: Vec<SkippedEntry>,
-}
-
-fn usage(message: impl Into<String>) -> Error {
-    Error::Usage(message.into())
-}
-
-fn parse_options(args: &[OsString]) -> Result<Options, Error> {
-    let mut options: Options = BTreeMap::new();
-    let mut index = 0usize;
-    while index < args.len() {
-        let argument = args[index]
-            .to_str()
-            .ok_or_else(|| usage("option is not valid UTF-8"))?;
-        if !argument.starts_with("--") || argument.len() <= 2 {
-            return Err(usage(format!("unexpected argument '{argument}'")));
-        }
-        let (name, inline_value) = match argument[2..].split_once('=') {
-            Some((name, value)) => (name.to_string(), Some(OsString::from(value))),
-            None => (argument[2..].to_string(), None),
-        };
-        if name.is_empty() {
-            return Err(usage("empty option name"));
-        }
-        let value = if let Some(value) = inline_value {
-            value
-        } else {
-            index += 1;
-            let Some(next) = args.get(index) else {
-                return Err(usage(format!("missing value for option --{name}")));
-            };
-            if let Some(next_text) = next.to_str()
-                && next_text.starts_with("--")
-            {
-                return Err(usage(format!("missing value for option --{name}")));
-            }
-            next.clone()
-        };
-        if options.insert(name.clone(), value).is_some() {
-            return Err(usage(format!("duplicate option --{name}")));
-        }
-        index += 1;
-    }
-    Ok(options)
-}
-
-fn required_string(options: &mut Options, name: &str) -> Result<String, Error> {
-    let Some(value) = options.remove(name) else {
-        return Err(usage(format!("missing required option --{name}")));
-    };
-    let text = value
-        .into_string()
-        .map_err(|_| usage(format!("option --{name} is not valid UTF-8")))?;
-    if text.is_empty() {
-        return Err(usage(format!("option --{name} must not be empty")));
-    }
-    Ok(text)
-}
-
-fn required_os(options: &mut Options, name: &str) -> Result<OsString, Error> {
-    let Some(value) = options.remove(name) else {
-        return Err(usage(format!("missing required option --{name}")));
-    };
-    if value.is_empty() {
-        return Err(usage(format!("option --{name} must not be empty")));
-    }
-    Ok(value)
-}
-
-fn ensure_no_unknown(options: &Options) -> Result<(), Error> {
-    if let Some(name) = options.keys().next() {
-        return Err(usage(format!("unknown option --{name}")));
-    }
-    Ok(())
-}
-
-fn parse_nonnegative_integer(text: &str, name: &str) -> Result<usize, Error> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
-        return Err(usage(format!(
-            "invalid {name} '{text}'; expected a non-negative integer"
-        )));
-    }
-    trimmed
-        .parse::<usize>()
-        .map_err(|_| usage(format!("invalid {name} '{text}'; value is too large")))
-}
-
-fn parse_voxel(text: &str) -> Result<(usize, usize, usize), Error> {
-    let parts: Vec<&str> = text.split(',').collect();
-    if parts.len() != 3 {
-        return Err(usage(format!(
-            "invalid --voxel '{text}'; expected x,y,z non-negative integers"
-        )));
-    }
-    let x = parse_nonnegative_integer(parts[0], "--voxel x")?;
-    let y = parse_nonnegative_integer(parts[1], "--voxel y")?;
-    let z = parse_nonnegative_integer(parts[2], "--voxel z")?;
-    Ok((x, y, z))
 }
 
 fn write_stdout_line(line: &str) -> Result<(), Error> {
@@ -144,15 +38,24 @@ fn write_stdout_line(line: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn write_warnings(warnings: &[String]) -> Result<(), Error> {
+/// The warnings are the ones of the JSON, in English; only their label is not.
+fn write_warnings(lang: Language, warnings: &[String]) -> Result<(), Error> {
     if warnings.is_empty() {
         return Ok(());
     }
     let mut stderr = io::stderr().lock();
     for warning in warnings {
-        writeln!(stderr, "warning: {warning}").map_err(Error::Io)?;
+        let line = lang.labelled(lang.texts().cli.warning, warning);
+        writeln!(stderr, "{line}").map_err(Error::Io)?;
     }
     stderr.flush().map_err(Error::Io)
+}
+
+fn save_image(lang: Language, image: &RenderedImage, path: &Path) -> Result<(), Error> {
+    write_png(image, path).map_err(|error| match error {
+        Error::Path { .. } => said((lang.texts().cli.cannot_write)(&path.display().to_string())),
+        other => other,
+    })
 }
 
 fn command_series(dir: &Path) -> Result<(), Error> {
@@ -167,49 +70,54 @@ fn command_series(dir: &Path) -> Result<(), Error> {
     write_stdout_line(&json)
 }
 
-fn command_slice(dir: &Path, options: &mut Options) -> Result<(), Error> {
-    let series_uid = required_string(options, "series")?;
-    let plane = Plane::parse(&required_string(options, "plane")?)?;
-    let index = parse_nonnegative_integer(&required_string(options, "index")?, "--index")?;
-    let window = Window::parse(&required_string(options, "window")?)?;
-    let out = required_os(options, "out")?;
-    ensure_no_unknown(options)?;
+fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+    let series_uid = options.text("series")?;
+    let plane = options.plane()?;
+    let index = options.index()?;
+    let window = options.window()?;
+    let out = options.required("out")?;
+    options.finish()?;
 
     let mut selected = load_selected_series_metadata(dir, &series_uid)?;
     let required = slice_required_native_slices(&selected.volume, plane, index)?;
     selected.load_native_slices(&required)?;
     let image = render_slice(&selected.volume, plane, index, window)?;
-    write_warnings(&selected.volume.warnings)?;
-    write_png(&image, Path::new(&out))
+    write_warnings(lang, &selected.volume.warnings)?;
+    save_image(lang, &image, Path::new(&out))
 }
 
-fn command_mip(dir: &Path, options: &mut Options) -> Result<(), Error> {
-    let series_uid = required_string(options, "series")?;
-    let plane = Plane::parse(&required_string(options, "plane")?)?;
-    let window = Window::parse(&required_string(options, "window")?)?;
-    let out = required_os(options, "out")?;
-    ensure_no_unknown(options)?;
+fn command_mip(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+    let series_uid = options.text("series")?;
+    let plane = options.plane()?;
+    let window = options.window()?;
+    let out = options.required("out")?;
+    options.finish()?;
 
     let mut selected = load_selected_series_metadata(dir, &series_uid)?;
-    // There is no projection of a series in colour.
-    if !selected.volume.color {
-        let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
-        selected.load_native_slices(&all_slices)?;
+    if selected.volume.color {
+        return Err(said(lang.texts().cli.no_color_mip.to_string()));
     }
+    let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
+    selected.load_native_slices(&all_slices)?;
     let image = render_mip(&selected.volume, plane, window)?;
-    write_warnings(&selected.volume.warnings)?;
-    write_png(&image, Path::new(&out))
+    write_warnings(lang, &selected.volume.warnings)?;
+    save_image(lang, &image, Path::new(&out))
 }
 
-fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
-    let series_uid = required_string(options, "series")?;
-    let (x, y, z) = parse_voxel(&required_string(options, "voxel")?)?;
-    ensure_no_unknown(options)?;
+fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+    let series_uid = options.text("series")?;
+    let [x, y, z] = options.voxel()?;
+    options.finish()?;
 
     let mut selected = load_selected_series_metadata(dir, &series_uid)?;
-    if z < selected.volume.slices {
-        selected.load_native_slices(&[z])?;
+    let volume = &selected.volume;
+    if x >= volume.cols || y >= volume.rows || z >= volume.slices {
+        return Err(said((lang.texts().cli.outside)(
+            &format!("{x},{y},{z}"),
+            &format!("{}×{}×{}", volume.cols, volume.rows, volume.slices),
+        )));
     }
+    selected.load_native_slices(&[z])?;
     let result = selected.volume.probe(x, y, z)?;
     let json = if let Some(channels) = result.channels {
         let mut payload = serde_json::Map::new();
@@ -250,113 +158,48 @@ fn command_probe(dir: &Path, options: &mut Options) -> Result<(), Error> {
     write_stdout_line(&json)
 }
 
-fn command_mcp(args: &[OsString]) -> Result<(), Error> {
-    if args.len() < 2 {
-        return Err(usage(format!(
-            "mcp expects <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N]\n{USAGE}"
-        )));
-    }
-    let root = PathBuf::from(&args[1]);
-    let mut max_size = crate::mcp::DEFAULT_MAX_IMAGE_SIZE;
-    let env_positive = |name: &str, default: usize| -> Result<usize, Error> {
-        match std::env::var(name) {
-            Ok(text) => {
-                let parsed = text.trim().parse::<usize>().map_err(|_| {
-                    usage(format!(
-                        "invalid environment value '{text}' for {name}; expected a positive integer"
-                    ))
-                })?;
-                if parsed == 0 {
-                    return Err(usage(format!(
-                        "environment value for {name} must be positive"
-                    )));
-                }
-                Ok(parsed)
-            }
-            Err(_) => Ok(default),
-        }
+/// The largest side of an image that the server accepts.
+const MAX_MCP_IMAGE_SIZE: usize = 16_384;
+
+fn command_mcp(args: &[OsString], lang: Language) -> Result<(), Error> {
+    let root = PathBuf::from(folder_argument(args, lang)?);
+    let from_environment = |name: &str, default: usize| match std::env::var(name) {
+        Ok(text) => positive_number(lang, name, &text),
+        Err(_) => Ok(default),
     };
-    let mut max_volume_mb = env_positive(
+    let mut max_size = crate::mcp::DEFAULT_MAX_IMAGE_SIZE;
+    let mut max_volume_mb = from_environment(
         "TRASLUZ_MCP_MAX_VOLUME_MB",
         crate::mcp::DEFAULT_MAX_VOLUME_MB,
     )?;
     let mut max_cache_mb =
-        env_positive("TRASLUZ_MCP_MAX_CACHE_MB", crate::mcp::DEFAULT_MAX_CACHE_MB)?;
+        from_environment("TRASLUZ_MCP_MAX_CACHE_MB", crate::mcp::DEFAULT_MAX_CACHE_MB)?;
     let mut show_free_text = false;
-    let mut index = 2usize;
-    while index < args.len() {
-        let argument = args[index]
-            .to_str()
-            .ok_or_else(|| usage("option is not valid UTF-8"))?;
-        let (name, inline_value) = match argument.split_once('=') {
-            Some((name, value)) => (name.to_string(), Some(value.to_string())),
-            None => (argument.to_string(), None),
-        };
-        if matches!(
-            name.as_str(),
-            "--show-free-text"
-                | "--expose-free-text"
-                | "--allow-free-text"
-                | "--include-free-text"
-                | "--free-text"
-                | "--show-real-text"
-                | "--show-private-text"
-                | "--show-paths"
-        ) {
-            show_free_text = match inline_value {
-                Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" | "on" => true,
-                    "false" | "0" | "no" | "off" => false,
-                    _ => {
-                        return Err(usage(format!("invalid boolean value '{value}' for {name}")));
-                    }
-                },
-                None => true,
-            };
-            index += 1;
+    let mut args = args[2..].iter();
+    while let Some(arg) = args.next() {
+        let (name, inline) = split_option(lang, &arg.to_string_lossy())?;
+        if shows_free_text(&name) {
+            show_free_text = parse_flag(lang, &name, inline.as_deref())?;
             continue;
         }
-        if !matches!(
-            name.as_str(),
-            "--max-size" | "--max-image-size" | "--max-volume-mb" | "--max-cache-mb"
-        ) {
-            return Err(usage(format!(
-                "unknown option '{argument}' for mcp\n{USAGE}"
+        let option = format!("--{name}");
+        let limit = match name.as_str() {
+            "max-size" | "max-image-size" => &mut max_size,
+            "max-volume-mb" => &mut max_volume_mb,
+            "max-cache-mb" => &mut max_cache_mb,
+            _ => {
+                let mistake = (lang.texts().cli.no_such_option)(&option);
+                return Err(with_help(lang, mistake));
+            }
+        };
+        let value = option_value(lang, &name, inline, &mut args)?;
+        *limit = positive_number(lang, &option, &value.to_string_lossy())?;
+        if name.ends_with("size") && max_size > MAX_MCP_IMAGE_SIZE {
+            return Err(said((lang.texts().cli.at_most)(
+                &option,
+                &MAX_MCP_IMAGE_SIZE.to_string(),
             )));
         }
-        let value = if let Some(value) = inline_value {
-            value
-        } else {
-            index += 1;
-            let Some(next) = args.get(index) else {
-                return Err(usage(format!("missing value for option {name}")));
-            };
-            next.to_str()
-                .ok_or_else(|| usage("option value is not valid UTF-8"))?
-                .to_string()
-        };
-        let parsed = value.trim().parse::<usize>().map_err(|_| {
-            usage(format!(
-                "invalid value '{value}' for {name}; expected a positive integer"
-            ))
-        })?;
-        if parsed == 0 {
-            return Err(usage(format!("{name} must be positive, found 0")));
-        }
-        match name.as_str() {
-            "--max-size" | "--max-image-size" => {
-                if parsed > 16_384 {
-                    return Err(usage(format!(
-                        "{name} must be in 1..=16384, found {parsed}"
-                    )));
-                }
-                max_size = parsed;
-            }
-            "--max-volume-mb" => max_volume_mb = parsed,
-            "--max-cache-mb" => max_cache_mb = parsed,
-            _ => unreachable!("validated mcp option name"),
-        }
-        index += 1;
     }
     crate::mcp::serve_stdio_with_limits_and_privacy(
         &root,
@@ -367,6 +210,19 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
     )
 }
 
+/// The folder after the name of the command.
+fn folder_argument(args: &[OsString], lang: Language) -> Result<&OsString, Error> {
+    args.get(1)
+        .filter(|folder| !folder.to_string_lossy().starts_with("--"))
+        .ok_or_else(|| needs_a_folder(args, lang))
+}
+
+fn needs_a_folder(args: &[OsString], lang: Language) -> Error {
+    let command = args.first().map(|arg| arg.to_string_lossy());
+    let mistake = (lang.texts().cli.needs_a_folder)(&command.unwrap_or_default());
+    with_help(lang, mistake)
+}
+
 /// A first argument that is one of these is never taken for a path.
 fn is_command(text: &str) -> bool {
     matches!(
@@ -375,51 +231,39 @@ fn is_command(text: &str) -> bool {
     )
 }
 
-/// Run the `trasluz` CLI with arguments excluding the program name.
-pub fn run(args: &[OsString]) -> Result<(), Error> {
-    let Some(command_os) = args.first().filter(|_| !started_by_hand(args)) else {
-        return doctor::by_hand(args);
+fn run_command(args: &[OsString], lang: Language) -> Result<(), Error> {
+    let Some(command) = args.first().filter(|_| !doctor::is_by_hand(args)) else {
+        return doctor::by_hand(args, lang);
     };
-    let command = command_os
-        .to_str()
-        .ok_or_else(|| usage(format!("command is not valid UTF-8\n{USAGE}")))?;
-    match command {
-        "series" => {
-            if args.len() != 2 {
-                return Err(usage(format!(
-                    "series expects exactly one <dir> argument\n{USAGE}"
-                )));
-            }
-            command_series(&PathBuf::from(&args[1]))
-        }
-        "slice" => {
-            if args.len() < 2 {
-                return Err(usage(format!("slice expects <dir> and options\n{USAGE}")));
-            }
-            let dir = PathBuf::from(&args[1]);
-            let mut options = parse_options(&args[2..])?;
-            command_slice(&dir, &mut options)
-        }
-        "mip" => {
-            if args.len() < 2 {
-                return Err(usage(format!("mip expects <dir> and options\n{USAGE}")));
-            }
-            let dir = PathBuf::from(&args[1]);
-            let mut options = parse_options(&args[2..])?;
-            command_mip(&dir, &mut options)
-        }
-        "probe" => {
-            if args.len() < 2 {
-                return Err(usage(format!("probe expects <dir> and options\n{USAGE}")));
-            }
-            let dir = PathBuf::from(&args[1]);
-            let mut options = parse_options(&args[2..])?;
-            command_probe(&dir, &mut options)
-        }
-        "doctor" => doctor::command(&args[1..]),
-        "help" | "--help" | "-h" => write_stdout_line(USAGE),
+    let command = command.to_string_lossy();
+    let with_folder = |run: fn(&Path, Language, &mut Options) -> Result<(), Error>| {
+        let folder = folder_argument(args, lang)?;
+        let mut options = Options::parse(lang, &args[2..])?;
+        run(Path::new(folder), lang, &mut options)
+    };
+    match command.as_ref() {
+        "series" if args.len() == 2 => command_series(Path::new(&args[1])),
+        "series" => Err(needs_a_folder(args, lang)),
+        "slice" => with_folder(command_slice),
+        "mip" => with_folder(command_mip),
+        "probe" => with_folder(command_probe),
+        "doctor" => doctor::command(&args[1..], lang),
+        "help" | "--help" | "-h" => write_stdout_line(&help(lang)),
         "--version" | "-V" => write_stdout_line(concat!("trasluz ", env!("CARGO_PKG_VERSION"))),
-        "mcp" => command_mcp(args),
-        other => Err(usage(format!("unknown command '{other}'\n{USAGE}"))),
+        "mcp" => command_mcp(args, lang),
+        other => {
+            let mistake = (lang.texts().cli.no_such_command)(other);
+            Err(with_help(lang, mistake))
+        }
+    }
+}
+
+/// Run the `trasluz` CLI with arguments excluding the program name. Errors are
+/// sentences for the user, in their language.
+pub fn run(args: &[OsString]) -> Result<(), Error> {
+    let (lang, args, problem) = take_language(args);
+    match problem {
+        Some(problem) => Err(problem),
+        None => run_command(&args, lang).map_err(|error| said(explain(&error, lang))),
     }
 }

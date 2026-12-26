@@ -1,0 +1,154 @@
+//! What the program says about itself: in which language, how it is used and
+//! what went wrong.
+
+use std::ffi::OsString;
+
+use crate::doctor::InputProblem;
+use crate::error::{Error, SeriesProblem};
+use crate::i18n::{Catalog, Language};
+
+/// A finished sentence, as an error.
+pub(super) fn said(sentence: String) -> Error {
+    Error::Localized(sentence)
+}
+
+/// Takes `--lang` out of the arguments, wherever it is. Returns the language
+/// for the messages, the other arguments and what is wrong with the option:
+/// even a mistake in it has to be told in some language.
+pub(super) fn take_language(args: &[OsString]) -> (Language, Vec<OsString>, Option<Error>) {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut asked: Vec<Option<OsString>> = Vec::new();
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().unwrap_or("");
+        let (name, inline) = match text.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (text, None),
+        };
+        if !matches!(name, "--lang" | "--language") {
+            rest.push(arg.clone());
+            continue;
+        }
+        asked.push(match inline {
+            Some(value) => Some(value.into()),
+            None => args
+                .next_if(|next| !next.to_string_lossy().starts_with("--"))
+                .cloned(),
+        });
+    }
+    let parsed = |value: &OsString| Language::parse(value.to_str()?).ok();
+    let lang = asked
+        .iter()
+        .flatten()
+        .find_map(parsed)
+        .unwrap_or_else(Language::of_system);
+    let texts = &lang.texts().cli;
+    let problem = match asked.as_slice() {
+        [] => None,
+        [Some(value)] if parsed(value).is_some() => None,
+        [Some(_)] => Some((texts.languages)(&Language::codes())),
+        [None] => Some((texts.needs_a_value)("--lang")),
+        _ => Some((texts.repeated)("--lang")),
+    };
+    (lang, rest, problem.map(said))
+}
+
+/// "Trasluz: check your medical images. Not a medical device."
+pub(super) fn heading(texts: &Catalog) -> String {
+    format!("{}. {}.", texts.tagline, texts.limits.not_a_device)
+}
+
+pub(super) fn help(lang: Language) -> String {
+    let texts = &lang.texts().help;
+    let copy = format!("<{}>", texts.copy);
+    let folder = format!("<{}>", texts.folder);
+    let file = lang.texts().console.report_file;
+    let usage = lang.labelled(texts.usage, "");
+    let mut out = format!("{}\n\n{}\n", heading(lang.texts()), usage.trim_end());
+    for (command, description) in [
+        (copy.clone(), texts.open),
+        (
+            format!(
+                "doctor {copy} [--out {file}.html] [--json-out {file}.json] [--show-free-text]"
+            ),
+            texts.doctor,
+        ),
+        (format!("series {folder}"), texts.series),
+        (
+            format!(
+                "slice {folder} --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png"
+            ),
+            texts.slice,
+        ),
+        (
+            format!(
+                "mip {folder} --series UID --plane axial|coronal|sagittal --window C,W --out f.png"
+            ),
+            texts.mip,
+        ),
+        (
+            format!("probe {folder} --series UID --voxel x,y,z"),
+            texts.probe,
+        ),
+        (
+            format!(
+                "mcp {folder} [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]"
+            ),
+            texts.mcp,
+        ),
+    ] {
+        out.push_str(&format!("  trasluz {command}\n      {description}\n"));
+    }
+    let codes = Language::ALL.map(Language::code).join("|");
+    out.push_str(&format!("\n  --lang {codes}\n      {}", texts.lang));
+    out
+}
+
+/// A mistake with the commands themselves, and how they are used.
+pub(super) fn with_help(lang: Language, mistake: String) -> Error {
+    said(format!("{mistake}\n\n{}", help(lang)))
+}
+
+/// Any error, told in the language of the user. What comes from the depths of
+/// a decoder stays in English, as a technical detail with a label.
+pub(super) fn explain(error: &Error, lang: Language) -> String {
+    let texts = &lang.texts().cli;
+    match error {
+        Error::Localized(sentence) => sentence.clone(),
+        Error::Path { path, source } if matches!(**source, Error::Io(_)) => {
+            lang.labelled(&path.display().to_string(), &explain(source, lang))
+        }
+        Error::NoSuchSlice { index, last, .. } => {
+            (texts.no_such_slice)(&index.to_string(), &last.to_string())
+        }
+        Error::Series(problem) => match problem {
+            SeriesProblem::NotFound { series, .. } => (texts.series_not_found)(series),
+            SeriesProblem::Skipped { series, reason } => (texts.series_skipped)(series, reason),
+            SeriesProblem::Split {
+                series,
+                parts: Some(parts),
+                ..
+            } => (texts.series_split)(series, &parts.join(", ")),
+            SeriesProblem::Unreadable {
+                series,
+                file: Some((name, _)),
+            } => (texts.series_unreadable)(series, name),
+            SeriesProblem::Split { parts: None, .. }
+            | SeriesProblem::Unreadable { file: None, .. } => {
+                (texts.technical)(&problem.to_string())
+            }
+        },
+        Error::Path { .. }
+        | Error::Io(_)
+        | Error::Input(_)
+        | Error::Parse(_)
+        | Error::Unsupported(_)
+        | Error::NotImage(_)
+        | Error::Geometry(_)
+        | Error::Render(_)
+        | Error::Usage(_) => match InputProblem::behind(error) {
+            Some(problem) => problem.message(lang).to_string(),
+            None => (texts.technical)(&error.to_string()),
+        },
+    }
+}

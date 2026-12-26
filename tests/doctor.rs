@@ -316,7 +316,7 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
 }
 
 #[test]
-fn doctor_defaults_to_spanish_and_accepts_show_free_text() {
+fn doctor_in_spanish_accepts_show_free_text() {
     let dir = TempDir::new("doctor-es");
     let mut spec = ImageSpec::new("1.2.3.20.1", 2, 2, vec![1, 2, 3, 4]);
     spec.ipp = [0.0, 0.0, 0.0];
@@ -351,6 +351,8 @@ fn doctor_defaults_to_spanish_and_accepts_show_free_text() {
         s("--out"),
         dir_arg(&report_path),
         s("--show-free-text"),
+        s("--lang"),
+        s("es"),
     ]);
     assert!(
         output.status.success(),
@@ -387,7 +389,7 @@ fn doctor_defaults_to_spanish_and_accepts_show_free_text() {
         s("doctor"),
         dir_arg(dir.path()),
         s("--lang"),
-        s("fr"),
+        s("xx"),
         s("--out"),
         dir_arg(&report_path),
     ]);

@@ -1,5 +1,6 @@
 use serde_json::{Map, Value, json};
 
+use crate::i18n::Language;
 use crate::render::{CropRect, Plane, RenderMetadata, RenderedImage};
 use crate::volume::Volume;
 
@@ -471,8 +472,8 @@ pub(super) fn tools_list() -> Value {
                     },
                     "lang": {
                         "type": "string",
-                        "enum": ["es", "en"],
-                        "description": "Report language (default 'es')."
+                        "enum": Language::ALL.map(Language::code),
+                        "description": "Language of the texts of the report (default 'en'). Keys and codes are always the same."
                     }
                 }
             },
