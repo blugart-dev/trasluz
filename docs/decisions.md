@@ -739,7 +739,9 @@ by topic rather than by chronology.
   - The exit code is the worst, from better to worse: 0, 2, 4, 5, 3 and 1. That a
     copy could not be checked is the worst, as nothing is known of it.
   - The table is RFC 4180 in UTF-8. A relative path that begins with `=`, `+`, `-` or
-    `@` is written with `./`: it is the same place, and not a formula.
+    `@` is written with `./`: it is the same place, and not a formula. Where one of
+    those comes after a semicolon or a tab, by which many spreadsheets split a table,
+    it has a `'` before it: that path is not the same, and `copy` says which it was.
   - Several paths that joined with spaces are one that exists are that one, without
     its quotes: it says so instead of looking for its pieces.
 - `series` runs the whole check to give each series the number that the check gives

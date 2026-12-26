@@ -67,15 +67,26 @@ fn field(text: &str) -> String {
     }
 }
 
-/// The path as it was given. One that begins as a formula would be one in a
-/// spreadsheet, and with `./` it leads to the same place.
+/// The path as it was given, if a spreadsheet would not take a part of it for a
+/// formula. One that begins as one leads to the same place with `./`. Many
+/// spreadsheets split a table by its semicolons or tabs, whatever its quotes:
+/// after one of those there is no way to write the same, so it has a mark, and
+/// `copy` says which one it was.
 fn place(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("./{text}")
-    } else {
-        text.into_owned()
+    let mut out = String::new();
+    let mut before = None;
+    for ch in path.to_string_lossy().chars() {
+        if matches!(ch, '=' | '+' | '-' | '@') {
+            match before {
+                None => out.push_str("./"),
+                Some(';' | '\t' | '\n' | '\r') => out.push('\''),
+                Some(_) => {}
+            }
+        }
+        out.push(ch);
+        before = Some(ch);
     }
+    out
 }
 
 /// How many findings are as serious as that, wherever they are said.
@@ -239,5 +250,6 @@ mod tests {
         assert_eq!(field("a,\"b\"\n"), "\"a,\"\"b\"\"\n\"");
         assert_eq!(place(Path::new("-x")), "./-x");
         assert_eq!(place(Path::new("x-=")), "x-=");
+        assert_eq!(place(Path::new("a;=b;c\t@d,-e")), "a;'=b;c\t'@d,-e");
     }
 }

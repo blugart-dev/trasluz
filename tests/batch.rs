@@ -273,8 +273,9 @@ fn a_table_of_one_copy_and_mistakes_with_several() {
 fn a_table_has_no_formulas() {
     let dir = TempDir::new("batch-formula");
     write_slices(&dir, "=1+1/", "1.2.3.1", 0..2);
+    write_slices(&dir, "x;=1+1;y/", "1.2.3.1", 0..2);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_trasluz"))
-        .args(["doctor", "=1+1", "--csv", "t.csv"])
+        .args(["doctor", "=1+1", "x;=1+1;y", "--csv", "t.csv"])
         .current_dir(dir.path())
         .output()
         .unwrap();
@@ -282,6 +283,15 @@ fn a_table_has_no_formulas() {
     let table = records(&fs::read_to_string(dir.path().join("t.csv")).unwrap());
     // The same place, written in another way.
     assert_eq!(table[1][1], "./=1+1");
+    // In half of the world, spreadsheets split a table by its semicolons.
+    let text = fs::read_to_string(dir.path().join("t.csv")).unwrap();
+    for piece in text.split([',', ';', '\t', '\n', '\r']) {
+        assert!(
+            !piece.starts_with(['=', '+', '-', '@']),
+            "{piece} in {text}"
+        );
+    }
+    assert_eq!(table[2][1], "x;'=1+1;y");
 }
 
 /// The report hides the UIDs, so the number is what says which series of the
