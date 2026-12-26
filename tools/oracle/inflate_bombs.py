@@ -126,6 +126,14 @@ def tiny_elements(number, size):
     yield pixels()
 
 
+def empty_groups(number, size):
+    """Sequences that the parser looks at, without items."""
+    yield header(number)
+    empty = head((0x5200, 0x9230), b"SQ", UNDEFINED) + SEQ_END
+    yield from fill(size // MB * (MB // 20 * 20), empty)
+    yield pixels()
+
+
 def needed_text(number, size):
     yield header(number)
     yield head((8, 0x103E), b"UN", size)
@@ -236,6 +244,7 @@ FOLDERS = {
     "private": (unneeded, BIG, 1), "private16": (unneeded, BIG, 16),
     "sequence": (in_sequence, BIG, 1), "frame-group": (in_frame_group, BIG, 1),
     "tiny-elements": (tiny_elements, BIG, 1), "needed-text": (needed_text, BIG, 1),
+    "empty-groups": (empty_groups, BIG, 1),
     "many-values": (many_values, 64 * MB, 1), "many-warnings": (many_warnings, 64 * MB, 1),
     "surplus-pixels": (surplus_pixels, BIG, 1), "flat-cine": (flat_cine, CINE, 1),
     "flat-cine8": (flat_cine, CINE, 8), "many-frames16": (many_frames, 0, 16),

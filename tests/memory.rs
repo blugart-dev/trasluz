@@ -166,13 +166,41 @@ fn many_warnings(out: &mut Packer, size: usize) {
     out.fill(&header((0x0018, 0x9087), "US", 0), size / 4);
 }
 
+/// Sequences that are looked at, over and over and without items.
+fn empty_groups(out: &mut Packer, size: usize) {
+    let empty = [
+        header(PER_FRAME_GROUPS, "SQ", OPEN),
+        delimiter(TAG_SEQ_DELIM),
+    ]
+    .concat();
+    out.fill(&empty, size / 20 * 20);
+}
+
+/// The same with one of which only its presence matters.
+fn empty_tables(out: &mut Packer, size: usize) {
+    out.fill(&header((0x0028, 0x3000), "SQ", 0), size / 12 * 12);
+}
+
+fn empty_groups_in_a_frame(out: &mut Packer, size: usize) {
+    let position = header((0x0020, 0x9113), "SQ", 0);
+    let item = [
+        header_item(),
+        position.repeat(2000),
+        delimiter(TAG_ITEM_DELIM),
+    ]
+    .concat();
+    out.bytes(&header(PER_FRAME_GROUPS, "SQ", OPEN));
+    out.fill(&item, size / item.len() * item.len());
+    out.bytes(&delimiter(TAG_SEQ_DELIM));
+}
+
 fn needed_text(out: &mut Packer, size: usize) {
     out.bytes(&header(TAG_SERIES_DESCRIPTION, "UN", size))
         .fill(b" ", size);
 }
 
 /// Each with the shape of what is too large, and whether the image opens.
-const SHAPES: [(&str, Shape, bool); 7] = [
+const SHAPES: [(&str, Shape, bool); 10] = [
     ("private element", private, true),
     ("inside a sequence", in_a_sequence, true),
     ("inside a frame group", in_a_frame_group, true),
@@ -180,6 +208,9 @@ const SHAPES: [(&str, Shape, bool); 7] = [
     ("many values", many_values, false),
     ("many warnings", many_warnings, false),
     ("needed text", needed_text, false),
+    ("empty groups", empty_groups, false),
+    ("empty tables", empty_tables, false),
+    ("empty groups in a frame", empty_groups_in_a_frame, false),
 ];
 
 fn check(path: &Path) -> DoctorReport {
@@ -756,6 +787,32 @@ fn a_zip_gives_the_same_verdict_as_a_folder() {
     for damaged in ["lost sector", "cut", "cut in the filling", "wrong tag"] {
         assert!(of(damaged).contains("defect"), "{verdicts:?}");
     }
+}
+
+/// The size that a file says is not reserved: it may not have it.
+#[test]
+fn pixels_that_a_zip_does_not_have_are_not_reserved() {
+    let _alone = alone();
+    let dir = TempDir::new("memory-reserve");
+    let mut data = Packer::for_zip();
+    data.bytes(&file_meta(TS_EXPLICIT_LE));
+    data.bytes(&explicit_elem(TAG_SERIES_UID, "UI", UID.as_bytes()));
+    data.bytes(&explicit_elem(TAG_MODALITY, "CS", b"US"));
+    data.bytes(&explicit_elem(TAG_NUMBER_OF_FRAMES, "IS", b"30"));
+    for (tag, value) in [
+        (TAG_ROWS, 8192u16),
+        (TAG_COLS, 8192),
+        (TAG_BITS_ALLOCATED, 16),
+    ] {
+        data.bytes(&explicit_elem(tag, "US", &value.to_le_bytes()));
+    }
+    data.bytes(&header(TAG_PIXEL_DATA, "OW", 30 * 8192 * 8192 * 2));
+    data.fill(&[0], 20 * MB);
+    let zip = write_zip(&dir, &[packed("IM0", data)]);
+    let report = within(2 * ENOUGH, "reserve", || check(&zip));
+    assert_eq!(report.summary.open_image_count, 0);
+    let json = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+    assert_eq!(problems(&json), ["defect truncated_files"]);
 }
 
 /// It is damaged, not too large for this program.

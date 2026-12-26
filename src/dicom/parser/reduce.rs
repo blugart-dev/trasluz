@@ -292,6 +292,19 @@ impl<'a> Reducer<'a> {
         Ok(())
     }
 
+    /// For every element that leaves something, even if it has no value.
+    fn charge_element(&mut self, keep: Keep) -> Result<(), Error> {
+        if keep == Keep::Image || keep == Keep::Dimensions {
+            self.elements += 1;
+            if self.elements > MAX_KEPT_ELEMENTS {
+                return Err(Error::over_limit(format!(
+                    "the elements that describe the image are over the limit of {MAX_KEPT_ELEMENTS}"
+                )));
+            }
+        }
+        self.charge(ELEMENT_COST)
+    }
+
     fn put_tag(&mut self, tag: Tag) {
         for part in [tag.0, tag.1] {
             self.kept.extend(match self.encoding.order {
@@ -342,6 +355,9 @@ impl<'a> Reducer<'a> {
     ) -> Result<(), Error> {
         let undefined = header.length == UNDEFINED_LENGTH;
         let part = keep.part(header.tag);
+        if !matches!(part, Part::Unused) {
+            self.charge_element(keep)?;
+        }
         // If it is a sequence, whether its items have implicit VR.
         let skipped_implicit = match header.vr {
             _ if implicit => undefined.then_some(true),
@@ -393,15 +409,7 @@ impl<'a> Reducer<'a> {
                 header.tag.0, header.tag.1
             )));
         }
-        if keep == Keep::Image || keep == Keep::Dimensions {
-            self.elements += 1;
-            if self.elements > MAX_KEPT_ELEMENTS {
-                return Err(Error::over_limit(format!(
-                    "the elements that describe the image are over the limit of {MAX_KEPT_ELEMENTS}"
-                )));
-            }
-        }
-        self.charge(ELEMENT_COST + count)?;
+        self.charge(count)?;
         self.put_header(header.tag, header.vr, header.length);
         let start = self.kept.len();
         self.copy(count)?;
@@ -480,7 +488,7 @@ impl<'a> Reducer<'a> {
     ) -> Result<(), Error> {
         let order = self.encoding.order;
         let end = item_end.unwrap_or(sequence_end);
-        let mut elements = 0;
+        let (mut elements, mut sequences) = (0, 0);
         while item_end.is_none_or(|end| self.source.position() < end) {
             if item_end.is_none()
                 && let Some(&[a, b, c, d]) = self.source.ahead(4)?.first_chunk::<4>()
@@ -500,6 +508,14 @@ impl<'a> Reducer<'a> {
                 return Err(Error::over_limit(format!(
                     "functional group item exceeds the limit of {MAX_FG_ELEMENTS_PER_ITEM} elements"
                 )));
+            }
+            if keep == Keep::Groups && is_functional_group_field_sequence(header.tag) {
+                sequences += 1;
+                if sequences > MAX_FG_SEQUENCES_PER_ITEM {
+                    return Err(Error::over_limit(format!(
+                        "functional group item exceeds the limit of {MAX_FG_SEQUENCES_PER_ITEM} sequences"
+                    )));
+                }
             }
             self.element(&header, end, implicit, keep, depth)?;
         }
@@ -808,7 +824,10 @@ impl Reducer<'_> {
             return Ok(true);
         }
         self.put_header(header.tag, header.vr, header.length);
-        self.kept.reserve_exact(count);
+        // What it says to have may not be there.
+        let left = self.source.size().unwrap_or(0);
+        let left = left.saturating_sub(self.source.position());
+        self.kept.reserve_exact(count.min(left));
         match self.copy(count) {
             Err(_) if self.cut => Ok(false),
             result => result.map(|()| true),

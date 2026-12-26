@@ -79,14 +79,17 @@ impl Packer {
     }
 
     /// `pattern` over and over, about `size` bytes in total: a whole number
-    /// of copies of it, which must be of 1, 2, 4 or 8 bytes.
+    /// of copies of it, which must be shorter than the window.
     pub fn fill(&mut self, pattern: &[u8], size: usize) -> &mut Self {
-        let (code, extra) = match pattern.len() {
-            1 => (0, None),
-            2 => (1, None),
-            4 => (3, None),
-            8 => (5, Some(1)),
-            _ => panic!("pattern of {} bytes", pattern.len()),
+        // How far back a match goes: a code and some bits.
+        let back = pattern.len() as u32 - 1;
+        assert!(back < 1 << 15);
+        let (code, extra) = match back {
+            0..=3 => (back, 0),
+            _ => {
+                let extra = back.ilog2() - 1;
+                (2 * extra + (back >> extra), extra)
+            }
         };
         let mut left = size / pattern.len() * pattern.len();
         if left == 0 {
@@ -99,9 +102,7 @@ impl Packer {
             // Length 258, then the distance.
             self.code(0xC5, 8);
             self.code(code, 5);
-            if let Some(extra) = extra {
-                self.low_first(extra, 1);
-            }
+            self.low_first(u64::from(back & ((1 << extra) - 1)), extra);
         }
         if self.sum.is_some() {
             for at in 0..repeated {
