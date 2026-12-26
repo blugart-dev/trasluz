@@ -618,7 +618,10 @@ fn mcp_doctor_checks_a_folder_and_says_why_a_zip_cannot_be_checked() {
     let mut session = Session::start(root.path());
     session.initialize();
 
-    let healthy = session.call_tool("doctor", json!({ "directory": "ct", "lang": "en" }));
+    let healthy = session.call_tool(
+        "doctor",
+        json!({ "directory": "ct", "lang": "en", "include_html": true }),
+    );
     assert_ok(&healthy, "doctor");
     let report = content_json(&healthy);
     assert_eq!(report["schema_version"], 2);

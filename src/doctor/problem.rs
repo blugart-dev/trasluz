@@ -48,6 +48,27 @@ impl InputProblem {
         }
     }
 
+    /// The same in every language, for programs.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::NoPermission => "no_permission",
+            Self::Unreadable => "unreadable",
+            Self::OtherArchive => "other_archive",
+            Self::Shortcut => "shortcut",
+            Self::Link => "link",
+            Self::SingleImage => "single_image",
+            Self::NotAStudy => "not_a_study",
+            Self::NotReallyZip => "not_really_zip",
+            Self::ZipIncomplete => "zip_incomplete",
+            Self::ZipDamaged => "zip_damaged",
+            Self::ZipTooBig => "zip_too_big",
+            Self::ZipMultiPart => "zip_multi_part",
+            Self::TooManyFiles => "too_many_files",
+            Self::CannotSaveReport => "cannot_save_report",
+        }
+    }
+
     pub(crate) fn from_io(error: &std::io::Error) -> Self {
         match error.kind() {
             ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidInput => {

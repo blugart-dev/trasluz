@@ -739,12 +739,27 @@ fn doctor_mcp_tool_matches_health_check_and_privacy() {
     assert_eq!(payload["studies"].as_array().unwrap().len(), 1, "{payload}");
     assert_eq!(payload["verdict_code"], "ok", "{payload}");
     assert_eq!(payload["request_text"], "");
-    assert!(
-        payload["html_report"]
-            .as_str()
-            .unwrap_or("")
-            .contains("data:image/png;base64,")
-    );
+    // Neither the page nor the pictures, which are most of it, unless asked.
+    assert!(payload["html_report"].is_null());
+    assert!(!raw.contains("data:image"), "{raw}");
+    let mut asked = |more: Value| {
+        let mut args = serde_json::json!({"directory": "mcpcases"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        common::mcp::content_json(&session.call_tool("doctor", args))
+    };
+    let picture =
+        |payload: &Value| payload["studies"][0]["series"][0]["thumbnail_data_uri"].is_string();
+    let page = |payload: &Value| payload["html_report"].as_str().map(str::to_string);
+    let html = asked(serde_json::json!({"include_html": true}));
+    assert!(!picture(&html));
+    assert!(!page(&html).unwrap().contains("data:image/png;base64,"));
+    let pictures = asked(serde_json::json!({"include_thumbnails": true}));
+    assert!(picture(&pictures) && page(&pictures).is_none());
+    let both = asked(serde_json::json!({"include_thumbnails": true, "include_html": true}));
+    assert!(picture(&both));
+    assert!(page(&both).unwrap().contains("data:image/png;base64,"));
     // Same check as CLI for the same directory.
     let report_path = root.path().join("mcp-cli.html");
     let cli = trasluz(&[

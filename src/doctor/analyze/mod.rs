@@ -640,7 +640,9 @@ pub(crate) fn analyze_media(
     }
     let (candidates, albums): (Vec<Slices>, Vec<Album>) = images.into_iter().unzip();
     let recommended = number_and_recommend(&mut reports);
-    add_previews(media, &mut reports, &candidates);
+    if options.show_thumbnails {
+        add_previews(media, &mut reports, &candidates);
+    }
 
     let all_series = || reports.iter().flat_map(|study| &study.series);
     let opened: usize = all_series().map(|series| series.readable_image_count).sum();

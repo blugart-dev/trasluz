@@ -53,8 +53,8 @@ impl McpServer {
             }
             DOCTOR_TOOL | "study-health-check" | "study_health_check" | "check-study"
             | "check_study" | "health-check" | "health_check" => {
-                let (directory, lang) = parse_doctor_args(arguments)?;
-                Ok(match self.tool_doctor(directory, lang) {
+                let args = parse_doctor_args(arguments)?;
+                Ok(match self.tool_doctor(&args) {
                     Ok(text) => tool_text(text),
                     Err(message) => tool_error(message),
                 })

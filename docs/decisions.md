@@ -725,7 +725,28 @@ by topic rather than by chronology.
   - The read-only `doctor` tool accepts a confined folder or relative `.zip`
     path (or opaque folder id) plus `lang` (`en` by default), applies the
     server's privacy mode, runs the same library check, and returns the JSON
-    report plus `html_report` as text content.
+    report as text content. Previews (`include_thumbnails`) and `html_report`
+    (`include_html`) only if asked: of a study of 23 images they were 66,000 of
+    70,500 characters, and a model pays for each one and reads none.
+- Several copies in one command (`cli/batch.rs`):
+  - A line of JSON for each copy, as soon as it is checked, and the table too: what
+    was done is not lost if the rest is stopped. Their files are created before the
+    first check.
+  - The path is in the table, as who asked wrote it, and not in the JSON, which may
+    go further: a folder may be called as a person. `copy` joins them.
+  - No previews, and no page of each one: `--out` is refused.
+  - One that cannot be checked does not stop the others.
+  - The exit code is the worst, from better to worse: 0, 2, 4, 5, 3 and 1. That a
+    copy could not be checked is the worst, as nothing is known of it.
+  - The table is RFC 4180 in UTF-8. A relative path that begins with `=`, `+`, `-` or
+    `@` is written with `./`: it is the same place, and not a formula.
+  - Several paths that joined with spaces are one that exists are that one, without
+    its quotes: it says so instead of looking for its pieces.
+- `series` runs the whole check to give each series the number that the check gives
+  it (`series_id`). The number depends on whose each series is and on what opens, so
+  there is no cheaper way to be sure that it is the same; a number of its own would
+  be another thing to confuse. A series is matched by its UID, with the mark of its
+  part if it was split. If the UID is there twice, it has no number.
 
 ## Viewer
 

@@ -72,9 +72,15 @@ pub(super) fn help(lang: Language) -> String {
         (copy.clone(), texts.open),
         (
             format!(
-                "doctor {copy} [--out {file}.html] [--json-out {file}.json] [--show-free-text]"
+                "doctor {copy} [--out {file}.html] [--json | --json-out {file}.json] [--no-thumbnails] [--show-free-text]"
             ),
             texts.doctor,
+        ),
+        (
+            format!(
+                "doctor {copy} {copy}… [--csv {file}.csv] [--json-out {file}.jsonl] [--show-free-text]"
+            ),
+            texts.batch,
         ),
         (format!("series {folder}"), texts.series),
         (

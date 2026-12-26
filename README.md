@@ -235,7 +235,8 @@ PNG. `slice`/`mip` do not create missing parent directories for `--out`.
 | `4` | `doctor`: `unchecked` |
 | `5` | `doctor`: `no_studies`; `series`: no series can be listed |
 
-With 2 to 5 the JSON and the report are written as always. Dropping a copy on the
+With several copies it is the worst one (see `doctor`). With 2 to 5 the JSON and the
+report are written as always. Dropping a copy on the
 program ends with 0 whatever it has: it is for people.
 
 `series`, `slice`, `mip` and `probe` read folders. A ZIP has to be unpacked first,
@@ -246,7 +247,7 @@ or checked whole with `doctor`.
 Writes compact JSON (one line, trailing newline):
 
 ```json
-{"series":[{"uid":"...","modality":"CT","rows":512,"cols":512,"slices":100,"spacing_mm":[2.0,0.7,0.7],"warnings":[]}],"skipped":[]}
+{"series":[{"uid":"...","modality":"CT","rows":512,"cols":512,"slices":100,"spacing_mm":[2.0,0.7,0.7],"warnings":[],"series_id":"series-1"}],"skipped":[]}
 ```
 
 - Scans `<dir>` and the folders inside, and groups images by `SeriesInstanceUID`
@@ -303,6 +304,11 @@ Writes compact JSON (one line, trailing newline):
   readable directory gives `"series":[]`, appropriate `skipped` and exit code 5.
 - The UIDs are the real ones. `doctor` replaces them, as they may hold a number of
   the patient: with `--show-free-text` it writes the same ones as `series`.
+- `series_id` is the one that `doctor` gives to the same series of the same folder,
+  in the JSON, the report and the viewer: what they have in common without showing a
+  UID. To know it the whole check is run. It is not there if it cannot be told for
+  sure which one it is. It is of the folder as it is now: with other files the
+  numbers may be others.
 - Non-image objects and single-volume/split details follow the rules above;
   real hospital folders with junk files still expose good series.
 
@@ -360,7 +366,7 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   volumes. MIP, region statistics, volume extrema, line profiles, and scalar
   probing are refused for color images with a clear gray-only reason.
 
-### `trasluz doctor <folder, disc or ZIP>`
+### `trasluz doctor <folder, disc or ZIP>...`
 
 Checks a received copy: opens and decodes every image of a folder (scanned
 recursively, links not followed), a disc, its `DICOMDIR` or a ZIP, and says in
@@ -371,6 +377,29 @@ HTML report to `--out`, or to the user's folder described above, whose path is
 then printed on stderr. Without studies, only `--out` writes it. When stdout is a terminal a short summary is printed
 instead of the JSON. Progress goes to stderr. Failures exit with 1, write no
 JSON, and are explained in one sentence in the chosen language.
+
+- `--json` without a file after it writes the JSON to stdout, also on a terminal, and
+  saves no report unless there is an `--out`.
+- `--no-thumbnails` leaves the previews out of the JSON and of the page: they are
+  images of the patient, and most of the length.
+
+With several copies, or with `--csv FILE`, it checks them one after another:
+
+```text
+trasluz doctor D:\ copies/a copies/b.zip --csv checks.csv --json-out checks.jsonl
+```
+
+- One line of JSON for each copy, as soon as it is checked: `copy`, which is its place
+  in the command from 1, and the same as with one, without previews. If it could not
+  be checked, `copy` and `error`, with a `code` that is the same in every language and
+  a `message`. Paths are not in it, as a folder may be called as a person.
+- The table has `copy`, `path` (**as it was written, with the names it has**),
+  `verdict`, `exit_code`, `studies`, `series`, `usable_series`, `images`,
+  `open_images`, `defects`, `notices` (findings of each kind, wherever they are) and
+  `error`. It is UTF-8, with commas, as RFC 4180 says.
+- The exit code is that of the worst copy. From better to worse: `0`, `2`, `4`, `5`,
+  `3` and `1`. One that cannot be checked does not stop the others.
+- There is no page of each one: `--out` is for one copy.
 
 Every finding has a severity, and the verdict (`verdict_code`) follows from the
 worst one:
@@ -554,7 +583,7 @@ rest.
 |---|---|---|
 | `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`. Series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings`, allow-listed `body_part`, `study_uid`, `b_value`/`diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`; descriptions are omitted unless `--show-free-text`. `detail=true` adds `skipped`. Metadata only; never decodes pixels |
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
-| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`en` default, or `es`, `fr`, `de`, `pt`, `it`) | Same check and JSON schema as `trasluz doctor`, plus `html_report` (the self-contained HTML string). Decodes every image. If the input cannot be checked, the error says why, in English and without paths. Uses the same privacy allow-list and never emits patient identity values |
+| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`en` default, or `es`, `fr`, `de`, `pt`, `it`), `include_thumbnails?`, `include_html?` (both `false` by default) | Same check and JSON schema as `trasluz doctor`, without previews unless `include_thumbnails`. With `include_html`, also `html_report` (the self-contained HTML string, over 30,000 characters). Decodes every image. If the input cannot be checked, the error says why, in English and without paths. Uses the same privacy allow-list and never emits patient identity values |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale or RGB PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas). Color renders set `color=true`, `measurable=false`, `photometric_interpretation`, and `geometry_available`; geometry-less color series are viewable slice by slice on the axial plane only |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale PNG `image` content plus compact JSON text (`index` is `null`); refused for color images as a gray-only operation |
 | `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel. Color probes return RGB channel arrays (`channels`, aliases, and `value`) and report `patient_mm` only when geometry exists |

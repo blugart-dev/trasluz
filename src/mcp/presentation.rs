@@ -462,7 +462,7 @@ pub(super) fn tools_list() -> Value {
         {
             "name": DOCTOR_TOOL,
             "title": "Study health check",
-            "description": "Check a received DICOM folder, disc or .zip by decoding every image, and report what is inside and what is wrong. verdict_code is ok, notice, problem, unusable, unchecked (Trasluz cannot read it, which does not mean the copy is bad) or no_studies; each issue has a severity: defect (the copy is bad), notice (worth knowing) or info (normal). Only defects justify asking for another copy, and only then is request_text filled in. Includes advice, how to view the images, and a self-contained HTML report whose previews may contain burned-in text. Identity values are never returned; completeness cannot be determined and no medical interpretation is provided.",
+            "description": "Check a received DICOM folder, disc or .zip by decoding every image, and report what is inside and what is wrong. verdict_code is ok, notice, problem, unusable, unchecked (Trasluz cannot read it, which does not mean the copy is bad) or no_studies; each issue has a severity: defect (the copy is bad), notice (worth knowing) or info (normal). Only defects justify asking for another copy, and only then is request_text filled in. Includes advice and how to view the images. Previews and a self-contained HTML report only if asked for: they are long, and previews may contain burned-in text. Identity values are never returned; completeness cannot be determined and no medical interpretation is provided.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -474,6 +474,14 @@ pub(super) fn tools_list() -> Value {
                         "type": "string",
                         "enum": Language::ALL.map(Language::code),
                         "description": "Language of the texts of the report (default 'en'). Keys and codes are always the same."
+                    },
+                    "include_thumbnails": {
+                        "type": "boolean",
+                        "description": "A PNG preview of each series as a data URI in thumbnail_data_uri (default false). Some 1,500 characters each, or more."
+                    },
+                    "include_html": {
+                        "type": "boolean",
+                        "description": "The report as a page in html_report, with previews if include_thumbnails is true too (default false). Over 30,000 characters."
                     }
                 }
             },

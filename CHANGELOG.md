@@ -19,6 +19,16 @@ with `0.`, anything may change from one to the next.
 - The same series twice, compressed and not, or with its positions rounded, is one
   series with its duplicates, and not images without order or missing slices.
 - `series` and `doctor` agree on when the spacing is uneven.
+- The MCP tool `doctor` no longer sends previews nor the HTML report unless asked with
+  `include_thumbnails` and `include_html`. **Clients that read `html_report` or
+  `thumbnail_data_uri` have to ask for them**: they were nearly all of the answer.
+- `doctor --no-thumbnails` leaves the previews out of the JSON and of the page.
+  `doctor --json` without a file writes the JSON to stdout and saves no report.
+- `doctor` takes several copies: a line of JSON for each one, with its number and
+  without its path, and with `--csv` a table with path, verdict and counts. The exit
+  code is that of the worst.
+- `series` gives each series the `series_id` that `doctor` gives it, as the UIDs of the
+  report are others on purpose.
 - A copy with only segmentations, doses, plans or reports is `unchecked`, not
   `unusable`, and no text to ask for another one is offered.
 - A black band across a slice, where the slices next to it have content, is lost data

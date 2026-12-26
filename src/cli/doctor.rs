@@ -19,11 +19,16 @@ use super::messages::{heading, said, take_language};
 use super::options::{option_value, parse_flag, shows_free_text, split_option};
 use super::tone::{harmless, painted};
 
-struct Options {
-    lang: Language,
+pub(super) struct Options {
+    pub(super) lang: Language,
     show_free_text: bool,
-    out: Option<PathBuf>,
-    json_out: Option<PathBuf>,
+    show_thumbnails: bool,
+    pub(super) out: Option<PathBuf>,
+    pub(super) json_out: Option<PathBuf>,
+    /// The JSON goes to stdout, and nothing is saved that was not asked for.
+    pub(super) json_only: bool,
+    /// Where the table of several copies goes.
+    pub(super) csv: Option<PathBuf>,
 }
 
 fn parse_options(args: &[OsString], lang: Language) -> Result<Options, Error> {
@@ -31,24 +36,40 @@ fn parse_options(args: &[OsString], lang: Language) -> Result<Options, Error> {
     let mut options = Options {
         lang,
         show_free_text: false,
+        show_thumbnails: true,
         out: None,
         json_out: None,
+        json_only: false,
+        csv: None,
     };
-    let mut args = args.iter();
+    let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         let (name, inline) = split_option(lang, &arg.to_string_lossy())?;
         if shows_free_text(&name) {
             options.show_free_text = parse_flag(lang, &name, inline.as_deref())?;
             continue;
         }
+        if name == "no-thumbnails" {
+            options.show_thumbnails = !parse_flag(lang, &name, inline.as_deref())?;
+            continue;
+        }
         let option = format!("--{name}");
+        let is_value = |next: &&OsString| !next.to_string_lossy().starts_with("--");
+        if name == "json" && inline.is_none() && !args.peek().is_some_and(is_value) {
+            if std::mem::replace(&mut options.json_only, true) || options.json_out.is_some() {
+                return Err(said((texts.repeated)(&option)));
+            }
+            continue;
+        }
         let place = match name.as_str() {
             "out" | "html" | "report" => &mut options.out,
+            "csv" => &mut options.csv,
             "json-out" | "json" | "json-file" => &mut options.json_out,
             _ => return Err(said((texts.no_such_option)(&option))),
         };
         let value = option_value(lang, &name, inline, &mut args)?;
-        if place.replace(value.into()).is_some() {
+        if place.replace(value.into()).is_some() || options.json_only && options.json_out.is_some()
+        {
             return Err(said((texts.repeated)(&option)));
         }
     }
@@ -76,7 +97,7 @@ fn report_folder(lang: Language) -> Option<PathBuf> {
 
 /// Options for a file only its owner can read; reports show the patient.
 /// (On Windows the user's folders are already private.)
-fn private_file() -> OpenOptions {
+pub(super) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
@@ -148,18 +169,26 @@ fn save_report(input: &Path, lang: Language, html: &str) -> io::Result<PathBuf> 
     save_new(&folder, lang, html)
 }
 
-fn cannot_save(lang: Language) -> Error {
+pub(super) fn cannot_save(lang: Language) -> Error {
     said(InputProblem::CannotSaveReport.message(lang).to_string())
+}
+
+pub(super) fn doctor_options(options: &Options) -> DoctorOptions {
+    let mut doctor = DoctorOptions::new(options.lang, options.show_free_text);
+    doctor.show_thumbnails = options.show_thumbnails;
+    doctor.progress = true;
+    doctor
 }
 
 /// Nothing is saved without studies, unless it was asked for: there is nothing
 /// more to say, and it has nobody's images.
 fn check(input: &Path, options: &Options) -> Result<(Checked, Option<PathBuf>), Error> {
     let lang = options.lang;
-    let mut doctor = DoctorOptions::new(lang, options.show_free_text);
-    doctor.progress = true;
-    let checked =
-        check_path(input, &doctor).map_err(|error| said(harmless(&explain_error(&error, lang))))?;
+    let checked = check_path(input, &doctor_options(options))
+        .map_err(|error| said(harmless(&explain_error(&error, lang))))?;
+    if options.json_only && options.out.is_none() {
+        return Ok((checked, None));
+    }
     let html = render_html_report(&checked.report);
     let path = match &options.out {
         Some(path) => write_to(path, &html).map(|()| Some(path.clone())),
@@ -170,11 +199,11 @@ fn check(input: &Path, options: &Options) -> Result<(Checked, Option<PathBuf>), 
 }
 
 /// Messages for a person go to stderr; stdout is for data.
-fn tell(text: &str) {
+pub(super) fn tell(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
 }
 
-fn tell_result(lang: Language, report: &DoctorReport, path: Option<&Path>) {
+pub(super) fn tell_result(lang: Language, report: &DoctorReport, path: Option<&Path>) {
     let texts = &lang.texts().console;
     let mut verdict = painted(report.verdict_code, &harmless(&report.summary.headline));
     if report.verdict_code == Status::NoStudies {
@@ -213,15 +242,17 @@ pub(super) const fn exit_code(verdict: Status) -> u8 {
     }
 }
 
-/// `trasluz doctor <path> [options]`. Gives the exit code.
+/// `trasluz doctor <path>... [options]`. Gives the exit code.
 pub(super) fn command(args: &[OsString], lang: Language) -> Result<u8, Error> {
-    let Some((input, rest)) = args
-        .split_first()
-        .filter(|(input, _)| !input.to_string_lossy().starts_with("--"))
-    else {
-        return Err(said(lang.texts().cli.what_to_check.to_string()));
+    let (inputs, rest) = paths_first(args);
+    let options = match inputs {
+        [] => return Err(said(lang.texts().cli.what_to_check.to_string())),
+        _ => parse_options(rest, lang)?,
     };
-    let options = parse_options(rest, lang)?;
+    let input = match inputs {
+        [only] if options.csv.is_none() => only,
+        several => return super::batch::check_all(several, &options),
+    };
     let (Checked { report, .. }, path) = check(&clean_path(input), &options)?;
     let json = to_json(&report)?;
     if let Some(json_path) = &options.json_out {
@@ -237,7 +268,7 @@ pub(super) fn command(args: &[OsString], lang: Language) -> Result<u8, Error> {
 
 /// Undoes what consoles do to dropped paths: quotes around them, and the
 /// stray one Windows leaves when a quoted path ends in a backslash (`"D:\"`).
-fn clean_path(raw: &OsStr) -> PathBuf {
+pub(super) fn clean_path(raw: &OsStr) -> PathBuf {
     let Some(text) = raw.to_str() else {
         return raw.into();
     };
@@ -447,14 +478,21 @@ fn ask_for_copies(options: &Options) -> Result<(), Error> {
     }
 }
 
-/// `trasluz` alone or with something dropped on it.
-pub(super) fn by_hand(args: &[OsString], lang: Language) -> Result<(), Error> {
+/// The arguments until the first option, and the rest.
+fn paths_first(args: &[OsString]) -> (&[OsString], &[OsString]) {
     let first_option = args
         .iter()
-        .position(|arg| arg.to_string_lossy().starts_with("--"))
-        .unwrap_or(args.len());
-    let (paths, options) = args.split_at(first_option);
+        .position(|arg| arg.to_string_lossy().starts_with("--"));
+    args.split_at(first_option.unwrap_or(args.len()))
+}
+
+/// `trasluz` alone or with something dropped on it.
+pub(super) fn by_hand(args: &[OsString], lang: Language) -> Result<(), Error> {
+    let (paths, options) = paths_first(args);
     let options = parse_options(options, lang)?;
+    if options.csv.is_some() {
+        return Err(said((lang.texts().cli.no_such_option)("--csv")));
+    }
     if paths.is_empty() {
         ask_for_copies(&options)
     } else {

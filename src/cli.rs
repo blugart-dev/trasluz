@@ -1,12 +1,13 @@
 //! Command-line argument parsing and command execution.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::doctor::Status;
+use crate::doctor::{DoctorOptions, Status, diagnose_path};
 use crate::error::Error;
 use crate::i18n::Language;
 use crate::render::{
@@ -16,6 +17,7 @@ use crate::volume::{
     SeriesSummary, SkippedEntry, Volume, load_selected_series_everywhere, scan_series_everywhere,
 };
 
+mod batch;
 mod doctor;
 mod messages;
 mod options;
@@ -28,9 +30,19 @@ use tone::{harmless, harmless_json};
 
 pub use doctor::{started_by_hand, wait_before_closing};
 
+/// A series with the number that the check gives it. There, by default, the
+/// UIDs are others: the number is what they have in common.
+#[derive(Serialize)]
+struct Numbered {
+    #[serde(flatten)]
+    summary: SeriesSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series_id: Option<String>,
+}
+
 #[derive(Serialize)]
 struct SeriesJson {
-    series: Vec<SeriesSummary>,
+    series: Vec<Numbered>,
     skipped: Vec<SkippedEntry>,
 }
 
@@ -66,9 +78,36 @@ fn save_image(lang: Language, image: &RenderedImage, path: &Path) -> Result<(), 
     })
 }
 
+/// Of each series, by its UID. It depends on the patients and on what opens,
+/// so it takes the whole check to know it. None for a UID that is there twice.
+fn numbers_of_the_check(dir: &Path) -> BTreeMap<String, Option<String>> {
+    let mut options = DoctorOptions::new(Language::En, true);
+    options.show_thumbnails = false;
+    let mut numbers = BTreeMap::new();
+    // Without it, the list is still good.
+    let Ok(report) = diagnose_path(dir, &options) else {
+        return numbers;
+    };
+    for series in report.studies.into_iter().flat_map(|study| study.series) {
+        numbers
+            .entry(series.uid)
+            .and_modify(|number| *number = None)
+            .or_insert(Some(series.series_id));
+    }
+    numbers
+}
+
 fn command_series(dir: &Path) -> Result<u8, Error> {
     let scan = scan_series_everywhere(dir)?;
-    let series: Vec<_> = scan.volumes.iter().map(Volume::summary).collect();
+    let mut numbers = match scan.volumes.is_empty() {
+        true => BTreeMap::new(),
+        false => numbers_of_the_check(dir),
+    };
+    let numbered = |volume: &Volume| Numbered {
+        summary: volume.summary(),
+        series_id: numbers.remove(&volume.series_uid).flatten(),
+    };
+    let series: Vec<_> = scan.volumes.iter().map(numbered).collect();
     // As the check says it.
     let code = match series.is_empty() {
         true => doctor::exit_code(Status::NoStudies),

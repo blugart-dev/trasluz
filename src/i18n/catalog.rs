@@ -591,6 +591,8 @@ pub(crate) struct Console {
     pub(crate) goodbye: Text,
     pub(crate) press_to_close: Text,
     pub(crate) several_things: Text,
+    /// Before the place of each one, when there are several.
+    pub(crate) copy_of: With2,
     /// Names of the folder of reports and of each report in it.
     pub(crate) reports_folder: Text,
     pub(crate) report_file: Text,
@@ -604,6 +606,8 @@ pub(crate) struct Cli {
     pub(crate) needs_a_value: With1,
     pub(crate) languages: With1,
     pub(crate) no_such_option: With1,
+    /// It has no sense with several copies.
+    pub(crate) one_copy_only: With1,
     pub(crate) repeated: With1,
     pub(crate) required: With1,
     pub(crate) no_such_command: With1,
@@ -645,6 +649,8 @@ pub(crate) struct Help {
     pub(crate) folder: Text,
     pub(crate) open: Text,
     pub(crate) doctor: Text,
+    /// The same with several copies.
+    pub(crate) batch: Text,
     pub(crate) series: Text,
     pub(crate) slice: Text,
     pub(crate) mip: Text,

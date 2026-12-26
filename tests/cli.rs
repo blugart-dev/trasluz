@@ -135,7 +135,8 @@ fn series_emits_contract_json_for_multiple_series() {
                 "cols": 3,
                 "slices": 2,
                 "spacing_mm": [2.0, 0.5, 0.25],
-                "warnings": []
+                "warnings": [],
+                "series_id": "series-1"
             },
             {
                 "uid": "1.2.3.2",
@@ -144,7 +145,8 @@ fn series_emits_contract_json_for_multiple_series() {
                 "cols": 2,
                 "slices": 2,
                 "spacing_mm": [1.0, 1.0, 1.0],
-                "warnings": []
+                "warnings": [],
+                "series_id": "series-2"
             }
         ],
         "skipped": []

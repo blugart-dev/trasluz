@@ -115,6 +115,8 @@ into focused modules.
 - `src/cli.rs` finds the command, runs CLI operations, and writes JSON/PNG
   output. `src/cli/options.rs` parses their options and `src/cli/messages.rs`
   has the choice of language, the help and errors in words.
+- `src/cli/batch.rs` checks several copies, and writes a line of JSON and a row of a table
+  for each one.
 - `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
   paths, double click), and decides where the report goes. `src/cli/tone.rs` has
   the colours of the console, and takes out what a copy could order to it.
@@ -203,7 +205,7 @@ then asks for. `tests/languages.rs` has the list of those to compare.
 6. The doctor lists the copy, reads and decodes every file once, compares it
    with the `DICOMDIR`, assembles series from metadata, grades the findings and
    derives verdict, advice and HTML from the same `DoctorReport`. MCP runs the
-   same check and returns its JSON plus `html_report`.
+   same check and returns its JSON, with previews and `html_report` if asked.
 
 ## Invariants
 

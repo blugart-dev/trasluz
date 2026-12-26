@@ -1,0 +1,243 @@
+//! `trasluz doctor` with several copies: a line of JSON for each one, and a
+//! table with where each one is and what was found.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::doctor::{Checked, DoctorReport, InputProblem, Severity, check_path, explain_error};
+use crate::error::Error;
+
+use super::doctor::{
+    Options, cannot_save, clean_path, doctor_options, exit_code, private_file, tell, tell_result,
+};
+use super::messages::said;
+use super::tone::{harmless, harmless_json};
+
+/// From the best to the worst. That nothing opens because the copy is bad is
+/// worse than that it cannot be read here, and not to know is the worst.
+const FROM_THE_BEST: [u8; 6] = [0, 2, 4, 5, 3, 1];
+
+fn worst(a: u8, b: u8) -> u8 {
+    let place = |code: u8| FROM_THE_BEST.iter().position(|one| *one == code);
+    if place(a) >= place(b) { a } else { b }
+}
+
+/// The place of the copy is not here, as it may say who somebody is: only its
+/// number, which the table has too.
+#[derive(Serialize)]
+struct Line<'a> {
+    copy: usize,
+    #[serde(flatten)]
+    report: Option<&'a DoctorReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Failure>,
+}
+
+#[derive(Serialize)]
+struct Failure {
+    code: &'static str,
+    message: String,
+}
+
+const COLUMNS: [&str; 12] = [
+    "copy",
+    "path",
+    "verdict",
+    "exit_code",
+    "studies",
+    "series",
+    "usable_series",
+    "images",
+    "open_images",
+    "defects",
+    "notices",
+    "error",
+];
+
+/// A field as RFC 4180 has it.
+fn field(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
+}
+
+/// The path as it was given. One that begins as a formula would be one in a
+/// spreadsheet, and with `./` it leads to the same place.
+fn place(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("./{text}")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// How many findings are as serious as that, wherever they are said.
+fn findings(report: &DoctorReport, severity: Severity) -> usize {
+    let series = report.studies.iter().flat_map(|study| &study.series);
+    report
+        .issues
+        .iter()
+        .chain(report.studies.iter().flat_map(|study| &study.issues))
+        .chain(series.flat_map(|series| &series.issues))
+        .filter(|issue| issue.severity == severity)
+        .count()
+}
+
+fn row(copy: usize, path: &Path, code: u8, line: &Line<'_>) -> String {
+    let mut fields = vec![copy.to_string(), place(path)];
+    match line.report {
+        Some(report) => {
+            let summary = &report.summary;
+            // As the JSON has it.
+            let verdict = serde_json::to_value(report.verdict_code).unwrap_or_default();
+            fields.push(verdict.as_str().unwrap_or_default().to_string());
+            fields.push(code.to_string());
+            let counts = [
+                summary.study_count,
+                summary.series_count,
+                summary.usable_series_count,
+                summary.image_file_count,
+                summary.open_image_count,
+                findings(report, Severity::Defect),
+                findings(report, Severity::Notice),
+            ];
+            fields.extend(counts.map(|count| count.to_string()));
+        }
+        None => {
+            fields.extend([String::new(), code.to_string()]);
+            fields.resize(COLUMNS.len() - 1, String::new());
+        }
+    }
+    let error = line.error.as_ref().map_or("", |failure| failure.code);
+    fields.push(error.to_string());
+    let fields: Vec<String> = fields.iter().map(|text| field(text)).collect();
+    fields.join(",")
+}
+
+/// A file that is there from the beginning: that it cannot be written is not
+/// found out after an hour of work, and what was done is not lost.
+struct Lines(File);
+
+impl Lines {
+    fn create(path: &Path) -> io::Result<Self> {
+        let file = private_file().create(true).truncate(true).open(path)?;
+        Ok(Self(file))
+    }
+
+    fn add(&mut self, line: &str, end: &str) -> io::Result<()> {
+        self.0.write_all(format!("{line}{end}").as_bytes())
+    }
+}
+
+/// Checks all of them, also those after one that could not be. Gives the exit
+/// code of the worst.
+pub(super) fn check_all(inputs: &[OsString], options: &Options) -> Result<u8, Error> {
+    let lang = options.lang;
+    let texts = lang.texts();
+    if options.out.is_some() {
+        return Err(said((texts.cli.one_copy_only)("--out")));
+    }
+    let whole = inputs.join(std::ffi::OsStr::new(" "));
+    if inputs.len() > 1 && clean_path(&whole).exists() {
+        return Err(said((texts.cli.not_understood)(&whole.to_string_lossy())));
+    }
+    let create = |path: &Option<_>| -> Result<Option<Lines>, Error> {
+        let created = path.as_deref().map(Lines::create).transpose();
+        created.map_err(|_| cannot_save(lang))
+    };
+    let mut json_file = create(&options.json_out)?;
+    let mut table = create(&options.csv)?;
+    if let Some(table) = &mut table {
+        let header = table.add(&COLUMNS.join(","), "\r\n");
+        header.map_err(|_| cannot_save(lang))?;
+    }
+    let to_stdout = json_file.is_none() && (options.json_only || !io::stdout().is_terminal());
+
+    let mut doctor = doctor_options(options);
+    doctor.show_thumbnails = false;
+    let mut of_all = 0;
+    for (at, input) in inputs.iter().enumerate() {
+        let (copy, path) = (at + 1, clean_path(input));
+        let number = (texts.console.copy_of)(&copy.to_string(), &inputs.len().to_string());
+        tell(&format!(
+            "\n{}",
+            lang.labelled(&number, &harmless(&path.to_string_lossy()))
+        ));
+        let checked = check_path(&path, &doctor);
+        let (code, line) = match &checked {
+            Ok(Checked { report, .. }) => {
+                tell_result(lang, report, None);
+                let line = Line {
+                    copy,
+                    report: Some(report),
+                    error: None,
+                };
+                (exit_code(report.verdict_code), line)
+            }
+            Err(error) => {
+                let message = explain_error(error, lang);
+                tell(&harmless(&message));
+                let failure = Failure {
+                    code: InputProblem::behind(error).map_or("failed", InputProblem::code),
+                    message,
+                };
+                let line = Line {
+                    copy,
+                    report: None,
+                    error: Some(failure),
+                };
+                (1, line)
+            }
+        };
+        of_all = worst(of_all, code);
+        let json = serde_json::to_string(&line)
+            .map_err(|error| Error::Render(format!("JSON serialization failed: {error}")))?;
+        if let Some(file) = &mut json_file {
+            let written = file.add(&harmless_json(&json), "\n");
+            written.map_err(|_| cannot_save(lang))?;
+        } else if to_stdout {
+            super::write_json(&json)?;
+        }
+        if let Some(table) = &mut table {
+            let written = table.add(&row(copy, &path, code, &line), "\r\n");
+            written.map_err(|_| cannot_save(lang))?;
+        }
+    }
+    Ok(of_all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worst_is_not_the_largest_number() {
+        for (a, b, both) in [
+            (0, 0, 0),
+            (0, 2, 2),
+            (2, 4, 4),
+            (3, 4, 3),
+            (5, 2, 5),
+            (3, 5, 3),
+            (1, 3, 1),
+        ] {
+            assert_eq!(worst(a, b), both);
+            assert_eq!(worst(b, a), both);
+        }
+    }
+
+    #[test]
+    fn fields_are_quoted_when_they_must() {
+        assert_eq!(field("C:\\a b"), "C:\\a b");
+        assert_eq!(field("a,\"b\"\n"), "\"a,\"\"b\"\"\n\"");
+        assert_eq!(place(Path::new("-x")), "./-x");
+        assert_eq!(place(Path::new("x-=")), "x-=");
+    }
+}

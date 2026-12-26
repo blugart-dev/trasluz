@@ -36,6 +36,8 @@ pub struct DoctorOptions {
     /// Study and series UIDs as they are, to use them in other tools. Some
     /// machines write the patient's number inside.
     pub show_uids: bool,
+    /// Pictures of each series, in the JSON and in the page.
+    pub show_thumbnails: bool,
     pub salt: u64,
     pub(crate) progress: bool,
 }
@@ -46,6 +48,7 @@ impl DoctorOptions {
             lang,
             show_free_text,
             show_uids: show_free_text,
+            show_thumbnails: true,
             salt: fresh_salt(),
             progress: false,
         }

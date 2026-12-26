@@ -235,7 +235,7 @@ fn mistakes_are_explained_in_the_chosen_language() {
         (&["doctor", ".", "--nada"], "No existe la opción --nada"),
         (&["doctor", ".", "--out"], "Falta el valor"),
         (&["doctor", ".", "--lang=en", "--out"], "needs a value"),
-        (&["doctor", ".", "suelto"], "No entiendo «suelto»"),
+        (&["doctor", ".", "--out", "a", "b"], "No entiendo «b»"),
     ] {
         let (output, said) = run(&home, args, "");
         assert!(!output.status.success(), "{args:?}: {said}");
