@@ -3,9 +3,10 @@
 
 mod common;
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::doctor::*;
@@ -439,6 +440,72 @@ fn nonsense_does_not_break_it_or_keep_it_busy() {
     let start = Instant::now();
     assert_eq!(open.get("alive").status, 204);
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// Another program of this computer that does not know the secret, with more
+/// connections than there is room for, cannot keep the page out.
+#[test]
+fn a_crowd_without_the_secret_does_not_keep_the_page_out() {
+    let dir = folder("viewer-crowd", &study());
+    let options = DoctorOptions::new(Language::En, false);
+    let viewer = Viewer::open(dir.path(), &options).unwrap();
+    let open = Open::serving(viewer.idle_after(Duration::from_millis(1500)));
+    let port = open.port;
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let knock = || {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+                stream.write_all(b"G").ok()?;
+                stream.set_nonblocking(true).ok()?;
+                Some(stream)
+            };
+            let mut crowd: Vec<_> = (0..40).map(|_| knock()).collect();
+            // If the test fails, nobody says that it is over.
+            let start = Instant::now();
+            while !over.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+                for one in &mut crowd {
+                    let waits = one.as_mut().is_some_and(|stream| {
+                        let read = std::io::Read::read(stream, &mut [0]);
+                        read.is_err_and(|error| error.kind() == ErrorKind::WouldBlock)
+                    });
+                    if !waits {
+                        *one = knock();
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        // Longer than it takes to end without news.
+        let results: Vec<_> = (0..40)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(60));
+                let start = Instant::now();
+                // The page also asks again.
+                let ask = |_| {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+                    let request = format!(
+                        "GET /{}/alive HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+                        open.token
+                    );
+                    stream.write_all(request.as_bytes()).ok()?;
+                    let mut start = [0; 12];
+                    std::io::Read::read_exact(&mut stream, &mut start).ok()?;
+                    (&start == b"HTTP/1.1 204").then_some(())
+                };
+                let answered = (0..3).find_map(ask).is_some();
+                (answered, start.elapsed())
+            })
+            .collect();
+        over.store(true, Ordering::SeqCst);
+        for (answered, elapsed) in &results {
+            assert!(
+                *answered && *elapsed < Duration::from_secs(2),
+                "{results:?}"
+            );
+        }
+    });
+    assert_eq!(open.picture(1, 0).samples[0], 0);
 }
 
 #[test]

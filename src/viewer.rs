@@ -8,17 +8,20 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::doctor::{Checked, DoctorOptions, Language, check_path, render_live_report};
 use crate::error::Error;
 
+mod crowd;
 mod http;
 mod images;
 mod page;
 mod token;
 
+use crowd::{Crowd, Guest};
 use http::{Answer, Refusal};
 use images::Images;
 
@@ -31,8 +34,6 @@ const TICK: Duration = Duration::from_millis(200);
 const ASKING: Duration = Duration::from_secs(5);
 /// Time without taking any of the answer.
 const TAKING: Duration = Duration::from_secs(5);
-/// Browsers open six at most.
-const MAX_CONNECTIONS: usize = 32;
 
 /// A copy, checked and ready to be seen.
 #[derive(Debug)]
@@ -56,7 +57,7 @@ struct State {
     /// Ticks since the page last asked for something. The time that the
     /// computer is asleep has none.
     quiet: AtomicU32,
-    connections: AtomicUsize,
+    crowd: Crowd,
 }
 
 impl Viewer {
@@ -109,22 +110,14 @@ impl Viewer {
                     std::thread::sleep(TICK);
                     continue;
                 };
-                if state.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-                    continue;
-                }
-                state.connections.fetch_add(1, Ordering::SeqCst);
                 let (viewer, state) = (&self, &state);
-                let attend = move || {
-                    // Whoever asked may have gone; the rest go on.
-                    let _ = viewer.attend(stream, state);
-                    state.connections.fetch_sub(1, Ordering::SeqCst);
+                let Some(mut guest) = state.crowd.enter(stream) else {
+                    continue;
                 };
-                if std::thread::Builder::new()
-                    .spawn_scoped(scope, attend)
-                    .is_err()
-                {
-                    state.connections.fetch_sub(1, Ordering::SeqCst);
-                }
+                // Whoever asked may have gone, or there may be no more
+                // threads; the rest go on.
+                let attend = move || viewer.attend(&mut guest, state);
+                let _ = std::thread::Builder::new().spawn_scoped(scope, attend);
             }
         });
     }
@@ -142,27 +135,29 @@ impl Viewer {
         }
     }
 
-    fn attend(&self, mut stream: TcpStream, state: &State) -> io::Result<()> {
+    fn attend(&self, guest: &mut Guest<'_>, state: &State) -> io::Result<()> {
+        let stream = &*Arc::clone(&guest.stream);
         let own = matches!(stream.peer_addr()?, SocketAddr::V4(peer) if peer.ip().is_loopback());
         if !own {
             return Ok(());
         }
         stream.set_write_timeout(Some(TAKING))?;
-        let head = match read_head(&mut stream, state)? {
+        let head = match read_head(stream, state)? {
             Some(head) => head,
             None => return Ok(()),
         };
         let answer = head
             .and_then(|head| http::route(&head, &self.host, &self.token))
             .and_then(|route| {
+                guest.is_known();
                 state.quiet.store(0, Ordering::SeqCst);
-                self.answer(&route, &mut stream, state)
+                self.answer(&route, stream, state)
             });
         match answer {
             Ok(sent) => sent,
             Err(refusal) => {
-                Answer::refusal(refusal).send(&mut stream)?;
-                drain(&mut stream)
+                Answer::refusal(refusal).send(stream)?;
+                drain(stream)
             }
         }
     }
@@ -171,7 +166,7 @@ impl Viewer {
     fn answer(
         &self,
         route: &str,
-        stream: &mut TcpStream,
+        stream: &TcpStream,
         state: &State,
     ) -> Result<io::Result<()>, Refusal> {
         let answer = match route {
@@ -203,7 +198,7 @@ impl Viewer {
 /// The head of a request, or why it is not read. Nothing if nobody spoke, was
 /// too slow, or it is time to end.
 fn read_head(
-    stream: &mut TcpStream,
+    mut stream: &TcpStream,
     state: &State,
 ) -> io::Result<Option<Result<Vec<u8>, Refusal>>> {
     stream.set_read_timeout(Some(TICK))?;
@@ -243,7 +238,7 @@ fn read_head(
 
 /// Reads a little of what was left: closing with something unread makes some
 /// systems throw away the answer.
-fn drain(stream: &mut TcpStream) -> io::Result<()> {
+fn drain(mut stream: &TcpStream) -> io::Result<()> {
     stream.shutdown(Shutdown::Write)?;
     let mut piece = [0u8; 4096];
     for _ in 0..16 {
@@ -255,7 +250,7 @@ fn drain(stream: &mut TcpStream) -> io::Result<()> {
 }
 
 impl Answer<'_> {
-    fn send(self, stream: &mut TcpStream) -> io::Result<()> {
+    fn send(self, mut stream: &TcpStream) -> io::Result<()> {
         stream.write_all(self.head().as_bytes())?;
         // Windows takes a piece of any size at once and keeps it, even if nobody
         // reads it: in small ones, it waits.
