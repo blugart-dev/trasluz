@@ -3,7 +3,7 @@
 // image without stopping, and what is known of each one.
 window.clipPlayer = function (viewer) {
   "use strict";
-  const $ = (id) => document.getElementById(id);
+  const { $ } = viewer;
   const button = $("play"), speed = $("speed");
   // After longer than this without a picture, in ms, the page was hidden.
   const LOST = 500;

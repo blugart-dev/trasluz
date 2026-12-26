@@ -1,11 +1,10 @@
 // Measures a distance on the image, and says the value under the pointer.
 //
-// `shown` gives the image on the screen, if any; `arrived`, whether it is the
+// `$` finds an element of the panel by its name; `shown` gives the image on the screen, if any; `arrived`, whether it is the
 // one that is wanted; `point`, where a pointer is, in pixels of the image.
 window.imageRuler = function (viewer) {
   "use strict";
-  const { shown, arrived, point } = viewer;
-  const $ = (id) => document.getElementById(id);
+  const { $, shown, arrived, point } = viewer;
   const lang = document.documentElement.lang;
   const stage = $("stage"), canvas = $("picture"), ruler = $("ruler");
   const reading = $("distance"), value = $("value");

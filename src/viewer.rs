@@ -177,6 +177,8 @@ impl Viewer {
             "" => Answer::page(self.page.as_bytes()),
             "report" => Answer::report(self.report.as_bytes()),
             "viewer.js" => Answer::script(include_bytes!("viewer/viewer.js")),
+            "loader.js" => Answer::script(include_bytes!("viewer/loader.js")),
+            "panel.js" => Answer::script(include_bytes!("viewer/panel.js")),
             "grey.js" => Answer::script(include_bytes!("viewer/grey.js")),
             "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
             "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),

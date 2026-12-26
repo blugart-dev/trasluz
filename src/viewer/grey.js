@@ -1,11 +1,10 @@
 // Which values are seen black and which white, and all that changes it: the two
 // sliders, the numbers, the buttons of a CT, the right button of the mouse.
 //
-// `shown` gives the image on the screen, if any, and `draw` draws it again.
+// `$` finds an element of the panel by its name; `shown` gives the image on the screen, if any, and `draw` draws it again.
 window.greyWindow = function (viewer) {
   "use strict";
-  const { shown, draw } = viewer;
-  const $ = (id) => document.getElementById(id);
+  const { $, shown, draw } = viewer;
   const brightness = $("brightness"), contrast = $("contrast");
   const width = $("width"), level = $("level"), invert = $("invert");
   let range = null;       // darkest and lightest value, before the sliders

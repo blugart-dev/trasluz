@@ -155,6 +155,8 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <script src=\"cine.js\" defer></script>
 <script src=\"grey.js\" defer></script>
 <script src=\"ruler.js\" defer></script>
+<script src=\"loader.js\" defer></script>
+<script src=\"panel.js\" defer></script>
 <script src=\"viewer.js\" defer></script>
 </head>
 <body>
@@ -274,6 +276,7 @@ mod tests {
     fn the_script_finds_what_it_looks_for() {
         let script = concat!(
             include_str!("viewer.js"),
+            include_str!("panel.js"),
             include_str!("cine.js"),
             include_str!("grey.js"),
             include_str!("ruler.js")

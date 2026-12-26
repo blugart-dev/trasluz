@@ -319,6 +319,8 @@ fn answers_may_not_be_kept_framed_or_read_by_other_pages() {
         "",
         "report",
         "viewer.js",
+        "panel.js",
+        "loader.js",
         "viewer.css",
         "alive.js",
         "i/1/0",
@@ -597,7 +599,13 @@ fn the_page_says_the_same_in_every_language() {
     pages.sort();
     pages.dedup();
     assert_eq!(pages.len(), 6);
-    for file in ["viewer.js", "viewer.css", "alive.js"] {
+    for file in [
+        "viewer.js",
+        "panel.js",
+        "loader.js",
+        "viewer.css",
+        "alive.js",
+    ] {
         let text = Open::new(dir.path(), Language::En).get(file).text();
         assert!(
             !text.contains("http:") && !text.contains("https:"),
