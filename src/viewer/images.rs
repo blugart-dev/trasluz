@@ -3,17 +3,25 @@
 use std::fmt;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::dicom::{DicomImage, Reading, digest_of, read_frames, whole_file};
-use crate::doctor::{Album, MediaInput, slices_to_try, window_of};
+use serde_json::{Value, json};
+
+use crate::dicom::{DicomImage, Reading, Region, digest_of, read_frames, whole_file};
+use crate::doctor::{Album, MediaInput, Unit, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
 use super::overall::pictures;
+use super::sides::sides;
 
 /// Larger sides than this are reduced: no screen shows more, and some
 /// browsers do not draw it.
 const MAX_SIDE: usize = 4096;
 /// The largest image that is sent.
 const MAX_PICTURE: usize = 3 * MAX_SIDE * MAX_SIDE;
+/// Of a PET, from air to where most of what stands out is. The liver has
+/// about 2 and is not white.
+pub(super) const SUV_WINDOW: (f64, f64) = (0.0, 7.0);
+/// Of a PET, the part of the light values above which it is the body.
+const BODY: f64 = 0.1;
 /// Images that are being sent.
 static SENDING: Gate = Gate::new(2 * MAX_PICTURE);
 
@@ -99,7 +107,7 @@ impl Images {
                 Some(window) if !image.is_color() => window,
                 _ => window_of(image, frame, samples),
             };
-            encode(image, frame, samples, window, album.measurable)
+            encode(image, frame, samples, window, album)
         })
     }
 
@@ -110,7 +118,9 @@ impl Images {
         if made.get().is_none() {
             let album = &self.albums[series];
             let overall = album.overall.as_ref()?;
-            let made_now = pictures(overall, |slice, work| self.read(last, album, slice, work))?;
+            let made_now = pictures(overall, album.unit, |slice, work| {
+                self.read(last, album, slice, work)
+            })?;
             let _ = made.set(made_now);
         }
         made.get()
@@ -121,8 +131,14 @@ impl Images {
     /// may ask for something odd.
     fn window(&self, series: usize, last: &mut Option<Last>) -> Option<(f64, f64)> {
         let album = &self.albums[series];
-        if !album.alike || album.slices.len() < 2 {
+        if !album.alike || album.slices.len() < 2 && !album.is_pet {
             return None;
+        }
+        if let Unit::Suv(factor) = album.unit {
+            return Some((SUV_WINDOW.0 / factor, SUV_WINDOW.1 / factor));
+        }
+        if album.is_pet {
+            return *self.windows[series].get_or_init(|| self.pet_window(album, last));
         }
         *self.windows[series].get_or_init(|| {
             let mut lows = Vec::new();
@@ -141,6 +157,34 @@ impl Images {
             let middle = lows.len() / 2;
             Some((*lows.get(middle)?, *highs.get(middle)?))
         })
+    }
+
+    /// Of a PET without SUV, nearly the same. The mean of a body is about 1; of
+    /// a head alone it is more, and there is nothing much lighter than it.
+    fn pet_window(&self, album: &Album, last: &mut Option<Last>) -> Option<(f64, f64)> {
+        let mut values = Vec::new();
+        for slice in slices_to_try(album.slices.len()) {
+            let some = self.read(last, album, slice, |image, frame, samples| {
+                let metadata = &image.frame_metadata[frame];
+                let every = samples.len().div_ceil(1 << 18).max(1);
+                let value = |&sample: &u16| {
+                    let stored = match image.pixel_representation {
+                        1 => f64::from(sample as i16),
+                        _ => f64::from(sample),
+                    };
+                    stored * metadata.rescale_slope + metadata.rescale_intercept
+                };
+                samples.iter().step_by(every).map(value).collect::<Vec<_>>()
+            });
+            values.extend(some.unwrap_or_default());
+        }
+        values.sort_unstable_by(f64::total_cmp);
+        let part = |part: f64| values.get((values.len() as f64 * part) as usize).copied();
+        let (light, lightest) = (part(0.99)?, part(0.999)?);
+        let body = &values[values.partition_point(|value| *value <= light * BODY)..];
+        let mean = body.iter().sum::<f64>() / body.len() as f64;
+        let white = (mean * SUV_WINDOW.1).min(lightest);
+        (white > 0.0 && white.is_finite()).then_some((0.0, white))
     }
 
     /// What `work` makes of an image, if it can be read and is the one that was
@@ -199,14 +243,52 @@ fn reduce(
     })
 }
 
-/// What the page needs to draw and measure, as twelve numbers, and then the
+/// What goes before the samples: thirteen numbers, and what cannot be a number
+/// as JSON. The last of them is the length of that, with the spaces that the
+/// browser needs so that the samples begin at a multiple of 8.
+pub(super) fn begin(head: &[f64; 12], more: &Value, samples: usize) -> Vec<u8> {
+    let mut more = more.to_string();
+    let length = more.len().next_multiple_of(8);
+    more.extend(std::iter::repeat_n(' ', length - more.len()));
+    let mut out = Vec::with_capacity(13 * 8 + length + samples);
+    let numbers = head.iter().copied().chain([length as f64]);
+    out.extend(numbers.flat_map(|number| number.to_le_bytes()));
+    out.extend(more.as_bytes());
+    out
+}
+
+/// The parts of an ultrasound picture, with where they begin and end and the
+/// height and width of a pixel in each one: 0 if there it is not of the body.
+/// None if one goes out of the picture: it was made smaller after it was
+/// calibrated, and the size of the pixels is that of before. Some count the last
+/// row and column from one.
+fn regions(image: &DicomImage, factor: usize) -> Vec<[f64; 6]> {
+    let fits = |region: &Region| {
+        let [_, _, right, bottom] = region.bounds.map(|end| end as usize);
+        right <= image.cols && bottom <= image.rows
+    };
+    if !image.details.regions.iter().all(fits) {
+        return Vec::new();
+    }
+    let factor = factor as f64;
+    let part = |region: &Region| {
+        let [left, top, right, bottom] = region.bounds.map(f64::from);
+        let mm = region.pixel_mm.filter(|_| region.is_tissue);
+        let [row_mm, col_mm] = mm.unwrap_or_default().map(|mm| mm * factor);
+        let ends = [left, top, right + 1.0, bottom + 1.0].map(|end| end / factor);
+        [ends[0], ends[1], ends[2], ends[3], row_mm, col_mm]
+    };
+    image.details.regions.iter().map(part).collect()
+}
+
+/// What the page needs to draw, measure and say of an image, and then the
 /// samples: 16 bits of grey, or 8 of each colour.
 fn encode(
     image: &DicomImage,
     frame: usize,
     samples: &[u16],
     (low, high): (f64, f64),
-    measurable: bool,
+    album: &Album,
 ) -> Vec<u8> {
     let size = [image.cols, image.rows];
     let channels = if image.is_color() { 3 } else { 1 };
@@ -219,29 +301,41 @@ fn encode(
         (frame.rescale_slope, frame.rescale_intercept)
     });
     let [row_mm, col_mm] = image.pixel_shape(frame).map(|mm| mm * factor as f64);
+    let measurable = album.measurable && image.has_geometry;
+    let unit = if channels == 1 {
+        album.unit.factor()
+    } else {
+        1.0
+    };
     let yes = |yes: bool| f64::from(u8::from(yes));
     let head = [
         width as f64,
         height as f64,
         channels as f64,
         yes(signed),
-        slope,
-        intercept,
+        slope * unit,
+        intercept * unit,
         yes(image.monochrome1),
-        low,
-        high,
+        low * unit,
+        high * unit,
         row_mm,
         col_mm,
-        yes(measurable && image.has_geometry),
+        yes(measurable),
     ];
+    let more = json!({
+        "unit": if channels == 1 { album.unit.name() } else { "" },
+        "sides": sides(image, frame),
+        // With a scale for all of the image, no part needs its own.
+        "regions": if measurable { Vec::new() } else { regions(image, factor) },
+        "reduced": factor > 1,
+    });
     let pixels = width * height;
     let bytes = if channels == 1 {
         2 * pixels
     } else {
         3 * pixels
     };
-    let mut out = Vec::with_capacity(size_of_val(&head) + bytes);
-    out.extend(head.iter().flat_map(|number| number.to_le_bytes()));
+    let mut out = begin(&head, &more, bytes);
     if factor == 1 {
         // Almost all of them, and a clip needs many in a second.
         match channels {

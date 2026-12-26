@@ -463,9 +463,24 @@ pub(crate) struct ViewerTexts {
     pub(crate) soft_tissue: Text,
     pub(crate) lungs: Text,
     pub(crate) bones: Text,
+    pub(crate) brain: Text,
+    pub(crate) liver: Text,
+    /// Black for white.
+    pub(crate) invert: Text,
+    /// Of the window: from the darkest to the lightest value, and its middle.
+    pub(crate) width: Text,
+    pub(crate) level: Text,
+    pub(crate) about_levels: Text,
+    /// The letters are the same in every language.
+    pub(crate) about_sides: Text,
+    /// Of a PET whose values are SUV.
+    pub(crate) about_suv: Text,
+    pub(crate) no_suv: Text,
     pub(crate) measure: Text,
     pub(crate) how_to_measure: Text,
     pub(crate) cannot_measure: Text,
+    /// Only a part of an ultrasound can be measured.
+    pub(crate) outside_scale: Text,
     pub(crate) cannot_show: Text,
     pub(crate) play: Text,
     pub(crate) pause: Text,

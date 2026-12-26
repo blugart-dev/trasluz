@@ -16,6 +16,7 @@ use super::names::{body_part_label, modality_name, open_images_phrase, plain_ser
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
 use super::scan::Frames;
 use super::stacks::{LOCALIZER_TYPES, Stack, missing_slices, stacks};
+use super::units::{calendar, unit_of};
 use super::views::{OF_SLICES, clips, overall};
 
 /// Slices further apart than this give a stepped 3D model.
@@ -620,6 +621,7 @@ fn build_report(
         })
         .collect();
     let scanner = OF_SLICES.contains(&draft.modality.as_str());
+    let images: Vec<&DicomImage> = files.iter().map(|&at| &draft.parsed[at].image).collect();
     BuiltSeries {
         role,
         report,
@@ -637,12 +639,12 @@ fn build_report(
             measurable: has_positions
                 && scanner
                 && matches!(stack.role, Role::Volume | Role::Single),
-            // In colour there are no densities.
-            ct: draft.modality == "CT"
-                && !files.iter().any(|&at| {
-                    let image = &draft.parsed[at].image;
-                    image.is_color() || !image.details.has_rescale
-                }),
+            unit: unit_of(&draft.modality, &images),
+            is_pet: draft.modality == "PT",
+            description: draft.description.clone(),
+            date: images
+                .iter()
+                .find_map(|image| calendar(image.details.study_date.as_deref()?)),
             clips,
             gaps,
             overall: overall(draft, &stack, &open).filter(|_| usable),

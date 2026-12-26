@@ -313,12 +313,12 @@ const checks = {
     page.$("windows").children[1].fire("click");
     await page.check({ low: -1350, high: 150 });
     const pressed = () => page.$("windows").children.map((one) => one.attributes["aria-pressed"]);
-    assert.deepEqual(pressed(), ["false", "true", "false"]);
+    assert.deepEqual(pressed(), ["false", "true", "false", "false", "false"]);
     page.key("ArrowUp");
     await page.settle();
     await page.check({ low: -1350, high: 150 });
     page.click("reset");
-    assert.deepEqual(pressed(), ["false", "false", "false"]);
+    assert(!pressed().includes("true"));
     await page.check();
   },
 

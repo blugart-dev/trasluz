@@ -113,6 +113,17 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
     let button = |id: &str, text: &str| {
         format!("<button type=\"button\" id=\"{id}\">{}</button>", esc(text))
     };
+    let switch =
+        |id: &str, text: &str| button(id, text).replace("id=", "aria-pressed=\"false\" id=");
+    let number_box = |id: &str, text: &str| {
+        format!(
+            "<label for=\"{id}\">{}</label><input type=\"number\" id=\"{id}\" step=\"any\">",
+            esc(text)
+        )
+    };
+    let sides = ["left", "right", "top", "bottom"]
+        .map(|side| format!("<span class=\"side\" id=\"side-{side}\"></span>"))
+        .concat();
     let arrow = |id: &str, sign: &str, text: &str| {
         let text = esc(text);
         format!(
@@ -142,6 +153,8 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <link rel=\"stylesheet\" href=\"viewer.css\">
 <script src=\"alive.js\" defer></script>
 <script src=\"cine.js\" defer></script>
+<script src=\"grey.js\" defer></script>
+<script src=\"ruler.js\" defer></script>
 <script src=\"viewer.js\" defer></script>
 </head>
 <body>
@@ -156,13 +169,17 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <div id=\"notes\">{notes}</div>
 <div id=\"screen\">
 <p id=\"whose\" class=\"whose\"></p>
+<p id=\"about\" hidden></p>
 <div id=\"stage\">
 <canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
 <svg id=\"ruler\" aria-hidden=\"true\"><line class=\"under\"/><line/></svg>
+{sides}
+<p id=\"value\"></p>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"loading\" role=\"status\">{loading}</p>
 <p class=\"hint\" id=\"how-to-measure\" role=\"status\" hidden>{how_to_measure}</p>
 <p class=\"hint\" id=\"cannot-measure\" role=\"status\" hidden>{cannot_measure}</p>
+<p class=\"hint\" id=\"outside-scale\" role=\"status\" hidden>{outside_scale}</p>
 <p id=\"distance\" role=\"status\"></p>
 <p id=\"gap\" role=\"status\" hidden></p>
 </div>
@@ -173,7 +190,8 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
 <p id=\"about-overall\" hidden>{about_overall}</p>
 <div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{measure}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
-<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}</span>{reset}</div>
+<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}{brain}{liver}</span>{invert}{reset}</div>
+<div class=\"pair\" id=\"levels\">{width}{level}<span id=\"unit\"></span></div>
 <div class=\"pair\">{brightness}</div>
 <div class=\"pair\">{contrast}</div>
 </div>
@@ -182,6 +200,10 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
 <p class=\"help\" id=\"how-to-gaps\" hidden>{how_to_gaps}</p>
 <p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
+<p class=\"help\" id=\"about-suv\" hidden>{about_suv}</p>
+<p class=\"help\" id=\"no-suv\" hidden>{no_suv}</p>
+<p class=\"help\">{about_sides}</p>
+<p class=\"help\" id=\"about-levels\">{about_levels}</p>
 <p class=\"help\">{how_to_zoom} <span id=\"how-to-turn\">{how_to_turn}</span></p>
 </div>
 </main>
@@ -222,8 +244,20 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         soft_tissue = window(-160, 240, viewer.soft_tissue),
         lungs = window(-1350, 150, viewer.lungs),
         bones = window(-500, 1300, viewer.bones),
+        // As they are read about.
+        brain = window(0, 80, viewer.brain),
+        liver = window(-45, 105, viewer.liver),
+        invert = switch("invert", viewer.invert),
         reset = button("reset", viewer.reset),
-        measure = button("measure", viewer.measure).replace("id=", "aria-pressed=\"false\" id="),
+        width = number_box("width", viewer.width),
+        level = number_box("level", viewer.level),
+        sides = sides,
+        about_sides = esc(viewer.about_sides),
+        about_levels = esc(viewer.about_levels),
+        about_suv = esc(viewer.about_suv),
+        no_suv = esc(viewer.no_suv),
+        outside_scale = esc(viewer.outside_scale),
+        measure = switch("measure", viewer.measure),
         how_to_move = esc(viewer.how_to_move),
         how_to_measure = esc(viewer.how_to_measure),
         cannot_measure = esc(viewer.cannot_measure),
@@ -238,7 +272,12 @@ mod tests {
     /// What the scripts look for in the page by its name is in the page.
     #[test]
     fn the_script_finds_what_it_looks_for() {
-        let script = concat!(include_str!("viewer.js"), include_str!("cine.js"));
+        let script = concat!(
+            include_str!("viewer.js"),
+            include_str!("cine.js"),
+            include_str!("grey.js"),
+            include_str!("ruler.js")
+        );
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let options = DoctorOptions::new(Language::En, false);

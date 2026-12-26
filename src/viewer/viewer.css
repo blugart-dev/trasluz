@@ -84,6 +84,9 @@ summary { cursor: pointer; padding: 4px 0; }
 .p4 { --who: #f59ac5; }
 #whose { padding: 4px 10px; font-weight: 700; }
 #whose.alone { display: none; }
+/* What the files call it, and the day of the study. */
+#about { padding: 2px 10px 4px; background: var(--card); color: var(--muted); font-size: .95rem; }
+#about + #stage { border-radius: 0 0 8px 8px; }
 .whose { border-left: 10px solid var(--who, var(--line)); background: var(--card); color: var(--who, var(--text)); border-radius: 8px 8px 0 0; }
 main { display: flex; flex: 1 0 auto; flex-direction: column; gap: 8px; width: 100%; max-width: 1100px; margin: 0 auto; padding: 8px; }
 #choice { display: flex; gap: 8px; align-items: center; }
@@ -102,6 +105,17 @@ button:not([aria-disabled="true"]):hover { background: #2a3540; }
 button[aria-disabled="true"] { opacity: .45; cursor: default; }
 button[aria-pressed="true"] { background: var(--button); border-color: #8fc1ff; }
 :focus-visible { outline: 3px solid #8fc1ff; outline-offset: 2px; }
+input[type="number"] {
+  font: inherit;
+  width: 6em;
+  min-width: 0;
+  min-height: 34px;
+  padding: 2px 6px;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
 input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 
 #screen { display: flex; flex: 1 0 auto; flex-direction: column; min-width: 0; }
@@ -126,6 +140,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #stage.zoomed { cursor: grab; }
 #stage.panning { cursor: grabbing; }
 #stage.measuring { cursor: crosshair; }
+#stage.still:not(.zoomed) { cursor: default; }
 #picture { position: absolute; }
 #picture.absent { visibility: hidden; }
 /* Another one is on its way; the usual wait is not seen. */
@@ -137,6 +152,17 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 /* Next to the line: who measures looks there. */
 #distance { position: absolute; padding: 2px 8px; border-radius: 6px; background: #12161bd9; color: #ffe14d; font-size: 1.2rem; font-weight: 600; white-space: nowrap; pointer-events: none; }
 #distance:empty { padding: 0; }
+/* Over any image, light or dark. */
+.side, #value { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
+.side:empty, #value:empty { display: none; }
+#side-left { left: 4px; }
+#side-right { right: 4px; }
+#side-top { top: 4px; }
+#side-bottom { bottom: 4px; }
+/* What is said there does not cover them. */
+#stage:has(.hint:not([hidden])) #side-top { top: 3.4rem; }
+#stage:has(#gap:not([hidden])) :is(#side-bottom, #value) { bottom: 3.4rem; }
+#value { left: 4px; bottom: 4px; font-variant-numeric: tabular-nums; }
 .hint { position: absolute; inset: 0 0 auto; padding: 6px 12px; background: #12161bd9; font-size: .95rem; text-align: center; pointer-events: none; }
 /* Below, so as not to be over what is said of measuring. */
 #gap { position: absolute; inset: auto 0 0; padding: 6px 12px; background: #12161be6; color: var(--warn); font-weight: 600; text-align: center; pointer-events: none; }
@@ -165,6 +191,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 .leave, .full .enter { display: none; }
 .full .leave { display: inline; }
 .pair { display: flex; flex: 1 1 220px; gap: 8px; align-items: center; }
+#levels :is(label, span) { white-space: nowrap; }
 .buttons, #windows { display: flex; flex-wrap: wrap; gap: 8px; }
 /* Takes no room, so that the image and what is used with it fill the window
    and this begins below. */
@@ -218,6 +245,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   .buttons, #windows { gap: 6px; }
   .pair { flex: none; }
   .pair label { min-width: 5.5em; }
+  #levels label { min-width: 0; }
+  #levels input { flex: 0 1 6em; width: 3em; }
   button, select { padding: 4px 10px; }
 }
 /* A mouse needs less room than a finger. */

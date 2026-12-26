@@ -201,7 +201,7 @@ fn many_frames_of_a_deflated_file_are_the_same() {
             // Not in order.
             [frames - 1, 0, frames / 2].map(|at| open.get(&format!("i/1/{at}")).body)
         });
-        assert!(seen[0][0].len() > 96, "{name}");
+        assert!(seen[0][0].len() > HEAD, "{name}");
         assert_eq!(seen[0], seen[1], "{name}");
     }
 }

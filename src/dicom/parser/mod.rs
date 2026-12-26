@@ -28,6 +28,7 @@ pub(crate) use api::{
 };
 pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
 pub(crate) use charset::is_unknown_character;
+pub(crate) use details::{Details, Region};
 pub(crate) use dicomdir::parse_dicomdir;
 pub(crate) use layout::{StoredPixels, stored_pixels};
 pub(crate) use metadata::digest_of;

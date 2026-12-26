@@ -22,6 +22,16 @@ with `0.`, anything may change from one to the next.
   `unusable`, and no text to ask for another one is offered.
 - A black band across a slice, where the slices next to it have content, is lost data
   wherever it is.
+- The viewer has what a professional looks for first: the description of the series
+  and the date of the study, the sides of the patient at the edges of the image, the
+  width and level of the window as numbers (typed, or with the right button of the
+  mouse), windows for brain and liver, black on white, and the value under the
+  pointer in HU, SUV, Bq/ml or as it is in the file. Descriptions and dates may say
+  who somebody is: they are only in the viewer, not in the report, JSON or MCP.
+- PET opens from 0 to 7 SUV if its files leave no doubt of how to compute it, and if
+  not with a like window. Before, most of what shines was all white.
+- An ultrasound can be measured where it says its scale.
+- While measuring, dragging no longer changes the image, also if it cannot be measured.
 
 ## 0.1.0-beta.3
 

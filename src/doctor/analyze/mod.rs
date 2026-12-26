@@ -26,6 +26,7 @@ mod patients;
 mod scan;
 mod series;
 mod stacks;
+mod units;
 mod views;
 use failures::{FailKind, FailedRecord, issues_without_series};
 use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};

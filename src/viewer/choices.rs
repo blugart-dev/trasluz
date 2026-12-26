@@ -7,7 +7,8 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 
 use crate::doctor::{
-    Album, Clip, DoctorReport, Gap, Language, SeriesReport, colour, esc, number, ranges, title,
+    Album, Clip, DoctorReport, Gap, Language, SeriesReport, Unit, colour, esc, number, ranges,
+    title,
 };
 
 /// Images per second of a clip that does not say them: a usual number.
@@ -64,6 +65,11 @@ fn gaps(gaps: &[Gap], count: usize, lang: Language) -> Vec<Value> {
     gaps.iter().map(gap).collect()
 }
 
+/// A day as nobody can take for another.
+fn day((year, month, day): (u32, u32, u32)) -> String {
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// A series with something to show.
 #[derive(Clone, Copy)]
 struct Shown<'a> {
@@ -85,6 +91,25 @@ impl<'a> Shown<'a> {
 
     fn short(&self) -> String {
         format!("{}. {}", number(self.series), self.series.plain_name)
+    }
+
+    /// What the files call it, in one line of a sensible length.
+    fn description(&self) -> Option<String> {
+        const MOST: usize = 100;
+        let text = self.album.description.as_deref()?;
+        let words: Vec<&str> = text
+            .split(|letter: char| letter.is_whitespace() || letter.is_control())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let text: String = words.join(" ").chars().take(MOST).collect();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Of what and from when it is. The page is only for this computer: the
+    /// report does not have it.
+    fn about(&self) -> String {
+        let parts = [self.description(), self.album.date.map(day)];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
     /// The smaller, the more there is to see in it. The volumes go in the
@@ -165,7 +190,7 @@ impl List<'_> {
         if series.role_code != "single_image" {
             name.push_str(&format!(" · {}", lang.images(count, series.image_count)));
         }
-        if let Some(description) = &series.description {
+        if let Some(description) = one.description() {
             name.push_str(&format!(" · {description}"));
         }
         let mut marks = self.marks(group);
@@ -177,13 +202,25 @@ impl List<'_> {
             }
         };
         let whose = esc(&whose);
+        let mut about = match one.about() {
+            about if about.is_empty() => about,
+            about => format!(" data-about=\"{}\"", esc(&about)),
+        };
+        if album.is_pet {
+            let is_suv = matches!(album.unit, Unit::Suv(_));
+            about.push_str(if is_suv { " data-suv" } else { " data-nosuv" });
+        }
         // Writing to a String cannot fail.
         let _ = write!(
             self.out,
-            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{marks} data-whose=\"{whose}\">{}</option>",
+            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{marks}{about} data-whose=\"{whose}\">{}</option>",
             self.selected(&[*one]),
             if album.alike { " data-alike" } else { "" },
-            if album.ct { " data-ct" } else { "" },
+            if album.unit == Unit::Hounsfield {
+                " data-ct"
+            } else {
+                ""
+            },
             attribute("clips", clips(&album.clips, lang)),
             attribute("gaps", gaps(&album.gaps, count, lang)),
             esc(&name)
@@ -196,7 +233,7 @@ impl List<'_> {
             );
             let _ = write!(
                 self.out,
-                "<option value=\"{number}-all\" data-count=\"2\"{views}{marks} data-whose=\"{whose}\">{}</option>",
+                "<option value=\"{number}-all\" data-count=\"2\"{views}{marks}{about} data-whose=\"{whose}\">{}</option>",
                 esc(&format!("{short} · {}", texts.overall))
             );
         }
@@ -214,10 +251,8 @@ impl List<'_> {
             if one.series.role_code != "single_image" {
                 whose.push_str(&format!(" · {}", one.series.role));
             }
-            if let Some(description) = &one.series.description {
-                whose.push_str(&format!(" · {description}"));
-            }
-            json!([number(one.series), whose, u8::from(one.album.ct)])
+            let is_ct = one.album.unit == Unit::Hounsfield;
+            json!([number(one.series), whose, u8::from(is_ct), one.about()])
         };
         let parts: Vec<Value> = group.singles.iter().map(part).collect();
         let first = group.singles[0].series;
@@ -249,7 +284,13 @@ impl List<'_> {
 
     fn group(&mut self, group: &Group<'_>) {
         if let Some(title) = &group.title {
-            let _ = write!(self.out, "<optgroup label=\"{}\">", esc(title));
+            let mut all = group.several.iter().chain(&group.singles);
+            let date = all.find_map(|one| one.album.date).map(day);
+            let title = match date {
+                Some(date) => format!("{title} · {date}"),
+                None => title.clone(),
+            };
+            let _ = write!(self.out, "<optgroup label=\"{}\">", esc(&title));
         }
         for one in &group.several {
             self.series(group, one);

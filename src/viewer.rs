@@ -21,6 +21,7 @@ mod http;
 mod images;
 mod overall;
 mod page;
+mod sides;
 mod token;
 
 use crowd::{Crowd, Guest};
@@ -176,6 +177,8 @@ impl Viewer {
             "" => Answer::page(self.page.as_bytes()),
             "report" => Answer::report(self.report.as_bytes()),
             "viewer.js" => Answer::script(include_bytes!("viewer/viewer.js")),
+            "grey.js" => Answer::script(include_bytes!("viewer/grey.js")),
+            "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
             "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),
             "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
             "viewer.css" => Answer::style(include_bytes!("viewer/viewer.css")),

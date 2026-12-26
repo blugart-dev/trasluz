@@ -70,5 +70,9 @@ pub(super) fn overall(draft: &SeriesDraft, stack: &Stack, open: &[usize]) -> Opt
         height,
         row_mm: spacing,
         mirrored: [right < 0.0, front < 0.0],
+        is_person: draft
+            .parsed
+            .iter()
+            .all(|parsed| parsed.image.details.is_person),
     })
 }

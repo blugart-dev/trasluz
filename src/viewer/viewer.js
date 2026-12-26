@@ -3,11 +3,10 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const html = document.documentElement;
-  const stage = $("stage"), canvas = $("picture"), ruler = $("ruler");
+  const stage = $("stage"), canvas = $("picture");
+  const sides = [$("side-left"), $("side-right"), $("side-top"), $("side-bottom")];
   const series = $("series"), slider = $("slice");
-  const brightness = $("brightness"), contrast = $("contrast");
-  const reading = $("distance");
-  const HEADER = 12 * 8;
+  const HEADER = 13 * 8;
   // Images kept, and how many are fetched before they are asked for.
   const KEPT_BYTES = 192 * 1024 * 1024;
   const AHEAD = 6;
@@ -17,16 +16,12 @@
   let step = 1;           // where the person is going
   let current = null;     // "series/image" of what the screen says, once it is there
   let shown = null;       // the image that is drawn, if it could be read
-  let range = null;       // darkest and lightest value, before the sliders
-  let chosen = false;     // whether the person chose that range with a button
-  let measuring = false;
-  let line = null;        // [x1, y1, x2, y2] in pixels of the image
   let zoom = 1;           // times larger than what shows all of it
   let center = [0.5, 0.5]; // what is in the middle, as parts of the image
   let gaps = [];          // [image before which some are missing, what is said]
   let views = [];         // names of the images, if they are not slices
   // Of the images of a group, one of each series: [number of the series, whose
-  // it is, whether it has the windows of a CT].
+  // it is, whether it has the windows of a CT, what it is and from when].
   let parts = [];
 
   // A button without effect says so, and keeps the focus: some browsers send the
@@ -57,14 +52,17 @@
   }
 
   function decode(buffer) {
-    const head = new Float64Array(buffer, 0, 12);
+    const head = new Float64Array(buffer, 0, 13);
+    const more = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, HEADER, head[12])));
+    const from = HEADER + head[12];
     const color = head[2] === 3;
     return {
       width: head[0], height: head[1], color, signed: head[3] === 1,
       slope: head[4], intercept: head[5], inverted: head[6] === 1,
       low: head[7], high: head[8], rowMm: head[9], colMm: head[10],
       measurable: head[11] === 1, bytes: buffer.byteLength,
-      samples: color ? new Uint8Array(buffer, HEADER) : new Uint16Array(buffer, HEADER),
+      unit: more.unit, sides: more.sides, regions: more.regions || [], reduced: more.reduced,
+      samples: color ? new Uint8Array(buffer, from) : new Uint16Array(buffer, from),
     };
   }
 
@@ -122,25 +120,16 @@
 
   // --- Drawing. ---
 
-  // The values from black to white, after the sliders.
-  function limits() {
-    const width = (range.high - range.low) * Math.pow(2, -contrast.value / 25);
-    // At the ends of the slider nothing is seen, and before them something is.
-    const up = (range.high - range.low) * brightness.value / 100;
-    const center = (range.high + range.low) / 2 + (shown.inverted ? up : -up);
-    return { low: center - width / 2, width };
-  }
-
   function draw() {
     if (!shown) return;
-    const { low, width } = limits();
-    const { samples, color, signed, slope, intercept, inverted } = shown;
-    const grey = new Uint8ClampedArray(color ? 256 : 65536);
-    for (let raw = 0; raw < grey.length; raw++) {
+    const { low, width, flipped } = grey.look();
+    const { samples, color, signed, slope, intercept } = shown;
+    const levels = new Uint8ClampedArray(color ? 256 : 65536);
+    for (let raw = 0; raw < levels.length; raw++) {
       const stored = signed && raw > 32767 ? raw - 65536 : raw;
       const value = color ? raw : stored * slope + intercept;
       const level = (value - low) / width * 255;
-      grey[raw] = inverted ? 255 - level : level;
+      levels[raw] = flipped ? 255 - level : level;
     }
     canvas.width = shown.width;
     canvas.height = shown.height;
@@ -148,15 +137,21 @@
     const pixels = context.createImageData(shown.width, shown.height);
     const out = pixels.data;
     for (let i = 0, from = 0; i < out.length; i += 4) {
-      out[i] = grey[samples[from]];
+      out[i] = levels[samples[from]];
       if (color) from++;
-      out[i + 1] = grey[samples[from]];
+      out[i + 1] = levels[samples[from]];
       if (color) from++;
-      out[i + 2] = grey[samples[from++]];
+      out[i + 2] = levels[samples[from++]];
       out[i + 3] = 255;
     }
     context.putImageData(pixels, 0, 0);
+    grey.tell();
     fit();
+  }
+
+  // Towards where each side is, if the image says it.
+  function tellSides() {
+    sides.forEach((side, i) => { side.textContent = shown && shown.sides ? shown.sides[i] : ""; });
   }
 
   // Its size without zoom: as large as it fits, with its proportions inside
@@ -187,7 +182,8 @@
     enable("whole", larger);
     enable("zoom-out", larger);
     enable("zoom-in", zoom < largest());
-    drawLine();
+    ruler.draw();
+    ruler.tell();
   }
 
   // --- Zoom. ---
@@ -241,7 +237,7 @@
   $("zoom-out").addEventListener("click", () => zoomInMiddle(1 / 1.5));
   $("whole").addEventListener("click", seeWhole);
   stage.addEventListener("dblclick", (event) => {
-    if (measuring) return;
+    if (ruler.on) return;
     if (zoom > 1) seeWhole();
     else zoomAt(event.clientX, event.clientY, 2.5);
   });
@@ -268,19 +264,19 @@
     $("loading").hidden = true;
     canvas.classList.toggle("absent", !image);
     canvas.classList.remove("late");
-    line = null;
     current = key(at);
     shown = image;
+    ruler.clear();
+    tellSides();
     if (image) {
       const alike = "alike" in series.selectedOptions[0].dataset;
-      if (!range || !(chosen || alike)) range = { low: image.low, high: image.high };
+      grey.use(image, alike);
       // The most recent ones are the last to go.
       kept.delete(current);
       kept.set(current, image);
       draw();
     }
-    explain();
-    drawLine();
+    ruler.tell();
   }
 
   // --- Moving. ---
@@ -339,8 +335,8 @@
       canvas.classList.add("late");
       $("unreadable").hidden = true;
       $("loading").hidden = Boolean(shown);
-      line = null;
-      drawLine();
+      ruler.clear();
+      ruler.tell();
     }
     fetchImages();
   }
@@ -384,20 +380,8 @@
     },
   });
 
-  // Which of the windows of a CT is on, if any.
-  function mark(button) {
-    chosen = Boolean(button);
-    for (const one of $("windows").children) {
-      one.setAttribute("aria-pressed", String(one === button));
-    }
-  }
-
-  function reset() {
-    mark(null);
-    range = shown && { low: shown.low, high: shown.high };
-    brightness.value = contrast.value = 0;
-    draw();
-  }
+  const grey = window.greyWindow({ shown: () => shown, draw });
+  const ruler = window.imageRuler({ shown: () => shown, arrived: () => current !== null, point });
 
   const list = (text) => JSON.parse(text || "[]");
 
@@ -433,16 +417,18 @@
   // it, and all as it was.
   function begin() {
     const option = series.selectedOptions[0];
-    const [number, name, ct] = parts.length ? parts[at]
-      : [series.value.split("-")[0], option.dataset.whose, "ct" in option.dataset];
+    const [number, name, ct, about] = parts.length ? parts[at]
+      : [series.value.split("-")[0], option.dataset.whose, "ct" in option.dataset, option.dataset.about];
     $("windows").hidden = !ct;
+    $("about").hidden = !about;
+    $("about").textContent = about || "";
+    $("about-suv").hidden = !("suv" in option.dataset);
+    $("no-suv").hidden = !("nosuv" in option.dataset);
     shown = null;
-    range = null;
-    line = null;
-    explain();
-    drawLine();
-    mark(null);
-    brightness.value = contrast.value = 0;
+    grey.forget();
+    ruler.clear();
+    ruler.tell();
+    tellSides();
     zoom = 1;
     center = [0.5, 0.5];
     canvas.classList.add("absent");
@@ -490,7 +476,7 @@
   series.addEventListener("change", () => choose());
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
-  for (const one of [series, brightness, contrast, $("speed")]) {
+  for (const one of [series, $("brightness"), $("contrast"), $("speed")]) {
     let pointed = false;
     one.addEventListener("pointerdown", () => { pointed = true; });
     one.addEventListener("keydown", () => { pointed = false; });
@@ -506,7 +492,7 @@
 
   addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.target.matches("select, #brightness, #contrast")) return;
+    if (event.target.matches("select, #brightness, #contrast, #width, #level")) return;
     // A text that does not fit is read with the keys.
     const text = event.target.closest("#verdict, #notes, #more");
     if (text && text.scrollHeight > text.clientHeight) return;
@@ -567,7 +553,6 @@
   const fingers = new Map(); // where each pointer that is down is
   let drag = null;
   let pinch = null;
-  let fingertip = false;    // whether a finger covers what it points at
 
   // Where a pointer is, in pixels of the image, without leaving what is seen.
   function point(event) {
@@ -586,35 +571,41 @@
   }
 
   stage.addEventListener("pointerdown", (event) => {
-    const middle = event.button === 1;
-    if (event.button !== 0 && !middle) return;
+    const middle = event.button === 1, right = event.button === 2;
+    if (event.button !== 0 && !middle && !right) return;
     stage.setPointerCapture(event.pointerId);
     fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (fingers.size === 2) {
       // What the first finger did alone was not wanted.
       if (drag && drag.what === "go") go(drag.from);
-      if (drag && drag.what === "measure") line = drag.before;
+      if (drag && drag.what === "measure") ruler.undo(drag);
       drag = null;
       if (!shown) return;
       const { x, y, apart } = between();
       pinch = { part: under(x, y), zoom, apart: Math.max(apart, 1) };
-      drawLine();
+      ruler.draw();
       return;
     }
     if (fingers.size > 2) return;
-    // Who measures waits for the image, and does not want to go to another.
-    if (measuring && current === null && !middle) return;
     const x = event.clientX, y = event.clientY;
-    const measure = measuring && shown && shown.measurable;
+    if (right) {
+      if (shown && !shown.color) drag = grey.hold(x, y);
+      return;
+    }
+    // Who measures waits for the image, and never wants to go to another.
+    const measure = ruler.on && !middle;
+    if (measure && current === null) return;
+    const held = measure && ruler.hold(event);
     // To touch it or to measure on it, it has to be still.
-    if (!middle && (measure || !(zoom > 1 && shown))) player.stop();
-    if (measure && !middle) {
-      fingertip = event.pointerType === "touch";
-      drag = { what: "measure", start: point(event), before: line, x, y, moved: false };
+    if (!middle && (held || !(zoom > 1 && shown))) player.stop();
+    if (held) {
+      drag = held;
+    } else if (measure && !$("outside-scale").hidden) {
+      // It says that there it cannot be.
     } else if (zoom > 1 && shown) {
       drag = { what: "pan", part: under(x, y) };
       stage.classList.add("panning");
-    } else if (!middle) {
+    } else if (!middle && !measure) {
       drag = { what: "go", from: at, x, y };
     }
   });
@@ -628,11 +619,9 @@
       const now = between();
       place(pinch.part, now.x, now.y, pinch.zoom * now.apart / pinch.apart);
     } else if (drag && drag.what === "measure") {
-      // A click is not a distance, and does not take away the one there is.
-      drag.moved = drag.moved || Math.hypot(x - drag.x, y - drag.y) >= 3;
-      if (!drag.moved) return;
-      line = [...drag.start, ...point(event)];
-      drawLine();
+      ruler.drag(drag, event);
+    } else if (drag && drag.what === "grey") {
+      grey.drag(drag, x, y);
     } else if (drag && drag.what === "pan") {
       place(drag.part, x, y, zoom);
     } else if (drag) {
@@ -651,91 +640,12 @@
   };
   stage.addEventListener("pointerup", drop);
   stage.addEventListener("pointercancel", drop);
+  // The right button is for the brightness.
+  stage.addEventListener("contextmenu", (event) => event.preventDefault());
   // Some browsers scroll the page with the middle button.
   stage.addEventListener("mousedown", (event) => {
     if (event.button === 1) event.preventDefault();
   });
-
-  // --- Measuring. ---
-
-  // Where the reading goes, for a line between two points of the stage: off the
-  // line and next to it, always whole and in sight.
-  function besideLine(x1, y1, x2, y2) {
-    const size = [reading.offsetWidth, reading.offsetHeight];
-    const room = [stage.clientWidth - size[0], stage.clientHeight - size[1]];
-    const inside = (value, i) => Math.max(0, Math.min(room[i], value));
-    const away = fingertip ? 44 : 14;
-    const [top, bottom] = y1 < y2 ? [[x1, y1], [x2, y2]] : [[x2, y2], [x1, y1]];
-    const middle = [(x1 + x2) / 2, (y1 + y2) / 2 - size[1] / 2];
-    // As far from a leaning line, which comes closer to the corners of the text.
-    const across = Math.abs(x2 - x1), down = Math.max(1, bottom[1] - top[1]);
-    const aside = (away * Math.hypot(across, down) + across * size[1] / 2) / down;
-    const above = [inside(top[0] - size[0] / 2, 0), top[1] - away - size[1]];
-    const below = [inside(bottom[0] - size[0] / 2, 0), bottom[1] + away];
-    const sides = [[middle[0] + aside, middle[1]], [middle[0] - aside - size[0], middle[1]]];
-    // The hand is below what it draws. The side of a line lying down is far.
-    const steep = down >= Math.max(across, size[1]);
-    const places = steep ? [above, ...sides, below] : [above, below, ...sides];
-    const fits = (place) => place.every((value, i) => value === inside(value, i));
-    return (places.find(fits) || places[0]).map(inside);
-  }
-
-  function drawLine() {
-    ruler.classList.toggle("drawn", Boolean(line));
-    // It is over the image, where one would begin to measure.
-    $("how-to-measure").hidden = !(measuring && shown && shown.measurable) || Boolean(line);
-    if (!line) {
-      reading.textContent = "";
-      return;
-    }
-    const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
-    const across = (x) => box.left - around.left + x / shown.width * box.width;
-    const down = (y) => box.top - around.top + y / shown.height * box.height;
-    const ends = [across(line[0]), down(line[1]), across(line[2]), down(line[3])];
-    for (const part of ruler.children) {
-      ["x1", "y1", "x2", "y2"].forEach((name, i) => part.setAttribute(name, ends[i]));
-    }
-    const mm = Math.hypot(
-      (line[2] - line[0]) * shown.colMm, (line[3] - line[1]) * shown.rowMm);
-    const one = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
-    reading.textContent = "≈ " + mm.toLocaleString(html.lang, one) + " mm";
-    const [left, top] = besideLine(...ends);
-    Object.assign(reading.style, { left: left + "px", top: top + "px" });
-  }
-
-  function explain() {
-    const can = Boolean(shown) && shown.measurable;
-    $("measure").setAttribute("aria-pressed", String(measuring));
-    $("cannot-measure").hidden = !(measuring && shown && !can);
-    stage.classList.toggle("measuring", measuring && can);
-  }
-
-  $("measure").addEventListener("click", () => {
-    measuring = !measuring;
-    line = null;
-    explain();
-    drawLine();
-  });
-
-  // --- Brightness and contrast. ---
-
-  let waiting = false;
-  function drawSoon() {
-    if (waiting) return;
-    waiting = true;
-    requestAnimationFrame(() => { waiting = false; draw(); });
-  }
-  brightness.addEventListener("input", drawSoon);
-  contrast.addEventListener("input", drawSoon);
-  $("reset").addEventListener("click", reset);
-  for (const button of $("windows").children) {
-    button.addEventListener("click", () => {
-      mark(button);
-      range = { low: Number(button.dataset.low), high: Number(button.dataset.high) };
-      brightness.value = contrast.value = 0;
-      draw();
-    });
-  }
 
   $("close").addEventListener("click", async () => {
     over = true;

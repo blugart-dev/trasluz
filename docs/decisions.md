@@ -850,6 +850,44 @@ by topic rather than by chronology.
   only one, and to be of a scanner that reconstructs planes in the patient.
   `PixelSpacing` in a radiograph may be that of the detector, larger than
   the body by an unknown amount. When in doubt, it cannot be measured.
+- An ultrasound is measured in its regions (`0018,6011`) of tissue whose two axes are
+  in centimetres. A line stays in the region where it began. Where two overlap with
+  different scales, it cannot be known which one is seen, and there is none. If a
+  region goes out of the image, none is used: a public file of 320 x 240 has one that
+  ends at 595, as it was made smaller and its calibration was not. It would measure
+  half of what there is, which is worse than nothing.
+- While measuring, a drag is never a change of image, also where it cannot be
+  measured: it was, and in a clip one lost the frame that was looked for.
+- Descriptions and dates are free text that may say who somebody is. The viewer is
+  the images, which say more, and goes nowhere: it shows them. The report is made to
+  be sent, and the JSON and MCP go to other programs: they do not have them. The
+  `Album` that takes them to the viewer is not part of the report.
+- The sides of the patient come from `ImageOrientationPatient`, and without a
+  position, from `PatientOrientation`. A part under ten degrees is not said: almost
+  every scan leans a little. Nothing is supposed: without them there are no letters,
+  nor for quadrupeds (`0010,2210`), where they mean something else.
+- HU only in a CT whose files say how to get them, and whose `RescaleType`, if it is
+  there, is `HU`. If one slice does not, none has a unit.
+- SUV (`analyze/units.rs`) is `value * weight / dose at the time of reference`. It
+  follows the recommendations of the QIBA for the general case, and refuses all that
+  they solve by guessing.
+  - `Units` is `BQML`, corrected with `ATTN` and `DECY`, one radiopharmaceutical, its
+    dose, half-life and hour, and the weight, within what is possible. A dose in MBq,
+    as some write it, is out of it. `GML` is already SUV, if its type is by weight.
+  - `DecayCorrection` `START` is to the beginning of the series, if no image is from
+    before it: programs that make a series again write another hour there. `ADMIN` is
+    to the injection. `NONE` has none.
+  - `DecayFactor` must be the one of those hours, within 1 %. In more than half of
+    the slices, and not in all: in a public GE study those where two places of the
+    bed meet have the hour of one and the factor of the other.
+  - The same factor in the whole series, or none. Values of different doses under
+    one scale would be compared by eye.
+- PET opens from 0 to 7 SUV, a usual window, where the liver is grey and a lesion
+  that shines is not lost in white. Without SUV, white is 7 times the mean of the
+  body, which is about 1 by definition, but not over the thousandth part that shines
+  the most. The window that the files ask for made all over 2 white in public ones.
+- The value under the pointer is that of the file, not the one of the screen. Of a
+  reduced image it is a mean, and has a `≈`.
 - Pixels are drawn with their proportion in every image, also in the previews of
   the report: from `PixelSpacing`, `ImagerPixelSpacing` or `PixelAspectRatio`,
   in that order. Without a position it is only a proportion, and nothing can be

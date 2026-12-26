@@ -90,6 +90,8 @@ into focused modules.
   memory budget, and exposes `assemble_series`.
 - `src/volume/directory.rs` scans directories with bounded, link-safe IO and
   reports skipped entries without hiding usable series.
+- `src/volume/folders.rs` lists what a folder has inside, without following links,
+  and what of it could not be read.
 - `src/volume/selected.rs` loads metadata for a selected series and decodes only
   the requested native frames.
 
@@ -147,7 +149,8 @@ into focused modules.
     compares patients, `patients.rs` says which of them each series is of,
     `stacks.rs` makes sets of the images of a series and
     `series.rs` describes them. `gaps.rs` finds where images are missing, and
-    `views.rs` what is a clip and what can be seen as a whole.
+    `views.rs` what is a clip and what can be seen as a whole. `units.rs` says in
+    what the values are, and computes the SUV.
   - `album.rs`: what the viewer needs of a series.
   - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
     `html.rs`: the page.
@@ -155,10 +158,16 @@ into focused modules.
   when it ends. `crowd.rs` knows who is connected and makes room for the page,
   `http.rs` reads requests and writes answers, `token.rs` makes the secret of
   the address, `images.rs` reads one image at a time and prepares it,
+  `sides.rs` finds towards where the patient is,
   `overall.rs` makes the two pictures of a whole PET, and
-  `page.rs` writes the page, and `choices.rs` its list of series. `viewer.js`, `cine.js` (which plays clips),
-  `viewer.css` and `alive.js` are inside the program. The doctor gives it an `Album` per series: the images that open,
-  in order, what their files were, whether they can be measured, its clips and
+  `page.rs` writes the page, and `choices.rs` its list of series. `viewer.js`,
+  `grey.js` (the window), `ruler.js` (distances, and the value under the pointer),
+  `cine.js` (which plays clips),
+  `viewer.css` and `alive.js` are inside the program. An image is sent as 13 `f64`
+  (the last one is the length of what follows), a JSON with its unit, sides and
+  calibrated parts, filled up to 8 bytes, and the samples. The doctor gives it an
+  `Album` per series: the images that open,
+  in order, what their files were, whether they can be measured, its unit, its clips and
   its gaps. `tests/viewer_*.mjs` run the scripts of the page in Node, with the
   small imitation of a browser of `tests/browser`.
 - `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;

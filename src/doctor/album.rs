@@ -13,12 +13,49 @@ pub(crate) struct Album {
     pub(crate) alike: bool,
     /// Whether the files say how large things are inside the patient.
     pub(crate) measurable: bool,
-    pub(crate) ct: bool,
+    pub(crate) unit: Unit,
+    /// Of a PET: its files ask for windows that tell little.
+    pub(crate) is_pet: bool,
+    /// Only for who looks at the images in this computer: people write there
+    /// what they want, names too.
+    pub(crate) description: Option<String>,
+    /// Year, month and day of the study.
+    pub(crate) date: Option<(u32, u32, u32)>,
     /// In order.
     pub(crate) clips: Vec<Clip>,
     /// In order, and only one in each place.
     pub(crate) gaps: Vec<Gap>,
     pub(crate) overall: Option<Overall>,
+}
+
+/// In what the values are, as far as the files say it without a doubt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Unit {
+    Unknown,
+    Hounsfield,
+    /// Bq/ml.
+    Activity,
+    /// Standardized uptake value by body weight, and what the values of the
+    /// files are multiplied by to get it.
+    Suv(f64),
+}
+
+impl Unit {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "",
+            Self::Hounsfield => "HU",
+            Self::Activity => "Bq/ml",
+            Self::Suv(_) => "SUVbw",
+        }
+    }
+
+    pub(crate) fn factor(self) -> f64 {
+        match self {
+            Self::Suv(factor) => factor,
+            _ => 1.0,
+        }
+    }
 }
 
 /// Images of one file that follow each other in time.
@@ -53,4 +90,5 @@ pub(crate) struct Overall {
     /// Whether the columns of a slice go from the left of the person to the
     /// right, and its rows from the back to the front.
     pub(crate) mirrored: [bool; 2],
+    pub(crate) is_person: bool,
 }

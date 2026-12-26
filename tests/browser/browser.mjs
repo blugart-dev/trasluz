@@ -119,7 +119,7 @@ export class Page {
     }
     const page = this;
     const world = this.world = vm.createContext({
-      document, console, Number, Math,
+      document, console, Number, Math, TextDecoder,
       location: { hash, pathname: new URL(address).pathname },
       history: { replaceState: (state, title, to) => { world.location.hash = to; } },
       sessionStorage: {
@@ -247,11 +247,12 @@ export class Page {
   // What the viewer says of the image of the screen, or of that of a route.
   async image(route = `i/${this.series.value}/${this.at}`) {
     const buffer = await (await get(route)).arrayBuffer();
-    const [width, height, channels, signed, slope, intercept, inverted, low, high, row, col, measurable] =
-      new Float64Array(buffer, 0, 12);
-    const raw = channels === 3 ? new Uint8Array(buffer, 96)
-      : signed ? new Int16Array(buffer, 96) : new Uint16Array(buffer, 96);
-    return { width, height, channels, slope, intercept, inverted, low, high, row, col, measurable, raw };
+    const [width, height, channels, signed, slope, intercept, inverted, low, high, row, col, measurable, length] =
+      new Float64Array(buffer, 0, 13);
+    const more = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 104, length))), from = 104 + length;
+    const raw = channels === 3 ? new Uint8Array(buffer, from)
+      : signed ? new Int16Array(buffer, from) : new Uint16Array(buffer, from);
+    return { width, height, channels, slope, intercept, inverted, low, high, row, col, measurable, raw, ...more };
   }
 
   // The screen has it, with this window and its proportions.

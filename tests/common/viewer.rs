@@ -181,6 +181,9 @@ pub fn count(attributes: &str) -> usize {
     rest.split_once('"').unwrap().0.parse().unwrap()
 }
 
+/// The numbers before the rest.
+pub const HEAD: usize = 13 * 8;
+
 /// What the page gets of an image.
 #[derive(Debug)]
 pub struct Picture {
@@ -196,16 +199,26 @@ pub struct Picture {
     pub row_mm: f64,
     pub col_mm: f64,
     pub measurable: bool,
+    /// In what the values are, if it is known.
+    pub unit: String,
+    /// Letters of the left, the right, the top and the bottom.
+    pub sides: Option<[String; 4]>,
+    /// Left, top, right, bottom, and height and width of a pixel in mm.
+    pub regions: Vec<[f64; 6]>,
+    pub reduced: bool,
     pub samples: Vec<u16>,
 }
 
 impl Picture {
     pub fn new(body: &[u8]) -> Self {
-        let (head, pixels) = body.split_at(96);
+        let (head, rest) = body.split_at(HEAD);
         let numbers: Vec<f64> = head
             .chunks(8)
             .map(|eight| f64::from_le_bytes(eight.try_into().unwrap()))
             .collect();
+        let (more, pixels) = rest.split_at(numbers[12] as usize);
+        assert!(more.len().is_multiple_of(8));
+        let more: serde_json::Value = serde_json::from_slice(more).unwrap();
         let color = numbers[2] == 3.0;
         let samples: Vec<u16> = if color {
             pixels.iter().map(|byte| u16::from(*byte)).collect()
@@ -228,6 +241,10 @@ impl Picture {
             row_mm: numbers[9],
             col_mm: numbers[10],
             measurable: numbers[11] == 1.0,
+            unit: more["unit"].as_str().unwrap().to_string(),
+            sides: serde_json::from_value(more["sides"].clone()).unwrap(),
+            regions: serde_json::from_value(more["regions"].clone()).unwrap_or_default(),
+            reduced: more["reduced"] == true,
             samples,
         };
         let channels = if color { 3 } else { 1 };

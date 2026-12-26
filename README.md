@@ -94,8 +94,8 @@ There, Enter with nothing explains it again, and a second time in a row closes i
 
 The page shows every image that opens, series by series: with the wheel, the
 arrow keys, the slider, or a finger. It changes brightness and contrast, with
-ready-made ones for CT (soft tissue, lungs, bones). **It is not a medical
-device, and the images it shows are not enough for a diagnosis.**
+ready-made ones for CT (soft tissue, lungs, bones, brain, liver). **It is not a
+medical device, and the images it shows are not enough for a diagnosis.**
 
 - At the top, how good the copy is and why. If it is not clear whose the images
   are, that is always there, whatever else is wrong.
@@ -125,6 +125,23 @@ device, and the images it shows are not enough for a diagnosis.**
 - PET with 10 slices or more, taken across the body, has a view of all of them at
   once, from the front and from the side: the highest value along each line. It
   cannot be measured, as things at different depths are together.
+- Above the image, the description of the series and the date of the study, as the
+  files say them. **People write names there at times**: they are only in this page,
+  not in the report, nor in what `doctor --json` and the MCP server give.
+- At the edges of the image, towards where the patient is: `R` right, `L` left, `A`
+  front, `P` back, `H` head and `F` feet. With two letters or three if it leans more
+  than ten degrees, the main one first. There are none if the file does not say it,
+  or if it is of an animal on four legs.
+- The width and the level of the window are numbers that can be typed. The right
+  button of the mouse changes them too: to the sides the width, up and down the
+  level. There is a button to see white as black.
+- In a corner, the value under the pointer: `HU` in a CT that says its scale,
+  `SUVbw` or `Bq/ml` in a PET, and in the others the value of the file, without unit.
+- PET opens from 0 to 7 SUV. **SUV** (by body weight) is only computed if the files
+  leave no doubt: in Bq/ml, corrected for attenuation and decay to the start of the
+  series or to the injection, with one dose, its hour, its half-life and the weight,
+  and times that fit together. If not, it is not shown, and the page says so. It is
+  as right as the dose, the hours and the weight that somebody typed.
 - Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
   or a double click; `0` or its button shows the whole image again. A large
   image is moved by dragging it or with Shift and the arrow keys; while measuring,
@@ -132,11 +149,15 @@ device, and the images it shows are not enough for a diagnosis.**
   alone and the slider always change the image. The zoom stays from one image to the next, to compare the same place.
 - Full screen, where the browser has it (not on an iPhone).
 - Measuring in millimetres is only offered for slices of CT, MR, PET and
-  nuclear medicine that say where they are in the patient. Not for radiographs,
-  mammograms, ultrasound, angiography, scout views, derived images or slices
+  nuclear medicine that say where they are in the patient, and in the parts of an
+  ultrasound that are of the body and say their scale. Not for radiographs,
+  mammograms, angiography, scout views, derived images or slices
   that do not fit together: their scale is missing, or is not the one inside
-  the body. It is an approximate distance between two points of one image, and
-  the same at any zoom, and is written next to the line.
+  the body. Nor for an ultrasound that was made smaller after it was calibrated,
+  if it can be told: its parts go out of the image. It is an approximate distance
+  between two points of one image, and
+  the same at any zoom, and is written next to the line. While measuring, dragging
+  never changes the image.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -792,6 +813,11 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   slices, and missing leading/trailing slices are undetectable. Siemens mosaic
   geometry must come from top-level DICOM/CSA fields as above; CSA text
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
+- **Viewer:** one series at a time and in its own plane: no planes in other
+  directions, series side by side or PET over CT; no areas, angles or more than one
+  distance, and nothing is saved. SUV by body weight only, not with the private
+  scale of Philips (`CNTS`). An ultrasound made smaller whose calibrated parts still
+  fit in the image cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,
   alternative kernels, CLI window presets/auto window, annotations, or scale
   overlays. Gantry shear correction is a single linear shear model, pixels

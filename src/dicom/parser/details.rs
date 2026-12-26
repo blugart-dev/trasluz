@@ -21,10 +21,14 @@ const TAG_SERIES_TIME: Tag = (0x0008, 0x0031);
 const TAG_FRAME_OF_REFERENCE_UID: Tag = (0x0020, 0x0052);
 const TAG_RESCALE_TYPE: Tag = (0x0028, 0x1054);
 
+const TAG_PATIENT_ORIENTATION: Tag = (0x0020, 0x0020);
+const TAG_ANATOMICAL_ORIENTATION: Tag = (0x0010, 0x2210);
+
 const TAG_PATIENT_WEIGHT: Tag = (0x0010, 0x1030);
 const TAG_FRAME_DURATION: Tag = (0x0018, 0x1242);
 const TAG_CORRECTED_IMAGE: Tag = (0x0028, 0x0051);
 const TAG_UNITS: Tag = (0x0054, 0x1001);
+const TAG_SUV_TYPE: Tag = (0x0054, 0x1006);
 const TAG_DECAY_CORRECTION: Tag = (0x0054, 0x1102);
 const TAG_DECAY_FACTOR: Tag = (0x0054, 0x1321);
 const TAG_RADIOPHARMACEUTICAL_SEQUENCE: Tag = (0x0054, 0x0016);
@@ -58,10 +62,13 @@ pub(super) const fn is_detail(tag: Tag) -> bool {
             | TAG_SERIES_TIME
             | TAG_FRAME_OF_REFERENCE_UID
             | TAG_RESCALE_TYPE
+            | TAG_PATIENT_ORIENTATION
+            | TAG_ANATOMICAL_ORIENTATION
             | TAG_PATIENT_WEIGHT
             | TAG_FRAME_DURATION
             | TAG_CORRECTED_IMAGE
             | TAG_UNITS
+            | TAG_SUV_TYPE
             | TAG_DECAY_CORRECTION
             | TAG_DECAY_FACTOR
     )
@@ -98,6 +105,7 @@ pub(super) const fn is_detail_item_element(tag: Tag) -> bool {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Pet {
     pub(crate) units: Option<String>,
+    pub(crate) suv_type: Option<String>,
     pub(crate) decay_correction: Option<String>,
     pub(crate) corrected: Vec<String>,
     pub(crate) weight_kg: Option<f64>,
@@ -122,7 +130,7 @@ pub(crate) struct Region {
     pub(crate) pixel_mm: Option<[f64; 2]>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Details {
     pub(crate) sop_instance_uid: Option<String>,
     pub(crate) study_date: Option<String>,
@@ -133,8 +141,31 @@ pub(crate) struct Details {
     pub(crate) rescale_type: Option<String>,
     /// Whether every frame says how to turn its values into the real ones.
     pub(crate) has_rescale: bool,
+    /// Towards where rows and columns go, in letters.
+    pub(crate) patient_orientation: Vec<String>,
+    /// Animals on four legs have other names for their sides.
+    pub(crate) is_person: bool,
     pub(crate) pet: Pet,
     pub(crate) regions: Vec<Region>,
+}
+
+impl Default for Details {
+    fn default() -> Self {
+        Self {
+            sop_instance_uid: None,
+            study_date: None,
+            series_date: None,
+            acquisition_date: None,
+            series_time: None,
+            frame_of_reference_uid: None,
+            rescale_type: None,
+            has_rescale: false,
+            patient_orientation: Vec::new(),
+            is_person: true,
+            pet: Pet::default(),
+            regions: Vec::new(),
+        }
+    }
 }
 
 impl Details {
@@ -149,18 +180,20 @@ impl Details {
             &self.frame_of_reference_uid,
             &self.rescale_type,
             &pet.units,
+            &pet.suv_type,
             &pet.decay_correction,
             &pet.start_time,
             &pet.start_date_time,
         ];
-        let corrected = pet
+        let lists = pet
             .corrected
             .iter()
+            .chain(&self.patient_orientation)
             .map(|text| size_of::<String>() + text.len());
         size_of::<Self>()
             + size_of_val(self.regions.as_slice())
             + texts.into_iter().flatten().map(String::len).sum::<usize>()
-            + corrected.sum::<usize>()
+            + lists.sum::<usize>()
     }
 }
 
@@ -203,6 +236,12 @@ pub(super) fn take_detail(
             text(b"UI", "FrameOfReferenceUID").map(|uid| details.frame_of_reference_uid = uid)
         }
         TAG_RESCALE_TYPE => text(b"LO", "RescaleType").map(|kind| details.rescale_type = kind),
+        TAG_PATIENT_ORIENTATION => expect_vr(header, &[*b"CS"])
+            .and_then(|()| decode_multi_text(value, "PatientOrientation"))
+            .map(|list| details.patient_orientation = list)
+            .map_err(|error| optional_warning("PatientOrientation", &error)),
+        TAG_ANATOMICAL_ORIENTATION => text(b"CS", "AnatomicalOrientationType")
+            .map(|kind| details.is_person = kind.is_none_or(|kind| kind == "BIPED")),
         TAG_PATIENT_WEIGHT => {
             number(&[*b"DS"], "PatientWeight").map(|weight| pet.weight_kg = weight)
         }
@@ -214,6 +253,7 @@ pub(super) fn take_detail(
             .map(|list| pet.corrected = list)
             .map_err(|error| optional_warning("CorrectedImage", &error)),
         TAG_UNITS => text(b"CS", "Units").map(|units| pet.units = units),
+        TAG_SUV_TYPE => text(b"CS", "SUVType").map(|kind| pet.suv_type = kind),
         TAG_DECAY_CORRECTION => {
             text(b"CS", "DecayCorrection").map(|kind| pet.decay_correction = kind)
         }
