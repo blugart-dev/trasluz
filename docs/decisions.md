@@ -1,11 +1,13 @@
 # Decisions
 
-This document records the technical decisions behind `voxel`. It is organised
+This document records the technical decisions behind Trasluz. It is organised
 by topic rather than by chronology.
 
 ## Scope, crate layout, and dependencies
 
-- The package is both a library crate (`voxel`) and a binary (`voxel`).
+- The package is both a library crate (`trasluz`) and a binary (`trasluz`).
+  The product is called Trasluz. It was called voxel before: neither the old
+  `VOXEL_*` variables nor the old folder of reports are looked at.
 - Dependencies are limited to `png`, `serde`, and `serde_json`; DICOM parsing,
   compression decoders, geometry, and rendering are local code.
 - `src/error.rs` exposes one public `Error` enum with categories for I/O,
@@ -19,7 +21,7 @@ by topic rather than by chronology.
   server.
 - All test DICOM data is generated synthetically at run time; no patient data
   or binary fixtures are stored in the repository.
-- `voxel` is not a medical device. Licence is `MIT OR Apache-2.0`.
+- Trasluz is not a medical device. Licence is `MIT OR Apache-2.0`.
 
 ## DICOM Part 10 parsing and transfer syntaxes
 
@@ -58,7 +60,7 @@ by topic rather than by chronology.
   limited to the decode budget, which now bounds the time, not the memory.
   - What is kept is limited: 64 KiB per value (16 MiB for CSA headers and
     palettes), 4096 elements outside of frames, and 256 MiB with the memory
-    that the parser needs for them. Going over is a limit of voxel, not damage.
+    that the parser needs for them. Going over is a limit of Trasluz, not damage.
   - Files of many threads share 256 MiB: each reserves 8 MiB, and starts again
     with the whole if that is not enough, as only files with tens of thousands
     of frames need more.
@@ -102,7 +104,7 @@ by topic rather than by chronology.
   fine", never as damage. Limits that only a damaged file can reach (sequence
   depth, sizes that the file cannot hold) stay plain parse errors.
 - Total decode memory is configurable (default 2 GiB) through
-  `VOXEL_DECODE_MEMORY_MB` (with the documented aliases) or the explicit-budget
+  `TRASLUZ_DECODE_MEMORY_MB` (with the documented aliases) or the explicit-budget
   parser API. Budget errors are reported as parse errors and become skipped
   entries during directory scans.
 
@@ -245,7 +247,7 @@ by topic rather than by chronology.
   output must be identical. Lossy output may differ, because OpenJPEG rounds
   the wavelet constant 2/K, and more so the deeper the samples: in some 6700
   random and full-contrast streams, at most 1 unit up to 14 bits, 2 in 15 and
-  6 in 16. With OpenJPEG's constant in voxel, no difference was over 1. Values
+  6 in 16. With OpenJPEG's constant in Trasluz, no difference was over 1. Values
   seen are not a proven bound: `j2k_fuzz.py` allows 1 up to 13 bits, 2 in 14,
   4 in 15 and 8 in 16.
 - Lossy transfer syntaxes (`.50`, `.51`, `.81`, `.91`) and `LossyImageCompression`
@@ -274,7 +276,7 @@ by topic rather than by chronology.
   private non-image SOP classes, and objects without Pixel Data) produce
   `Error::NotImage` and file-level skips only. They do not poison real images
   sharing their SeriesInstanceUID.
-- `voxel series` always emits `{"series":[...],"skipped":[...]}`. File entries
+- `trasluz series` always emits `{"series":[...],"skipped":[...]}`. File entries
   come first sorted by file name, followed by series entries sorted by UID.
   An empty or all-unusable readable directory succeeds with an empty series
   list; a missing/unreadable directory is an error.
@@ -427,14 +429,14 @@ by topic rather than by chronology.
 ## CLI contract
 
 - Commands:
-  - `voxel series <dir>`
-  - `voxel slice <dir> --series UID --plane P --index N --window C,W --out f.png`
-  - `voxel mip <dir> --series UID --plane P --window C,W --out f.png`
-  - `voxel probe <dir> --series UID --voxel x,y,z`
-  - `voxel <path>` checks it and opens the report (a file dropped on the
-    program); `voxel` alone explains this and reads a path.
-  - `voxel doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]`
-  - `voxel mcp <dir> ...` starts the stdio server.
+  - `trasluz series <dir>`
+  - `trasluz slice <dir> --series UID --plane P --index N --window C,W --out f.png`
+  - `trasluz mip <dir> --series UID --plane P --window C,W --out f.png`
+  - `trasluz probe <dir> --series UID --voxel x,y,z`
+  - `trasluz <path>` checks it and opens the report (a file dropped on the
+    program); `trasluz` alone explains this and reads a path.
+  - `trasluz doctor <path> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]`
+  - `trasluz mcp <dir> ...` starts the stdio server.
 - Flags may appear in any order after `<dir>` and accept `--flag value` or
   `--flag=value`. Missing, duplicate, unknown, or invalid options are usage
   errors.
@@ -465,7 +467,7 @@ by topic rather than by chronology.
   back to the clinic for nothing, so a finding counts against the copy only if
   the copy is at fault. That is the severity model (`defect`, `notice`,
   `info`); the verdict, the colours and the request text all follow from it.
-- What voxel cannot read is not a defect of the copy: unsupported formats give
+- What Trasluz cannot read is not a defect of the copy: unsupported formats give
   a notice, and the `unchecked` verdict if nothing opens.
 - Inputs:
   - Folders are walked in sorted order without following links or junctions.
@@ -514,7 +516,7 @@ by topic rather than by chronology.
     valid UTF-8 are UTF-8 whatever it says, and Latin-1 is assumed when it says
     nothing: both mistakes are common, and dropping the name made two people
     look like one. Accents do not count. Names in two scripts, or in one of the
-    multi-byte Asian sets that voxel does not read, are never called different
+    multi-byte Asian sets that Trasluz does not read, are never called different
     from a Latin name; two of them are still compared with each other.
   - Findings of the same kind in more than three series are told as one line.
 - Files that bend the standard (`parser/repair.rs`). A file is not damaged
@@ -523,7 +525,7 @@ by topic rather than by chronology.
     file header (a bare data set), no `Modality`, no `SeriesInstanceUID`,
     `HighBit` apart from `BitsStored - 1`, `PixelSpacing` 0, less than a frame
     and 64 KiB of surplus pixel bytes. It is a notice, as other programs, and
-    the rest of voxel, reject these files.
+    the rest of Trasluz, reject these files.
   - A file that begins at group 0002 lost its first bytes: that is damage.
   - A gap of zeros among the data elements is an error everywhere. Implicit VR
     took it for empty elements, and what was there vanished without a word.

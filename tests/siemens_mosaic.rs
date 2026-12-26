@@ -2,12 +2,12 @@ mod common;
 
 use std::ffi::OsStr;
 
-use common::cli::{out_arg, series_json, voxel_os};
+use common::cli::{out_arg, series_json, trasluz_os};
 use common::mcp::*;
 use common::*;
 use serde_json::{Value, json};
-use voxel::dicom::parse_dicom;
-use voxel::volume::scan_directory;
+use trasluz::dicom::parse_dicom;
+use trasluz::volume::scan_directory;
 
 const UID: &str = "1.2.826.0.1.3680043.8.498.1200.1";
 const TAG_IMAGE_TYPE: Tag = (0x0008, 0x0008);
@@ -55,7 +55,7 @@ fn siemens_mosaic_unpacks_into_volume_with_geometry() {
         series[0]
     );
     for (z, expected) in [(0, 0.0), (1, 10.0), (2, 20.0), (3, 30.0)] {
-        let output = voxel_os(&[
+        let output = trasluz_os(&[
             OsStr::new("probe"),
             out_arg(dir.path()),
             OsStr::new("--series"),
@@ -75,7 +75,7 @@ fn siemens_mosaic_unpacks_into_volume_with_geometry() {
             "z position: {probe}"
         );
     }
-    let output = voxel_os(&[
+    let output = trasluz_os(&[
         OsStr::new("probe"),
         out_arg(dir.path()),
         OsStr::new("--series"),
@@ -87,7 +87,7 @@ fn siemens_mosaic_unpacks_into_volume_with_geometry() {
     let probe: Value = serde_json::from_slice(&output.stdout).expect("probe JSON");
     assert_eq!(probe["value"], 23.0);
     assert_eq!(probe["patient_mm"], serde_json::json!([12.0, 22.0, 34.0]));
-    let output = voxel_os(&[
+    let output = trasluz_os(&[
         OsStr::new("probe"),
         out_arg(dir.path()),
         OsStr::new("--series"),
@@ -151,7 +151,7 @@ fn siemens_mosaic_origin_shift_and_csa_slice_normal_order() {
         (2, 100.0, 28.0),
         (3, 0.0, 30.0),
     ] {
-        let output = voxel_os(&[
+        let output = trasluz_os(&[
             OsStr::new("probe"),
             out_arg(dir.path()),
             OsStr::new("--series"),
@@ -172,7 +172,7 @@ fn siemens_mosaic_origin_shift_and_csa_slice_normal_order() {
             "probe z={z}"
         );
     }
-    let output = voxel_os(&[
+    let output = trasluz_os(&[
         OsStr::new("probe"),
         out_arg(dir.path()),
         OsStr::new("--series"),
@@ -226,7 +226,7 @@ fn siemens_mosaic_non_square_grid_and_private_count_fallback() {
     assert_eq!(series[0]["rows"], 2);
     assert_eq!(series[0]["cols"], 2);
     assert_eq!(series[0]["slices"], 3);
-    let output = voxel_os(&[
+    let output = trasluz_os(&[
         OsStr::new("probe"),
         out_arg(dir.path()),
         OsStr::new("--series"),

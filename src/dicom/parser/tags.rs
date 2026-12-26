@@ -232,9 +232,9 @@ pub(super) const BYTES_PER_PUBLIC_SAMPLE: usize = 4;
 /// Default per-decode memory budget for decoded raw samples (2 GiB).
 pub const DEFAULT_DECODE_MEMORY_BUDGET_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub(super) const DECODE_MEMORY_ENV_VARS: [&str; 5] = [
-    "VOXEL_DECODE_MEMORY_MB",
-    "VOXEL_MAX_DECODE_MB",
-    "VOXEL_DECODE_MEMORY_BUDGET_MB",
-    "VOXEL_DECODE_BUDGET_MB",
-    "VOXEL_MAX_MEMORY_MB",
+    "TRASLUZ_DECODE_MEMORY_MB",
+    "TRASLUZ_MAX_DECODE_MB",
+    "TRASLUZ_DECODE_MEMORY_BUDGET_MB",
+    "TRASLUZ_DECODE_BUDGET_MB",
+    "TRASLUZ_MAX_MEMORY_MB",
 ];

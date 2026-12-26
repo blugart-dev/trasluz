@@ -1,9 +1,9 @@
 mod common;
 
 use common::*;
-use voxel::dicom::{DicomImage, parse_dicom};
-use voxel::render::{Plane, RenderedImage, Window, render_mip, render_slice};
-use voxel::volume::{Volume, assemble_series};
+use trasluz::dicom::{DicomImage, parse_dicom};
+use trasluz::render::{Plane, RenderedImage, Window, render_mip, render_slice};
+use trasluz::volume::{Volume, assemble_series};
 
 const ROWS: u16 = 8;
 const COLS: u16 = 9;

@@ -55,7 +55,6 @@ pub(crate) fn assign_axes(axes: [[f64; 3]; 3]) -> AxisAssignment {
     }
 }
 
-/// Summary emitted by `voxel series`.
 pub(super) fn geometry_error(message: impl Into<String>) -> Error {
     Error::Geometry(message.into())
 }

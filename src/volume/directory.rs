@@ -56,7 +56,7 @@ where
         }
         handles
             .into_iter()
-            .map(|handle| handle.join().expect("voxel worker thread panicked"))
+            .map(|handle| handle.join().expect("worker thread panicked"))
             .collect()
     });
     for chunk in collected {
@@ -66,7 +66,7 @@ where
     }
     slots
         .into_iter()
-        .map(|slot| slot.expect("voxel worker result missing"))
+        .map(|slot| slot.expect("worker result missing"))
         .collect()
 }
 
@@ -329,7 +329,8 @@ pub(super) fn collect_directory_files_mode(
             Ok(file_type) if file_type.is_file() => paths.push(path),
             Ok(file_type) if file_type.is_dir() => non_file_skips.push((
                 file_name,
-                "directory entry was not scanned (voxel reads a flat directory only)".to_string(),
+                "directory entry was not scanned (this command reads a flat directory only)"
+                    .to_string(),
             )),
             Ok(_) => non_file_skips.push((file_name, "not a regular file; skipped".to_string())),
             Err(err) => non_file_skips.push((

@@ -3,7 +3,7 @@ mod common;
 use std::io::Cursor;
 use std::path::Path;
 
-use common::cli::{dir_arg, voxel, voxel_with_env};
+use common::cli::{dir_arg, trasluz, trasluz_with_env};
 use common::jpeg::{LosslessJpegSpec, encode_lossless_jpeg, jpeg_dicom_file};
 use common::*;
 use serde_json::{Value, json};
@@ -48,7 +48,7 @@ fn decode_png(bytes: &[u8]) -> (u32, u32, png::ColorType, png::BitDepth, Vec<u8>
 }
 
 fn assert_error(label: &str, args: &[String]) {
-    let output = voxel(args);
+    let output = trasluz(args);
     assert!(
         !output.status.success(),
         "{label}: expected non-zero exit, got success; stdout={:?} stderr={:?}",
@@ -115,7 +115,7 @@ fn series_emits_contract_json_for_multiple_series() {
     dir.write("x_second.dcm", &image_bytes(&b0));
     dir.write("w_first.dcm", &image_bytes(&a0));
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -196,7 +196,7 @@ fn series_reports_missing_slice_warning() {
         );
         dir.write(&format!("slice_{index}.dcm"), &image_bytes(&slice));
     }
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -220,7 +220,7 @@ fn series_reports_missing_slice_warning() {
 #[test]
 fn series_empty_directory_is_valid_empty_list() {
     let dir = TempDir::new("cli_empty");
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -260,7 +260,7 @@ fn probe_emits_value_and_patient_mm() {
     dir.write("one.dcm", &image_bytes(&s1));
     dir.write("two.dcm", &image_bytes(&s0));
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -333,7 +333,7 @@ fn slice_and_mip_write_deterministic_png() {
     let mip = dir.path().join("mip.png");
 
     // Options in a non-contract order are still accepted.
-    let output = voxel(&[
+    let output = trasluz(&[
         s("slice"),
         dir_arg(dir.path()),
         s("--out"),
@@ -356,7 +356,7 @@ fn slice_and_mip_write_deterministic_png() {
     assert!(output.stderr.is_empty());
 
     // `--flag=value` forms and contract order.
-    let output = voxel(&[
+    let output = trasluz(&[
         s("slice"),
         dir_arg(dir.path()),
         format!("--series={series_uid}"),
@@ -380,7 +380,7 @@ fn slice_and_mip_write_deterministic_png() {
     assert_eq!(depth, png::BitDepth::Eight);
     assert_eq!(pixels, vec![102, 0, 255, 0, 179, 0]);
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("slice"),
         dir_arg(dir.path()),
         s("--series"),
@@ -403,7 +403,7 @@ fn slice_and_mip_write_deterministic_png() {
     let (_, _, _, _, axial_pixels) = decode_png(&std::fs::read(&axial).unwrap());
     assert_eq!(axial_pixels, vec![102, 0, 255, 51, 153, 77]);
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("mip"),
         dir_arg(dir.path()),
         s("--series"),
@@ -737,7 +737,7 @@ fn assert_skipped_selection_fails(dir: &Path, uid: &str, reason: &str, stem: &st
         ),
     ];
     for (kind, args) in cases {
-        let output = voxel(&args);
+        let output = trasluz(&args);
         assert!(
             !output.status.success(),
             "{kind} on skipped series must fail: stdout={:?} stderr={:?}",
@@ -795,7 +795,7 @@ fn series_keeps_good_series_when_localizer_series_is_inconsistent() {
     dir.write("loc_0.dcm", &image_bytes(&loc0));
     dir.write("loc_1.dcm", &image_bytes(&loc1));
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -838,7 +838,7 @@ fn series_keeps_good_series_when_localizer_series_is_inconsistent() {
     );
 
     // Selecting the original UID of a split localizer reports the split.
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -854,7 +854,7 @@ fn series_keeps_good_series_when_localizer_series_is_inconsistent() {
     );
 
     // The good series remains fully selectable despite the skipped series.
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -889,7 +889,7 @@ fn series_skips_non_image_structured_report_and_selection_fails_with_reason() {
     sr.modality = "SR".to_string();
     dir.write("report.dcm", &part10_without_pixel_data(&sr));
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -910,7 +910,7 @@ fn series_skips_non_image_structured_report_and_selection_fails_with_reason() {
 
     assert_skipped_selection_fails(dir.path(), sr_uid, reason, "sr_selected");
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -978,7 +978,7 @@ fn series_handles_hospital_cd_folder_junk() {
     truncated.truncate(truncated.len() - 10);
     dir.write("truncated.dcm", &truncated);
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -1062,7 +1062,7 @@ fn series_handles_hospital_cd_folder_junk() {
         "truncated_selected",
     );
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1090,7 +1090,7 @@ fn series_all_unusable_reports_skipped_json() {
     broken.truncate(broken.len() - 10);
     dir.write("broken.dcm", &broken);
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -1124,7 +1124,7 @@ fn series_reports_unsupported_transfer_syntax_as_skipped() {
     bytes.extend_from_slice(&image_dataset_bytes(&spec));
     dir.write("jpeg.dcm", &bytes);
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -1170,7 +1170,7 @@ fn series_with_unusable_member_file_is_skipped_as_incomplete() {
         }
     }
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -1231,7 +1231,7 @@ fn tilted_mr_series_warns_over_half_degree_and_renders_slice_and_mip() {
         }
     }
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -1259,7 +1259,7 @@ fn tilted_mr_series_warns_over_half_degree_and_renders_slice_and_mip() {
 
     for (series_uid, stem) in [(small_uid, "small"), (big_uid, "big")] {
         let slice_path = dir.path().join(format!("{stem}_axial.png"));
-        let output = voxel(&[
+        let output = trasluz(&[
             s("slice"),
             dir_arg(dir.path()),
             s("--series"),
@@ -1287,7 +1287,7 @@ fn tilted_mr_series_warns_over_half_degree_and_renders_slice_and_mip() {
         assert_eq!(pixels, vec![10, 20, 30, 40, 50, 60]);
 
         let mip_path = dir.path().join(format!("{stem}_mip.png"));
-        let output = voxel(&[
+        let output = trasluz(&[
             s("mip"),
             dir_arg(dir.path()),
             s("--series"),
@@ -1424,7 +1424,7 @@ fn jpeg_lossless_series_renders_and_skips_color_and_truncated_files() {
         &jpeg_dicom_file(&multi_spec, TS_JPEG_LOSSLESS_P14, &[], &[multi_stream]),
     );
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -1460,7 +1460,7 @@ fn jpeg_lossless_series_renders_and_skips_color_and_truncated_files() {
     );
 
     let slice_path = dir.path().join("jpeg_axial.png");
-    let output = voxel(&[
+    let output = trasluz(&[
         s("slice"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1486,7 +1486,7 @@ fn jpeg_lossless_series_renders_and_skips_color_and_truncated_files() {
     assert_eq!(pixels, vec![10, 20, 30, 40]);
 
     let mip_path = dir.path().join("jpeg_mip.png");
-    let output = voxel(&[
+    let output = trasluz(&[
         s("mip"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1506,7 +1506,7 @@ fn jpeg_lossless_series_renders_and_skips_color_and_truncated_files() {
     let (_, _, _, _, mip_pixels) = decode_png(&std::fs::read(&mip_path).unwrap());
     assert_eq!(mip_pixels, vec![50, 60, 70, 80]);
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1660,7 +1660,7 @@ fn cli_png_bytes_are_pinned_for_all_planes_and_orientations() {
                     s("--out"),
                     path_arg(&out_path),
                 ]);
-                let output = voxel(&args);
+                let output = trasluz(&args);
                 assert!(
                     output.status.success(),
                     "{label} failed: {}",
@@ -1713,7 +1713,7 @@ fn cli_fails_when_selected_series_file_cannot_be_read() {
     );
 
     let mip_out = dir.path().join("mip.png");
-    let output = voxel(&[
+    let output = trasluz(&[
         s("mip"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1741,7 +1741,7 @@ fn cli_fails_when_selected_series_file_cannot_be_read() {
     );
     assert!(!mip_out.exists(), "failed mip must not write PNG");
 
-    let output = voxel(&[
+    let output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1809,7 +1809,7 @@ fn cli_slice_and_mip_emit_missing_slice_warnings_on_stderr() {
             ],
         ),
     ] {
-        let output = voxel(&args);
+        let output = trasluz(&args);
         assert!(
             output.status.success(),
             "{mode} stderr: {}",
@@ -1852,7 +1852,7 @@ fn cli_skips_palette_color_and_modality_lut_with_clear_reasons() {
     )];
     dir.write("modality_lut.dcm", &image_bytes(&lut));
 
-    let output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(output.status.success());
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("JSON");
     assert_eq!(parsed["series"], json!([]));
@@ -1875,7 +1875,7 @@ fn cli_skips_palette_color_and_modality_lut_with_clear_reasons() {
         "LUT reason: {lut_reason}"
     );
     for uid in [palette_uid, lut_uid] {
-        let probe = voxel(&[
+        let probe = trasluz(&[
             s("probe"),
             dir_arg(dir.path()),
             s("--series"),
@@ -1910,7 +1910,7 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
         slice.slice_spacing_hint = Some(5.0);
         dir.write(&format!("s_{k}.dcm"), &image_bytes(&slice));
     }
-    let series_output = voxel(&[s("series"), dir_arg(dir.path())]);
+    let series_output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
         series_output.status.success(),
         "series stderr: {}",
@@ -1928,7 +1928,7 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
         "series warnings should include gantry tilt 21.801: {warnings:?}"
     );
 
-    let probe_output = voxel(&[
+    let probe_output = trasluz(&[
         s("probe"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1946,7 +1946,7 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
     assert_eq!(probe_json["patient_mm"], json!([11.0, 23.0, 35.0]));
 
     let axial_out = dir.path().join("axial.png");
-    let axial_output = voxel(&[
+    let axial_output = trasluz(&[
         s("slice"),
         dir_arg(dir.path()),
         s("--series"),
@@ -1981,7 +1981,7 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
     );
 
     let mip_out = dir.path().join("mip.png");
-    let mip_output = voxel(&[
+    let mip_output = trasluz(&[
         s("mip"),
         dir_arg(dir.path()),
         s("--series"),
@@ -2009,7 +2009,7 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
 
     for plane in ["coronal", "sagittal"] {
         let out = dir.path().join(format!("{plane}.png"));
-        let output = voxel(&[
+        let output = trasluz(&[
             s("slice"),
             dir_arg(dir.path()),
             s("--series"),
@@ -2037,6 +2037,22 @@ fn cli_sheared_series_warns_probes_true_positions_and_renders() {
 }
 
 #[test]
+fn the_program_says_its_name() {
+    for args in [["--version"], ["-V"]] {
+        let output = trasluz(&args.map(s));
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            concat!("trasluz ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    }
+    let output = trasluz(&[s("--help")]);
+    let help = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(help.starts_with("Trasluz: "), "{help}");
+    assert!(!help.replace("--voxel", "").contains("voxel"), "{help}");
+}
+
+#[test]
 fn cli_applies_total_volume_memory_budget() {
     let dir = TempDir::new("cli_total_budget");
     let uid = "1.2.3.7001.5";
@@ -2054,7 +2070,7 @@ fn cli_applies_total_volume_memory_budget() {
         dir.write(&format!("slice_{slice}.dcm"), &image_bytes(&spec));
     }
     let out = dir.path().join("mip.png");
-    let output = voxel_with_env(
+    let output = trasluz_with_env(
         &[
             "mip".to_string(),
             dir_arg(dir.path()),
@@ -2067,7 +2083,7 @@ fn cli_applies_total_volume_memory_budget() {
             "--out".to_string(),
             dir_arg(&out),
         ],
-        "VOXEL_DECODE_MEMORY_MB",
+        "TRASLUZ_DECODE_MEMORY_MB",
         "1",
     );
     assert!(

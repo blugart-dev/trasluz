@@ -32,7 +32,7 @@ def main():
     for style in rng.sample(range(64), 20):
         stream, rows, cols, bits, _, _ = j2k_styles.build(rng, style)
         sources.append((stream, rows, cols, 1, bits, False, False))
-    with tempfile.TemporaryDirectory(prefix="voxel-j2k-") as work:
+    with tempfile.TemporaryDirectory(prefix="trasluz-j2k-") as work:
         paths, notes = [], []
         for index in range(count):
             stream, rows, cols, samples, bits, signed, lossy = rng.choice(sources)
@@ -50,7 +50,7 @@ def main():
             paths.append(path)
             notes.append(bytes(data))
         started = time.time()
-        results = common.voxel_decode(paths)
+        results = common.trasluz_decode(paths)
         elapsed = time.time() - started
     stats = collections.Counter(status.split(" ")[0] for status, _ in results)
     print("seed %d: %s in %.1f s" % (seed, dict(stats), elapsed))

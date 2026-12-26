@@ -1,9 +1,9 @@
 mod common;
 
 use common::*;
-use voxel::dicom::{DicomImage, parse_dicom};
-use voxel::error::Error;
-use voxel::volume::{
+use trasluz::dicom::{DicomImage, parse_dicom};
+use trasluz::error::Error;
+use trasluz::volume::{
     ProbeResult, Volume, assemble_series, group_by_series, load_images_from_dir, load_volumes,
     scan_directory,
 };

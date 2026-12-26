@@ -1,6 +1,6 @@
-"""Time and peak memory of `voxel doctor` on a large synthetic study.
+"""Time and peak memory of `trasluz doctor` on a large synthetic study.
 
-Usage: python tools/oracle/doctor_perf.py VOXEL_EXE WORK_FOLDER [SLICES]
+Usage: python tools/oracle/doctor_perf.py TRASLUZ_EXE WORK_FOLDER [SLICES]
 Writes a CT-like series of 512x512 slices as a folder and as a ZIP (about
 0.5 MB per slice before compression) and checks both, three times each.
 Needs numpy. Peak memory is measured on Windows only.

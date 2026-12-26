@@ -2,7 +2,7 @@ mod common;
 
 use common::j2k::*;
 use common::*;
-use voxel::dicom::{TransferSyntax, parse_dicom, parse_dicom_with_memory_limit};
+use trasluz::dicom::{TransferSyntax, parse_dicom, parse_dicom_with_memory_limit};
 
 fn spec(rows: u16, cols: u16, bits_allocated: u16, bits_stored: u16) -> ImageSpec {
     let mut spec = ImageSpec::new("1.2.3.900", rows, cols, Vec::new());
@@ -64,7 +64,7 @@ fn oversized_jpeg2000_coordinates_and_memory_requests_are_refused() {
     let file = j2k_dicom_file(&spec, TS_JPEG2000_LOSSLESS, &stream);
     let err = parse_dicom(&file).expect_err("huge JPEG 2000 coordinates must be refused");
     assert!(
-        matches!(err, voxel::error::Error::Unsupported(_)),
+        matches!(err, trasluz::error::Error::Unsupported(_)),
         "error: {err:?}"
     );
 

@@ -2,7 +2,7 @@ mod common;
 
 use common::j2k::*;
 use common::*;
-use voxel::dicom::parse_dicom;
+use trasluz::dicom::parse_dicom;
 
 struct Vector {
     name: &'static str,

@@ -1,6 +1,6 @@
 # Architecture
 
-`voxel` is a small Rust library and CLI for reading Part 10 DICOM grayscale and
+Trasluz is a small Rust library and CLI for reading Part 10 DICOM grayscale and
 color images, assembling grayscale images into geometrically faithful volumes,
 viewing color series slice by slice, probing voxels/channels, and rendering
 deterministic CPU reslices, MIPs, and grayscale or RGB PNGs. It is not a

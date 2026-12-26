@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::cli::{dir_arg, voxel};
+use common::cli::{dir_arg, trasluz};
 use common::doctor::*;
 use common::j2k::{j2k_dicom_file, zero_coefficient_codestream};
 use common::*;
@@ -35,7 +35,7 @@ fn slice(rows: u16, cols: u16, number: usize) -> ImageSpec {
     spec
 }
 
-// G2: the limits of voxel are not damage.
+// G2: the limits of Trasluz are not damage.
 
 #[test]
 fn a_large_valid_mammogram_opens() {
@@ -253,7 +253,7 @@ fn a_good_report_says_what_it_cannot_see() {
     let report = dir.path().with_extension("review7-honest.html");
     let args = ["doctor", "--out"].map(str::to_string);
     let [command, out] = args;
-    let run = voxel(&[command, dir_arg(dir.path()), out, dir_arg(&report)]);
+    let run = trasluz(&[command, dir_arg(dir.path()), out, dir_arg(&report)]);
     assert!(run.status.success());
     let html = std::fs::read_to_string(&report).unwrap();
     let _ = std::fs::remove_file(&report);
@@ -744,7 +744,7 @@ fn numbers_inside_identifiers_are_not_shown() {
         let mut args = vec!["doctor".to_string(), dir_arg(dir.path())];
         args.extend(["--out".to_string(), dir_arg(&html)]);
         args.extend(extra.map(str::to_string));
-        let output = voxel(&args);
+        let output = trasluz(&args);
         let page = std::fs::read_to_string(&html).unwrap();
         let _ = std::fs::remove_file(&html);
         let json = String::from_utf8(output.stdout).unwrap();

@@ -3,8 +3,8 @@ mod common;
 use common::jpeg::*;
 use common::jpeg_ls::*;
 use common::*;
-use voxel::dicom::parse_dicom;
-use voxel::error::Error;
+use trasluz::dicom::parse_dicom;
+use trasluz::error::Error;
 
 fn jls_image_spec(
     rows: u16,

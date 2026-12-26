@@ -25,7 +25,7 @@ jobs:
       - run: cargo +stable build --locked --release
       - uses: actions/upload-artifact@v4
         with:
-          name: voxel-${{ runner.os }}-${{ runner.arch }}
+          name: trasluz-${{ runner.os }}-${{ runner.arch }}
           path: |
-            target/release/voxel
-            target/release/voxel.exe
+            target/release/trasluz
+            target/release/trasluz.exe

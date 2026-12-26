@@ -1,8 +1,8 @@
 [package]
-name = "voxel"
+name = "trasluz"
 version = "0.1.0"
 edition = "2024"
-description = "Small DICOM Part 10 volume assembly and CPU reslicing engine (not a medical device)"
+description = "Trasluz: check your medical images. DICOM copy checks, volume assembly and CPU reslicing (not a medical device)"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 

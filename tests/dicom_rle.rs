@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use voxel::dicom::{TransferSyntax, parse_dicom};
-use voxel::error::Error;
+use trasluz::dicom::{TransferSyntax, parse_dicom};
+use trasluz::error::Error;
 
 fn rle_spec(
     series_uid: &str,
@@ -22,7 +22,7 @@ fn rle_spec(
 fn parse_rle_with_pixel_element(
     spec: &ImageSpec,
     pixel_element: &[u8],
-) -> Result<voxel::dicom::DicomImage, Error> {
+) -> Result<trasluz::dicom::DicomImage, Error> {
     let mut bytes = file_meta(TS_RLE_LOSSLESS);
     bytes.extend_from_slice(&metadata_dataset_bytes(spec));
     bytes.extend_from_slice(pixel_element);

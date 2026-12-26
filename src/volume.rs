@@ -54,7 +54,7 @@ pub(crate) struct AxisAssignment {
     pub max_tilt_deg: f64,
 }
 
-/// Summary emitted by `voxel series`.
+/// Summary emitted by `trasluz series`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SeriesSummary {
     pub uid: String,
@@ -139,7 +139,7 @@ pub(crate) fn safe_skip_reason(reason: &str) -> String {
     } else if lower.contains("memory budget")
         || lower.contains("memory requirement")
         || lower.contains("safety limit")
-        || lower.contains("limit of voxel")
+        || lower.contains("limit of trasluz")
     {
         "image exceeds the configured decode memory or safety limit"
     } else if lower.contains("transfer syntax") {

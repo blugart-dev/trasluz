@@ -1,4 +1,6 @@
-# voxel
+# Trasluz
+
+**Trasluz: check your medical images.**
 
 > **NOT A MEDICAL DEVICE.** This software is a small engineering exercise for
 > research and educational use only. It is not cleared, approved, certified, or
@@ -6,14 +8,14 @@
 > Do not use it for patient care. Output can be wrong, incomplete, or
 > misleading, especially for data outside the supported scope below.
 
-`voxel` is a small Rust medical-volume engine: a DICOM Part 10 parser,
+Trasluz is a small Rust medical-volume engine: a DICOM Part 10 parser,
 geometry-aware series assembly (including enhanced multi-frame functional
 groups, Siemens mosaic unpacking, and multi-volume splitting), CPU
 axial/coronal/sagittal reslicing and MIP, window/level display, voxel probing,
 deterministic 8-bit grayscale/RGB PNG output, color image viewing (RGB, YBR,
-PALETTE COLOR), a study health check (`voxel doctor`) for folders, DICOMDIR
+PALETTE COLOR), a study health check (`trasluz doctor`) for folders, DICOMDIR
 media and ZIP copies, and a read-only MCP stdio server. It is both a library
-crate (`voxel`) and a command-line binary (`voxel`).
+crate (`trasluz`) and a command-line binary (`trasluz`).
 
 No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
 and `serde_json`. Tests generate synthetic DICOM bytes at run time; no clinical
@@ -29,33 +31,33 @@ cargo test --offline
 cargo clippy --offline --all-targets -- -D warnings
 ```
 
-The binary is `target/debug/voxel` after `cargo build --offline`.
+The binary is `target/debug/trasluz` after `cargo build --offline`.
 
 ## Check a disc, folder or ZIP without a terminal
 
-Drop it on the icon of `voxel.exe`. The program opens every image, saves a
+Drop it on the icon of `trasluz.exe`. The program opens every image, saves a
 report and opens it in the browser. A double click on the icon explains this
 and waits for something to be dropped on the window.
 
 - The report goes to the user's own folder, never to the disc or folder being
-  checked: `%LOCALAPPDATA%\voxel\informes` on Windows,
-  `~/Library/Application Support/voxel` on macOS, `$XDG_DATA_HOME/voxel` or
-  `~/.local/share/voxel` on Linux. It contains images of the patient.
+  checked: `%LOCALAPPDATA%\trasluz\informes` on Windows,
+  `~/Library/Application Support/trasluz` on macOS, `$XDG_DATA_HOME/trasluz` or
+  `~/.local/share/trasluz` on Linux. It contains images of the patient.
 - Nothing is changed in the copy and nothing is sent over the internet.
 - The window stays open until Enter is pressed, so errors can be read.
 - Texts are in Spanish; `--lang en` gives English.
-- `VOXEL_NO_BROWSER=1` saves the report without opening it.
+- `TRASLUZ_NO_BROWSER=1` saves the report without opening it.
 
 ## CLI contract
 
 ```text
-voxel series <dir>
-voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
-voxel mip <dir> --series UID --plane P --window C,W --out f.png
-voxel probe <dir> --series UID --voxel x,y,z
-voxel <folder, disc or ZIP> [--lang es|en]
-voxel doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
-voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
+trasluz series <dir>
+trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
+trasluz mip <dir> --series UID --plane P --window C,W --out f.png
+trasluz probe <dir> --series UID --voxel x,y,z
+trasluz <folder, disc or ZIP> [--lang es|en]
+trasluz doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
+trasluz mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
 ```
 
 Flags may be given in any order after `<dir>`, as `--flag value` or
@@ -63,7 +65,7 @@ Flags may be given in any order after `<dir>`, as `--flag value` or
 Failures exit non-zero with a diagnostic on stderr and write no partial JSON or
 PNG. `slice`/`mip` do not create missing parent directories for `--out`.
 
-### `voxel series <dir>`
+### `trasluz series <dir>`
 
 Writes compact JSON (one line, trailing newline):
 
@@ -122,7 +124,7 @@ Writes compact JSON (one line, trailing newline):
 - Non-image objects and single-volume/split details follow the rules above;
   real hospital folders with junk files still expose good series.
 
-### `voxel slice ...` and `voxel mip ...`
+### `trasluz slice ...` and `trasluz mip ...`
 
 Write an 8-bit grayscale PNG for grayscale series, or an 8-bit RGB PNG for
 color series, to `--out`; nothing is written to stdout on success. Volume
@@ -159,7 +161,7 @@ validated but ignored) and `mip` is refused as a gray-only operation.
   and dependency version. Render dimensions are capped at 16,384 per side and
   33,554,432 pixels total.
 
-### `voxel probe ...`
+### `trasluz probe ...`
 
 Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
 
@@ -176,7 +178,7 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   volumes. MIP, region statistics, volume extrema, line profiles, and scalar
   probing are refused for color images with a clear gray-only reason.
 
-### `voxel doctor <folder, disc or ZIP>`
+### `trasluz doctor <folder, disc or ZIP>`
 
 Checks a received copy: opens and decodes every image of a folder (scanned
 recursively, links not followed), a disc, its `DICOMDIR` or a ZIP, and says in
@@ -194,7 +196,7 @@ worst one:
 | `severity` | Meaning | Examples |
 | --- | --- | --- |
 | `defect` | the copy is bad | truncated, corrupt or blank images; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
-| `notice` | worth knowing | lossy compression; a format voxel cannot read; images that do not form one ordered series; images missing from the `DICOMDIR` |
+| `notice` | worth knowing | lossy compression; a format Trasluz cannot read; images that do not form one ordered series; images missing from the `DICOMDIR` |
 | `info` | normal | identical duplicates; tilted scanner; reports among the images; blank slices at the ends |
 
 | `verdict_code` | |
@@ -203,7 +205,7 @@ worst one:
 | `notice` | usable, with notices only |
 | `problem` | usable, with defects |
 | `unusable` | nothing opens, because the copy is bad |
-| `unchecked` | nothing opens, but the reason may be voxel and not the copy |
+| `unchecked` | nothing opens, but the reason may be Trasluz and not the copy |
 | `no_studies` | nothing here looks like a study; the report says only that |
 
 - An image that opens may still not be intact: DICOM has no checksum. The
@@ -245,10 +247,10 @@ paths and UIDs as they are: these may repeat the name. Thumbnails are rendered f
 
 ## MCP server (AI agents)
 
-`voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]`
+`trasluz mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]`
 runs a headless, read-only Model Context Protocol server over stdio using
 newline-delimited JSON-RPC 2.0. It uses `serde_json` only, no network, and no
-extra crates. `VOXEL_MCP_MAX_VOLUME_MB` and `VOXEL_MCP_MAX_CACHE_MB` set budget
+extra crates. `TRASLUZ_MCP_MAX_VOLUME_MB` and `TRASLUZ_MCP_MAX_CACHE_MB` set budget
 defaults.
 
 Supported methods: `initialize` (versions `2025-11-25`, `2025-06-18`,
@@ -338,7 +340,7 @@ rest.
 |---|---|---|
 | `list_series` | `directory?`, `recursive?`, `limit?`/`page_size?`, `offset?`/`page?`, `detail?` | Compact JSON `{directory, series:[...], total, offset, limit, has_more, next_offset, skipped_count}`. Series entries include `uid,directory,modality,rows,cols,slices,spacing_mm,warnings`, allow-listed `body_part`, `study_uid`, `b_value`/`diffusion_b_value`, `diffusion_gradient_orientation`/`diffusion_gradient`; descriptions are omitted unless `--show-free-text`. `detail=true` adds `skipped`. Metadata only; never decodes pixels |
 | `list_studies` | `directory?`, `recursive?` (default true), `limit?` (default 50), `offset?`/`page?`, `page_size?`, `detail?` | Paginated JSON grouped by `study_uid` with allow-listed `body_part` and `series` entries carrying `uid`, `directory`, `modality`, dimensions/spacing, b-value/gradient. Descriptions are omitted unless `--show-free-text`; default skips from the same safe policy. `detail=true` adds warnings and skipped entries |
-| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`es` default or `en`) | Same check and JSON schema as `voxel doctor`, plus `html_report` (the self-contained HTML string). Decodes every image. If the input cannot be checked, the error says why in the chosen language, without paths. Uses the same privacy allow-list and never emits patient identity values |
+| `doctor` | `directory?` (folder or relative `.zip` path/opaque directory id, default `.`), `lang?` (`es` default or `en`) | Same check and JSON schema as `trasluz doctor`, plus `html_report` (the self-contained HTML string). Decodes every image. If the input cannot be checked, the error says why in the chosen language, without paths. Uses the same privacy allow-list and never emits patient identity values |
 | `render_slice` | `directory?`, `series_uid`, `plane` (`axial`/`coronal`/`sagittal`), `index`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale or RGB PNG `image` content plus compact JSON text (`detail=true` for verbose mapping/formulas). Color renders set `color=true`, `measurable=false`, `photometric_interpretation`, and `geometry_available`; geometry-less color series are viewable slice by slice on the axial plane only |
 | `render_mip` | `directory?`, `series_uid`, `plane`, `window?`, `max_size?`, `crop?`, `zoom?`, `detail?` | Grayscale PNG `image` content plus compact JSON text (`index` is `null`); refused for color images as a gray-only operation |
 | `probe_voxel` | `directory?`, `series_uid`, native `x`,`y`,`z` **or** rendered-image `x`/`y` (or `column`/`row`) with render reference (`plane`,`index`,`size`, optional `max_size`/`crop`/`zoom`), `detail?` | JSON `{value, patient_mm, voxel:{x,y,z}, voxel_xyz:[x,y,z]}` in rescaled units/LPS mm (plus `warnings` when non-empty); image coordinates map through render geometry to nearest native voxel. Color probes return RGB channel arrays (`channels`, aliases, and `value`) and report `patient_mm` only when geometry exists |
@@ -446,7 +448,7 @@ no authentication/TLS. It has no write tool.
   samples per frame (8192 x 8192 in grayscale), 2,048 functional-group
   elements and 256 sequences per item, 16 nested sequence items, 256
   dimension indices, and configurable
-  decoded-memory budget (default 2 GiB via `VOXEL_DECODE_MEMORY_MB` and
+  decoded-memory budget (default 2 GiB via `TRASLUZ_DECODE_MEMORY_MB` and
   aliases, also `parse_dicom_with_memory_limit`). Color
   RGB channels are bounded by the same memory budget. Deflated files are read
   in pieces: whatever they expand to, only the image takes memory. Compact
@@ -563,10 +565,10 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   zero-height frames are unsupported; JPEG-LS nonzero DRI, color transforms
   (`mrfx`), mapping/palette LSE types, point transform, and DNL frames are
   unsupported. `slice`/`probe` and the MCP tools refuse a whole file when the
-  structure of one of its frames is broken; `voxel doctor` reads the others.
+  structure of one of its frames is broken; `trasluz doctor` reads the others.
   Burned-in text in color/ultrasound/secondary-capture pixels is possible and
   is never interpreted or redacted.
-- **DICOM structure:** `voxel doctor` reads `DICOMDIR` indexes to audit missing
+- **DICOM structure:** `trasluz doctor` reads `DICOMDIR` indexes to audit missing
   and unreferenced files, but `series`/`slice`/`mip`/`probe` still do not use
   `DICOMDIR` for selection (`DICOMDIR` is reported skipped by flat scans). The
   doctor's folder/ZIP input is recursive and link-safe; selected-series loading

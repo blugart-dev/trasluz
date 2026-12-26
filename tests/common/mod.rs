@@ -695,7 +695,7 @@ impl TempDir {
     pub fn new(label: &str) -> Self {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
-            "voxel-tests-{}-{}-{}",
+            "trasluz-tests-{}-{}-{}",
             std::process::id(),
             id,
             label

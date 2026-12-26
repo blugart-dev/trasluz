@@ -1,10 +1,10 @@
-"""Differential test of every code-block style combination, voxel against OpenJPEG.
+"""Differential test of every code-block style combination, Trasluz against OpenJPEG.
 
 Usage: python tools/oracle/j2k_styles.py [seed] [count]
 
 Pillow cannot ask OpenJPEG for bypass, reset, termination, vertically causal,
 predictable termination or segmentation symbols, so this file carries its own
-tier-1 encoder, written from T.800 Annexes C and D and not from voxel's code.
+tier-1 encoder, written from T.800 Annexes C and D and not from Trasluz's code.
 OpenJPEG decodes every stream too: it, not this encoder, is the reference.
 """
 import collections
@@ -16,7 +16,7 @@ import tempfile
 
 import numpy as np
 
-from common import LOSSLESS, dicom, openjpeg_decode, segment, voxel_decode
+from common import LOSSLESS, dicom, openjpeg_decode, segment, trasluz_decode
 
 # T.800 table C.2: Qe, next MPS, next LPS, switch.
 STATES = [
@@ -389,14 +389,14 @@ def main():
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 640
     rng = random.Random(seed)
     stats, bad, cases = collections.Counter(), [], []
-    with tempfile.TemporaryDirectory(prefix="voxel-j2k-") as work:
+    with tempfile.TemporaryDirectory(prefix="trasluz-j2k-") as work:
         for index in range(count):
             stream, rows, cols, bits, image, text = build(rng, index % 64)
             path = os.path.join(work, "%d.dcm" % index)
             with open(path, "wb") as out:
                 out.write(dicom(stream, rows, cols, 1, bits, False, LOSSLESS))
             cases.append((path, openjpeg_decode(stream, False, bits), image, text))
-        results = voxel_decode([case[0] for case in cases])
+        results = trasluz_decode([case[0] for case in cases])
     for (_, reference, image, text), (status, got) in zip(cases, results):
         if reference is None:
             stats["OpenJPEG refuses (encoder fault)"] += 1
@@ -406,7 +406,7 @@ def main():
             stats["OpenJPEG differs from source (encoder fault)"] += 1
             bad.append("OpenJPEG != source | " + text)
         if got is None:
-            stats["voxel refuses"] += 1
+            stats["Trasluz refuses"] += 1
             bad.append("%s | %s" % (status, text))
         elif not np.array_equal(got, reference):
             stats["WRONG"] += 1

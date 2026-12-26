@@ -1,6 +1,6 @@
-"""Run `voxel doctor` over folders of public studies and summarise the verdicts.
+"""Run `trasluz doctor` over folders of public studies and summarise the verdicts.
 
-Usage: python tools/oracle/doctor_public.py VOXEL_EXE FOLDER...
+Usage: python tools/oracle/doctor_public.py TRASLUZ_EXE FOLDER...
 Every direct subfolder of each FOLDER is one study copy. The studies are
 healthy, so any verdict other than "no problems" needs an explanation.
 """

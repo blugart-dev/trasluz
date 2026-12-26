@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, voxel};
+use common::cli::{dir_arg, trasluz};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -32,7 +32,7 @@ fn run_doctor(path: &Path, extra: &[&str]) -> (Value, String, String) {
     args.extend(extra.iter().map(|arg| s(arg)));
     args.push(s("--out"));
     args.push(dir_arg(&report));
-    let output = voxel(&args);
+    let output = trasluz(&args);
     assert!(
         output.status.success(),
         "stderr: {}",

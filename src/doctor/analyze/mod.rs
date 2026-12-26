@@ -639,7 +639,7 @@ pub(crate) fn analyze_media(
     let disclaimers = disclaimers(lang, privacy.show_free_text);
     let index_count = |of: fn(&super::DicomDirReport) -> usize| index.report.as_ref().map_or(0, of);
     DoctorReport {
-        tool: "voxel-doctor".to_string(),
+        tool: "trasluz-doctor".to_string(),
         schema_version: 2,
         uids_replaced: !privacy.show_uids,
         language: lang.code().to_string(),

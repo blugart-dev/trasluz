@@ -1,6 +1,6 @@
-"""Peak memory of voxel with small files that expand to a lot.
+"""Peak memory of Trasluz with small files that expand to a lot.
 
-Usage: python tools/oracle/inflate_bombs.py WORK_FOLDER VOXEL_EXE [CASE...]
+Usage: python tools/oracle/inflate_bombs.py WORK_FOLDER TRASLUZ_EXE [CASE...]
        python tools/oracle/inflate_bombs.py WORK_FOLDER --list
 Writes the cases once to WORK_FOLDER (synthetic, a few MB each) and runs every
 command on them. Needs only Python. Peak memory is measured on Windows only.
@@ -344,7 +344,7 @@ def main():
     names = sys.argv[3:] or [*FOLDERS, *ZIPS]
     if sys.argv[2] == "--list":
         return print(*names)
-    voxel = str(pathlib.Path(sys.argv[2]).resolve())
+    trasluz = str(pathlib.Path(sys.argv[2]).resolve())
     work.mkdir(parents=True, exist_ok=True)
     for name in names:
         path = make(work, name)
@@ -352,7 +352,7 @@ def main():
         size = sum(file.stat().st_size for file in files)
         print(f"{name}: {len(files)} file(s), {size / 1e6:.2f} MB", flush=True)
         for args in commands(work, path):
-            code, seconds, peak, out, err = run([voxel, *args])
+            code, seconds, peak, out, err = run([trasluz,*args])
             if args[0] == "doctor" and code == 0:
                 out = pathlib.Path(args[-1]).read_bytes()
             print(f"  {args[0]:18} {peak:6.0f} MB {seconds:6.1f} s  "
@@ -360,7 +360,7 @@ def main():
         for tool, messages in mcp_calls(path):
             lines = "".join(
                 json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages)
-            code, seconds, peak, out, _ = run([voxel, "mcp", str(work)], lines.encode())
+            code, seconds, peak, out, _ = run([trasluz,"mcp", str(work)], lines.encode())
             result = json.loads(out.splitlines()[-1])
             failed = "error" in result or result["result"].get("isError")
             print(f"  mcp {tool:14} {peak:6.0f} MB {seconds:6.1f} s  "

@@ -6,8 +6,8 @@ mod common;
 use common::color::{ColorSpec, Stored, picture};
 use common::*;
 use serde_json::{Value, json};
-use voxel::dicom::parse_dicom;
-use voxel::error::Error;
+use trasluz::dicom::parse_dicom;
+use trasluz::error::Error;
 
 const UID: &str = "1.2.3.800.1";
 
@@ -41,7 +41,7 @@ fn cine(names: &[&str]) -> (ColorSpec, Vec<Vec<u8>>) {
 
 fn run(args: &[&str]) -> Result<Vec<u8>, String> {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-    let output = cli::voxel(&args);
+    let output = cli::trasluz(&args);
     if output.status.success() {
         Ok(output.stdout)
     } else {

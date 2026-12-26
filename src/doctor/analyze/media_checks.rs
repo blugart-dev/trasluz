@@ -375,10 +375,10 @@ pub(super) fn listing_issues(
             Severity::Notice,
             match lang {
                 Language::Es => format!(
-                    "El ZIP usa una compresión que voxel no sabe leer ({method}). Descomprímalo y arrastre la carpeta."
+                    "El ZIP usa una compresión que Trasluz no sabe leer ({method}). Descomprímalo y arrastre la carpeta."
                 ),
                 Language::En => format!(
-                    "The ZIP uses a compression voxel cannot read ({method}). Extract it and drop the folder."
+                    "The ZIP uses a compression Trasluz cannot read ({method}). Extract it and drop the folder."
                 ),
             },
         ));

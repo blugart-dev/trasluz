@@ -2,8 +2,8 @@ mod common;
 
 use common::doctor::deflate_stored;
 use common::*;
-use voxel::dicom::{TransferSyntax, parse_dicom, parse_dicom_with_memory_limit};
-use voxel::error::Error;
+use trasluz::dicom::{TransferSyntax, parse_dicom, parse_dicom_with_memory_limit};
+use trasluz::error::Error;
 
 const TS_EXPLICIT_BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
 const TS_DEFLATED_EXPLICIT_LE: &str = "1.2.840.10008.1.2.1.99";
@@ -333,5 +333,5 @@ fn a_deflated_series_after_a_sequence_without_length_is_found() {
     dir.write("IM0", &file);
     let path = dir.path().to_str().unwrap();
     let args = ["probe", path, "--series", "1.2.3.503", "--voxel", "0,1,0"];
-    voxel::cli::run(&args.map(Into::into)).expect("the series");
+    trasluz::cli::run(&args.map(Into::into)).expect("the series");
 }

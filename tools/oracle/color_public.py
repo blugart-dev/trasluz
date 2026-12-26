@@ -1,4 +1,4 @@
-"""Compare voxel with other decoders on the compressed colour files of pydicom.
+"""Compare Trasluz with other decoders on the compressed colour files of pydicom.
 
 Usage: python tools/oracle/color_public.py [folder ...]
 
@@ -15,7 +15,7 @@ import pydicom
 from pydicom.encaps import generate_frames
 
 from color_streams import SYNTAX, adobe, charls, color_dicom, libjpeg, split, without_app
-from common import voxel_decode
+from common import trasluz_decode
 
 import imagecodecs
 
@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory() as folder:
         copies.append(os.path.join(folder, "%d.dcm" % index))
         with open(path, "rb") as source, open(copies[-1], "wb") as out:
             out.write(source.read())
-    refused = compare(found, voxel_decode(copies))
+    refused = compare(found, trasluz_decode(copies))
     print("-- the same pixels under a complete header")
     copies = []
     for index, path in enumerate(refused):
@@ -104,6 +104,6 @@ with tempfile.TemporaryDirectory() as folder:
         with open(copies[-1], "wb") as out:
             out.write(color_dicom(frames, data.Rows, data.Columns, syntax,
                                   data.PhotometricInterpretation))
-    compare(refused, voxel_decode(copies))
+    compare(refused, trasluz_decode(copies))
 print("%d files, %d different" % (len(found), wrong))
 sys.exit(bool(wrong))

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn decode(path: &str) -> String {
     let result = std::panic::catch_unwind(|| -> Result<Vec<u8>, String> {
         let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
-        let image = voxel::dicom::parse_dicom(&bytes).map_err(|err| err.to_string())?;
+        let image = trasluz::dicom::parse_dicom(&bytes).map_err(|err| err.to_string())?;
         Ok(image
             .frames
             .iter()

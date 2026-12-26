@@ -153,7 +153,7 @@ fn report_folder(lang: Language) -> Option<PathBuf> {
             .or_else(|| home(".local/share"))
     };
     base.filter(|base| base.is_absolute())
-        .map(|base| base.join("voxel").join(lang.pick("informes", "reports")))
+        .map(|base| base.join("trasluz").join(lang.pick("informes", "reports")))
 }
 
 /// Options for a file only its owner can read; reports show the patient.
@@ -222,7 +222,7 @@ fn save_report(input: &Path, lang: Language, html: &str) -> io::Result<PathBuf> 
     // Others may write in the temporary folder: only a folder that did not
     // exist, with a name nobody can guess, is sure to be ours.
     let number = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
-    let folder = std::env::temp_dir().join(format!("voxel-{number:016x}"));
+    let folder = std::env::temp_dir().join(format!("trasluz-{number:016x}"));
     if is_on_copy(&folder, input)? {
         return Err(ErrorKind::PermissionDenied.into());
     }
@@ -270,7 +270,7 @@ fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
     ));
 }
 
-/// `voxel doctor <path> [options]`.
+/// `trasluz doctor <path> [options]`.
 pub(super) fn command(args: &[OsString]) -> Result<(), Error> {
     let lang = asked_language(args);
     let Some((input, rest)) = args
@@ -279,8 +279,8 @@ pub(super) fn command(args: &[OsString]) -> Result<(), Error> {
     else {
         return Err(say(
             lang,
-            "Diga qué quiere comprobar: voxel doctor <carpeta, disco o ZIP>",
-            "Say what to check: voxel doctor <folder, disc or ZIP> --lang en",
+            "Diga qué quiere comprobar: trasluz doctor <carpeta, disco o ZIP>",
+            "Say what to check: trasluz doctor <folder, disc or ZIP> --lang en",
         ));
     };
     let options = parse_options(rest)?;
@@ -338,7 +338,7 @@ pub fn started_by_hand(args: &[OsString]) -> bool {
 }
 
 fn open_in_browser(path: &Path) -> bool {
-    if std::env::var_os("VOXEL_NO_BROWSER").is_some_and(|value| !value.is_empty()) {
+    if std::env::var_os("TRASLUZ_NO_BROWSER").is_some_and(|value| !value.is_empty()) {
         return true;
     }
     // Full paths, so that nothing next to the study is run instead.
@@ -392,7 +392,9 @@ fn dropped_path(lang: Language, paths: &[OsString]) -> Result<PathBuf, Error> {
 fn ask_for_copies(options: &Options) -> Result<(), Error> {
     let lang = options.lang;
     tell(lang.pick(
-        "Este programa comprueba la copia de una prueba médica (TAC, resonancia,
+        "Trasluz: compruebe sus imágenes médicas. No es un dispositivo médico.
+
+Este programa comprueba la copia de una prueba médica (TAC, resonancia,
 radiografía…) que le dieron en un disco, una carpeta o un ZIP.
 
 Cómo se usa:
@@ -400,7 +402,9 @@ Cómo se usa:
   - O, la próxima vez, suéltelo encima del icono del programa.
 
 No cambia nada en la copia ni envía nada por internet.",
-        "This program checks the copy of a medical imaging study (CT, MRI, X-ray…)
+        "Trasluz: check your medical images. Not a medical device.
+
+This program checks the copy of a medical imaging study (CT, MRI, X-ray…)
 you were given on a disc, in a folder or as a ZIP.
 
 How to use it:
@@ -432,7 +436,7 @@ It changes nothing in the copy and sends nothing over the internet.",
     }
 }
 
-/// `voxel` alone or with something dropped on it.
+/// `trasluz` alone or with something dropped on it.
 pub(super) fn by_hand(args: &[OsString]) -> Result<(), Error> {
     let first_option = args
         .iter()

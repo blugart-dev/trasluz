@@ -2,9 +2,9 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
-use voxel::dicom::{PhotometricInterpretation, parse_dicom};
-use voxel::render::{Plane, Window, render_slice};
-use voxel::volume::assemble_series;
+use trasluz::dicom::{PhotometricInterpretation, parse_dicom};
+use trasluz::render::{Plane, Window, render_slice};
+use trasluz::volume::assemble_series;
 
 const TAG_PHOTOMETRIC: Tag = (0x0028, 0x0004);
 const TAG_PLANAR: Tag = (0x0028, 0x0006);
@@ -268,7 +268,7 @@ fn color_series_renders_color_png_probes_channels_and_refuses_mip() {
 
     let out = dir.path().join("slice.png");
     let mip_out = dir.path().join("mip.png");
-    let output = cli::voxel(&[
+    let output = cli::trasluz(&[
         "slice".to_string(),
         cli::dir_arg(dir.path()),
         "--series".to_string(),
@@ -291,7 +291,7 @@ fn color_series_renders_color_png_probes_channels_and_refuses_mip() {
     assert_eq!((width, height), (2, 1));
     assert_eq!(pixels, vec![0, 0, 255, 255, 255, 0]);
 
-    let probe = cli::voxel(&[
+    let probe = cli::trasluz(&[
         "probe".to_string(),
         cli::dir_arg(dir.path()),
         "--series".to_string(),
@@ -310,7 +310,7 @@ fn color_series_renders_color_png_probes_channels_and_refuses_mip() {
     assert_eq!(probe["geometry_available"], json!(false));
     assert!(probe.get("patient_mm").is_none());
 
-    let mip = cli::voxel(&[
+    let mip = cli::trasluz(&[
         "mip".to_string(),
         cli::dir_arg(dir.path()),
         "--series".to_string(),

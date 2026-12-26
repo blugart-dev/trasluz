@@ -1,6 +1,6 @@
-"""How much lost data does `voxel doctor` notice?
+"""How much lost data does `trasluz doctor` notice?
 
-Usage: python tools/oracle/doctor_damage.py VOXEL_EXE WORK_FOLDER SEED FOLDER...
+Usage: python tools/oracle/doctor_damage.py TRASLUZ_EXE WORK_FOLDER SEED FOLDER...
 Every direct subfolder of each FOLDER is one healthy study. For each one, a
 copy is made in WORK_FOLDER (a new folder, removed at the end) where a single
 image has lost a disc sector of 2048 bytes, or everything after one, and the

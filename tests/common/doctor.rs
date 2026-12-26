@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::cli::{dir_arg, voxel};
+use super::cli::{dir_arg, trasluz};
 use super::*;
 
 pub const TAG_STUDY_UID: Tag = (0x0020, 0x000D);
@@ -176,13 +176,13 @@ pub fn zip_packed(entries: &[PackedEntry]) -> Vec<u8> {
     local
 }
 
-/// The report of `voxel doctor`, with more arguments.
+/// The report of `trasluz doctor`, with more arguments.
 pub fn doctor_with(path: &Path, extra: &[&str]) -> Value {
     let report = path.with_extension("report.html");
     let mut args = vec!["doctor".to_string(), dir_arg(path)];
     args.extend(extra.iter().map(|arg| arg.to_string()));
     args.extend(["--out".to_string(), dir_arg(&report)]);
-    let output = voxel(&args);
+    let output = trasluz(&args);
     let _ = std::fs::remove_file(&report);
     assert!(
         output.status.success(),

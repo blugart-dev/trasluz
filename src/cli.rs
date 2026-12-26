@@ -15,14 +15,16 @@ use crate::volume::{
     SeriesSummary, SkippedEntry, Volume, load_selected_series_metadata, scan_series_metadata,
 };
 
-const USAGE: &str = "usage:
-  voxel <folder, disc or ZIP>    check a study and open the report
-  voxel series <dir>
-  voxel slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
-  voxel mip <dir> --series UID --plane P --window C,W --out f.png
-  voxel probe <dir> --series UID --voxel x,y,z
-  voxel doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
-  voxel mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]";
+const USAGE: &str = "Trasluz: check your medical images. Not a medical device.
+
+usage:
+  trasluz <folder, disc or ZIP>    check a study and open the report
+  trasluz series <dir>
+  trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
+  trasluz mip <dir> --series UID --plane P --window C,W --out f.png
+  trasluz probe <dir> --series UID --voxel x,y,z
+  trasluz doctor <folder, disc or ZIP> [--lang es|en] [--out report.html] [--json-out report.json] [--show-free-text]
+  trasluz mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]";
 
 mod doctor;
 
@@ -274,10 +276,12 @@ fn command_mcp(args: &[OsString]) -> Result<(), Error> {
             Err(_) => Ok(default),
         }
     };
-    let mut max_volume_mb =
-        env_positive("VOXEL_MCP_MAX_VOLUME_MB", crate::mcp::DEFAULT_MAX_VOLUME_MB)?;
+    let mut max_volume_mb = env_positive(
+        "TRASLUZ_MCP_MAX_VOLUME_MB",
+        crate::mcp::DEFAULT_MAX_VOLUME_MB,
+    )?;
     let mut max_cache_mb =
-        env_positive("VOXEL_MCP_MAX_CACHE_MB", crate::mcp::DEFAULT_MAX_CACHE_MB)?;
+        env_positive("TRASLUZ_MCP_MAX_CACHE_MB", crate::mcp::DEFAULT_MAX_CACHE_MB)?;
     let mut show_free_text = false;
     let mut index = 2usize;
     while index < args.len() {
@@ -371,7 +375,7 @@ fn is_command(text: &str) -> bool {
     )
 }
 
-/// Run the `voxel` CLI with arguments excluding the program name.
+/// Run the `trasluz` CLI with arguments excluding the program name.
 pub fn run(args: &[OsString]) -> Result<(), Error> {
     let Some(command_os) = args.first().filter(|_| !started_by_hand(args)) else {
         return doctor::by_hand(args);
@@ -414,7 +418,7 @@ pub fn run(args: &[OsString]) -> Result<(), Error> {
         }
         "doctor" => doctor::command(&args[1..]),
         "help" | "--help" | "-h" => write_stdout_line(USAGE),
-        "--version" | "-V" => write_stdout_line(concat!("voxel ", env!("CARGO_PKG_VERSION"))),
+        "--version" | "-V" => write_stdout_line(concat!("trasluz ", env!("CARGO_PKG_VERSION"))),
         "mcp" => command_mcp(args),
         other => Err(usage(format!("unknown command '{other}'\n{USAGE}"))),
     }

@@ -145,8 +145,8 @@ pub(crate) fn verdict(findings: &Findings<'_>) -> String {
             .to_string(),
         Status::Unchecked => lang
             .pick(
-                "Voxel no ha podido abrir las imágenes, pero puede que la copia esté bien.",
-                "Voxel could not open the images, but the copy may be fine.",
+                "Trasluz no ha podido abrir las imágenes, pero puede que la copia esté bien.",
+                "Trasluz could not open the images, but the copy may be fine.",
             )
             .to_string(),
     }
@@ -203,8 +203,8 @@ fn general_message(lang: Language, issue: &Issue) -> String {
             "they were saved with lossy compression.",
         ),
         "unsupported_compression" | "unsupported_image" => lang.pick(
-            "usan un formato que voxel no sabe leer; puede que estén bien.",
-            "they use a format voxel cannot read; they may be fine.",
+            "usan un formato que Trasluz no sabe leer; puede que estén bien.",
+            "they use a format Trasluz cannot read; they may be fine.",
         ),
         "unordered_series" => lang.pick(
             "los archivos se leen, pero no forman una serie ordenada.",

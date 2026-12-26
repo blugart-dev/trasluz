@@ -12,7 +12,8 @@ fn mcp_protocol_initialize_ping_errors_and_tools_list() {
     let initialized = session.initialize();
     assert_eq!(initialized["protocolVersion"], json!("2025-06-18"));
     assert!(initialized["capabilities"]["tools"].is_object());
-    assert_eq!(initialized["serverInfo"]["name"], json!("voxel"));
+    assert_eq!(initialized["serverInfo"]["name"], json!("trasluz"));
+    assert_eq!(initialized["serverInfo"]["title"], json!("Trasluz"));
     assert!(initialized["serverInfo"]["version"].as_str().is_some());
 
     // Unsupported requested version negotiates down to a supported version.

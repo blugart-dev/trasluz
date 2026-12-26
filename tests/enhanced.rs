@@ -7,7 +7,7 @@ use std::path::Path;
 use common::jpeg::{LosslessJpegSpec, encode_lossless_jpeg, jpeg_dicom_file};
 use common::*;
 use serde_json::{Value, json};
-use voxel::dicom::{TransferSyntax, parse_dicom};
+use trasluz::dicom::{TransferSyntax, parse_dicom};
 
 const TAG_FRAME_TYPE: Tag = (0x0008, 0x9007);
 const TAG_IMAGE_TYPE: Tag = (0x0008, 0x0008);
@@ -365,19 +365,19 @@ fn write_cli_specs(dir: &TempDir, specs: &[ImageSpec]) {
     }
 }
 
-fn cli_voxel(args: &[String]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_voxel"))
+fn cli_trasluz(args: &[String]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
         .output()
-        .expect("spawn voxel")
+        .expect("spawn trasluz")
 }
 
-fn cli_voxel_with_env(args: &[String], key: &str, value: &str) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_voxel"))
+fn cli_trasluz_with_env(args: &[String], key: &str, value: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
         .env(key, value)
         .output()
-        .expect("spawn voxel")
+        .expect("spawn trasluz")
 }
 
 fn dir_arg(path: &Path) -> String {
@@ -385,7 +385,7 @@ fn dir_arg(path: &Path) -> String {
 }
 
 fn probe_json(dir: &TempDir, uid: &str, voxel: &str) -> Value {
-    let output = cli_voxel(&[
+    let output = cli_trasluz(&[
         "probe".to_string(),
         dir_arg(dir.path()),
         "--series".to_string(),
@@ -402,7 +402,7 @@ fn probe_json(dir: &TempDir, uid: &str, voxel: &str) -> Value {
 }
 
 fn series_json(dir: &TempDir) -> Value {
-    let output = cli_voxel(&["series".to_string(), dir_arg(dir.path())]);
+    let output = cli_trasluz(&["series".to_string(), dir_arg(dir.path())]);
     assert!(
         output.status.success(),
         "series failed: {}",
@@ -570,7 +570,7 @@ fn enhanced_mr_multidimension_file_splits_into_selectable_volumes() {
     // Later slices carry the same slice-local pattern; probes work for
     // both slices because every split volume retains true geometry.
     for uid in &uids {
-        let output = cli_voxel(&[
+        let output = cli_trasluz(&[
             "slice".to_string(),
             dir_arg(dir.path()),
             "--series".to_string(),
@@ -1012,9 +1012,9 @@ fn enhanced_decode_memory_budget_is_configurable_and_rejects_oversized_files() {
         .collect();
     let dir = TempDir::new("enhanced_budget");
     dir.write("budget.dcm", &spec.build());
-    let output = cli_voxel_with_env(
+    let output = cli_trasluz_with_env(
         &["series".to_string(), dir_arg(dir.path())],
-        "VOXEL_DECODE_MEMORY_MB",
+        "TRASLUZ_DECODE_MEMORY_MB",
         "1",
     );
     assert!(
@@ -1467,9 +1467,9 @@ fn metadata_memory_budget_accounts_for_string_payloads() {
         .collect();
     let dir = TempDir::new("string_budget");
     dir.write("strings.dcm", &spec.build());
-    let output = cli_voxel_with_env(
+    let output = cli_trasluz_with_env(
         &["series".to_string(), dir_arg(dir.path())],
-        "VOXEL_DECODE_MEMORY_MB",
+        "TRASLUZ_DECODE_MEMORY_MB",
         "4",
     );
     assert!(

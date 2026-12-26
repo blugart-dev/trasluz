@@ -27,7 +27,7 @@ pub enum Error {
 }
 
 /// Ends the message of an error about a limit of this program.
-const LIMIT_NOTE: &str = " (a limit of voxel: the file may be fine)";
+const LIMIT_NOTE: &str = " (a limit of Trasluz: the file may be fine)";
 
 impl Error {
     /// The file asks for more than this program accepts, which says nothing

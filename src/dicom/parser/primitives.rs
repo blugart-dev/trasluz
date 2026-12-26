@@ -48,7 +48,7 @@ pub(super) fn ensure_decode_memory_budget(
         .ok_or_else(|| parse_error("decoded pixel memory requirement overflow"))?;
     if required > budget_bytes {
         return Err(Error::over_limit(format!(
-            "decoded pixel memory requirement {required} bytes for {what} exceeds the configured memory budget limit of {budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+            "decoded pixel memory requirement {required} bytes for {what} exceeds the configured memory budget limit of {budget_bytes} bytes; set TRASLUZ_DECODE_MEMORY_MB to adjust the limit"
         )));
     }
     Ok(())

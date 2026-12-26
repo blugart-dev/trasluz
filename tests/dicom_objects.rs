@@ -3,11 +3,11 @@ mod common;
 use std::ffi::OsStr;
 use std::io::Write;
 
-use common::cli::{out_arg, series_json, voxel_os};
+use common::cli::{out_arg, series_json, trasluz_os};
 use common::*;
 use serde_json::Value;
-use voxel::dicom::parse_dicom;
-use voxel::volume::scan_directory;
+use trasluz::dicom::parse_dicom;
+use trasluz::volume::scan_directory;
 
 const UID: &str = "1.2.826.0.1.3680043.8.498.1200.1";
 const TAG_WINDOW_CENTER: Tag = (0x0028, 0x1050);
@@ -119,7 +119,7 @@ fn private_sop_class_object_without_pixel_data_is_skipped_on_its_own() {
                 .to_lowercase()
                 .contains("image")
     );
-    let output = voxel_os(&[
+    let output = trasluz_os(&[
         OsStr::new("probe"),
         out_arg(dir.path()),
         OsStr::new("--series"),
@@ -172,7 +172,7 @@ fn non_image_object_sharing_series_uid_is_skipped_individually() {
         "no series-level skip expected: {skipped:?}"
     );
 
-    let output = voxel_os(&[
+    let output = trasluz_os(&[
         OsStr::new("probe"),
         out_arg(dir.path()),
         OsStr::new("--series"),

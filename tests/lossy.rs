@@ -6,7 +6,7 @@ use common::jpeg::jpeg_dicom_file;
 use common::jpeg_dct::*;
 use common::*;
 use serde_json::Value;
-use voxel::volume::{load_volume, scan_directory};
+use trasluz::volume::{load_volume, scan_directory};
 
 fn dct_slice_bytes(uid: &str, z: f64, value: u16, ts_uid: &str, precision: u8) -> Vec<u8> {
     let mut spec = ImageSpec::new(uid, 8, 8, Vec::new());
@@ -28,11 +28,11 @@ fn dct_slice_bytes(uid: &str, z: f64, value: u16, ts_uid: &str, precision: u8) -
     jpeg_dicom_file(&spec, ts_uid, &[], &[encoded.stream])
 }
 
-fn run_voxel(args: &[String]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_voxel"))
+fn run_trasluz(args: &[String]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
         .output()
-        .expect("run voxel")
+        .expect("run trasluz")
 }
 
 fn arg(value: impl std::fmt::Display) -> String {
@@ -97,7 +97,7 @@ fn lossy_syntaxes_add_warning_to_series_summary_and_volume() {
             volume.warnings
         );
 
-        let output = run_voxel(&[arg("series"), arg(dir.path().display())]);
+        let output = run_trasluz(&[arg("series"), arg(dir.path().display())]);
         assert!(
             output.status.success(),
             "stderr: {}",
@@ -116,7 +116,7 @@ fn lossy_syntaxes_add_warning_to_series_summary_and_volume() {
             "series warnings: {warnings:?}"
         );
         let out_png = dir.path().join("slice.png");
-        let slice = run_voxel(&[
+        let slice = run_trasluz(&[
             arg("slice"),
             arg(dir.path().display()),
             arg("--series"),

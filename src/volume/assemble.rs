@@ -446,7 +446,7 @@ pub(super) fn ensure_volume_memory_budget(volume: &Volume) -> Result<(), Error> 
     let budget = configured_decode_memory_budget()?;
     if required > budget {
         return Err(geometry_error(format!(
-            "volume decoded memory requirement {required} bytes exceeds the configured memory budget limit of {budget} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+            "volume decoded memory requirement {required} bytes exceeds the configured memory budget limit of {budget} bytes; set TRASLUZ_DECODE_MEMORY_MB to adjust the limit"
         )));
     }
     Ok(())

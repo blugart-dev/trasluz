@@ -1,20 +1,20 @@
-"""Differential test: random JPEG 2000 streams, voxel against OpenJPEG.
+"""Differential test: random JPEG 2000 streams, Trasluz against OpenJPEG.
 
 Usage: python tools/oracle/j2k_fuzz.py [seed] [count]
 Needs numpy and Pillow; build first with
   cargo build --offline --release --example decode_raw
 
 Exit code 1 when any lossless sample differs, any lossy sample differs by more
-than `allowance` says, or voxel refuses a stream OpenJPEG decodes. The allowance
+than `allowance` says, or Trasluz refuses a stream OpenJPEG decodes. The allowance
 is OpenJPEG's own error, as it rounds a constant. A failure in 15 or 16 bits can
-be told apart with a copy of voxel where `INV_K` in `dwt.rs` is
+be told apart with a copy of Trasluz where `INV_K` in `dwt.rs` is
 `1.625_732_4 / 2.0`: with it no difference was over 1 in any precision.
 
 Pillow's JPEG 2000 encoder sometimes corrupts its own memory while making the
 cases, and Python dies (0xC0000374 on Windows, exit code 127 in Git Bash).
-voxel runs in another process and is not involved. Nothing was compared then:
+Trasluz runs in another process and is not involved. Nothing was compared then:
 run the seed again. The encoder can also write garbage into a stream, as seen
-in images of a few pixels: voxel refuses more coding passes than bit-planes,
+in images of a few pixels: Trasluz refuses more coding passes than bit-planes,
 which OpenJPEG lets through. So a refused case is encoded again, and when the
 same input gives other bytes it is counted apart, as "encoder not repeatable".
 """
@@ -30,7 +30,7 @@ import tempfile
 import numpy as np
 from PIL import Image
 
-from common import LOSSLESS, LOSSY, dicom, openjpeg_decode, segment, segments, voxel_decode
+from common import LOSSLESS, LOSSY, dicom, openjpeg_decode, segment, segments, trasluz_decode
 
 
 def picture(rng, seed, rows, cols, samples, top):
@@ -194,7 +194,7 @@ def main():
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
     rng = random.Random(seed)
     stats, bad, cases = collections.Counter(), [], []
-    with tempfile.TemporaryDirectory(prefix="voxel-j2k-") as work:
+    with tempfile.TemporaryDirectory(prefix="trasluz-j2k-") as work:
         index = 0
         while len(cases) < count:
             index += 1
@@ -214,7 +214,7 @@ def main():
                 label, cols, rows, samples, bits, signed, options)
             again = (state, seed * 1_000_003 + index, stream)
             cases.append((path, reference, lossy, bits, label, text, again))
-        results = voxel_decode([case[0] for case in cases])
+        results = trasluz_decode([case[0] for case in cases])
     for (_, reference, lossy, bits, label, text, again), (status, got) in zip(cases, results):
         kind = "lossy" if lossy else "lossless"
         stats["cases: " + label] += 1
@@ -222,14 +222,14 @@ def main():
             stats["PANIC"] += 1
             bad.append("PANIC %s" % text)
         elif reference is None:
-            stats["OpenJPEG refuses, voxel " + ("decodes" if got is not None else "refuses")] += 1
+            stats["OpenJPEG refuses, Trasluz " + ("decodes" if got is not None else "refuses")] += 1
         elif got is None and label == "derived":
             # The rewrite may leave fewer bit-planes than were encoded.
             stats["derived: refused as inconsistent"] += 1
         elif got is None and not repeatable(*again):
-            stats["voxel refuses, encoder not repeatable"] += 1
+            stats["Trasluz refuses, encoder not repeatable"] += 1
         elif got is None:
-            stats["voxel refuses valid stream"] += 1
+            stats["Trasluz refuses valid stream"] += 1
             bad.append("%s | %s" % (status, text))
         elif got.size != reference.size:
             stats["SIZE"] += 1

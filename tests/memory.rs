@@ -11,9 +11,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use common::doctor::*;
 use common::pack::Packer;
 use common::*;
-use voxel::dicom::parse_dicom;
-use voxel::doctor::{DoctorOptions, DoctorReport, Language, diagnose_path, to_json};
-use voxel::volume::scan_directory;
+use trasluz::dicom::parse_dicom;
+use trasluz::doctor::{DoctorOptions, DoctorReport, Language, diagnose_path, to_json};
+use trasluz::volume::scan_directory;
 
 /// Counts the bytes in use, and the most there were at once.
 struct Counting;
@@ -243,7 +243,7 @@ fn a_deflated_file_takes_what_its_image_needs() {
             assert_eq!(raw, spec(0).samples, "{name}");
         } else {
             let reason = &scan.skipped[0].reason;
-            assert!(reason.contains("a limit of voxel"), "{name}: {reason}");
+            assert!(reason.contains("a limit of Trasluz"), "{name}: {reason}");
         }
 
         let report = within(ENOUGH, name, || check(dir.path()));
@@ -314,10 +314,10 @@ fn a_long_cine_is_read_frame_by_frame() {
     let args = |args: &[&str]| args.iter().map(Into::into).collect::<Vec<_>>();
     let path = dir.path().to_str().unwrap();
     within(ENOUGH, "series", || {
-        voxel::cli::run(&args(&["series", path])).unwrap()
+        trasluz::cli::run(&args(&["series", path])).unwrap()
     });
     within(ENOUGH, "probe", || {
-        voxel::cli::run(&args(&[
+        trasluz::cli::run(&args(&[
             "probe", path, "--series", UID, "--voxel", "5,0,63",
         ]))
         .unwrap()
@@ -327,7 +327,7 @@ fn a_long_cine_is_read_frame_by_frame() {
         &["mip", path, "--series", UID, "--plane", "axial"][..],
         &["--window", "127,255", "--out", out.to_str().unwrap()],
     ];
-    let error = within(ENOUGH, "mip", || voxel::cli::run(&args(&mip.concat())));
+    let error = within(ENOUGH, "mip", || trasluz::cli::run(&args(&mip.concat())));
     let error = error.unwrap_err().to_string();
     assert!(error.contains("not supported for color"), "{error}");
     let report = within(2 * ENOUGH, "doctor", || check(dir.path()));
@@ -366,7 +366,7 @@ fn what_is_kept_of_each_frame_is_limited() {
         dir.write(&format!("IM{number}"), &deflated(data));
     }
     let args = ["series", dir.path().to_str().unwrap()].map(Into::into);
-    within(300 * MB, "series", || voxel::cli::run(&args).unwrap());
+    within(300 * MB, "series", || trasluz::cli::run(&args).unwrap());
     within(300 * MB, "doctor", || check(dir.path()));
 }
 
@@ -407,12 +407,12 @@ fn the_texts_of_many_files_are_limited() {
     let broken = write("memory-broken-texts", true);
     let args = |dir: &TempDir| ["series", dir.path().to_str().unwrap()].map(Into::into);
     within(120 * MB, "series", || {
-        voxel::cli::run(&args(&fine)).unwrap()
+        trasluz::cli::run(&args(&fine)).unwrap()
     });
     let report = within(200 * MB, "doctor", || check(fine.path()));
     assert!(report.summary.open_image_count > 50);
     within(ENOUGH, "series, broken", || {
-        voxel::cli::run(&args(&broken)).unwrap()
+        trasluz::cli::run(&args(&broken)).unwrap()
     });
     let report = within(ENOUGH, "doctor, broken", || check(broken.path()));
     assert_eq!(report.summary.open_image_count, 0);

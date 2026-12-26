@@ -7,8 +7,8 @@ use common::doctor::*;
 use common::jpeg::*;
 use common::jpeg_ls::*;
 use common::*;
-use voxel::dicom::parse_dicom;
-use voxel::error::Error;
+use trasluz::dicom::parse_dicom;
+use trasluz::error::Error;
 
 const ROWS: usize = 24;
 const COLS: usize = 40;

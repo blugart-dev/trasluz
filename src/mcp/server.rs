@@ -132,8 +132,8 @@ impl McpServer {
                     "protocolVersion": negotiate_protocol_version(requested),
                     "capabilities": {"tools": {}},
                     "serverInfo": {
-                        "name": "voxel",
-                        "title": "voxel",
+                        "name": "trasluz",
+                        "title": "Trasluz",
                         "version": env!("CARGO_PKG_VERSION")
                     },
                     "instructions": "Read-only DICOM volume server. Images and metadata may contain burned-in patient text; use only public or properly de-identified studies unless the model provider runs locally."

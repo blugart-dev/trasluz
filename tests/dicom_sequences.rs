@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use voxel::dicom::{TransferSyntax, parse_dicom};
-use voxel::error::Error;
+use trasluz::dicom::{TransferSyntax, parse_dicom};
+use trasluz::error::Error;
 
 fn standard_spec(samples: Vec<i32>) -> ImageSpec {
     ImageSpec::new("1.2.826.0.1.3680043.8.498.100", 2, 2, samples)

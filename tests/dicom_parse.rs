@@ -1,9 +1,9 @@
 mod common;
 
 use common::*;
-use voxel::dicom::{TransferSyntax, parse_dicom};
-use voxel::error::Error;
-use voxel::volume::assemble_series;
+use trasluz::dicom::{TransferSyntax, parse_dicom};
+use trasluz::error::Error;
+use trasluz::volume::assemble_series;
 
 #[test]
 fn explicit_le_parses_metadata_and_pixels() {

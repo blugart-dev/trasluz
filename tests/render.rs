@@ -3,12 +3,12 @@ mod common;
 use std::io::Cursor;
 
 use common::*;
-use voxel::dicom::{DicomImage, parse_dicom};
-use voxel::error::Error;
-use voxel::render::{
+use trasluz::dicom::{DicomImage, parse_dicom};
+use trasluz::error::Error;
+use trasluz::render::{
     Plane, RenderedImage, Window, encode_png, render_mip, render_slice, write_png,
 };
-use voxel::volume::{Volume, assemble_series};
+use trasluz::volume::{Volume, assemble_series};
 
 const SERIES: &str = "1.2.826.0.1.3680043.8.498.300.1";
 

@@ -1,4 +1,4 @@
-"""Shared helpers: minimal DICOM writer, OpenJPEG (through Pillow) and voxel runners."""
+"""Shared helpers: minimal DICOM writer, OpenJPEG (through Pillow) and Trasluz runners."""
 import io
 import os
 import struct
@@ -75,7 +75,7 @@ def openjpeg_decode(codestream, signed=False, bits=8):
     return array.reshape(-1)
 
 
-def voxel_decode(paths):
+def trasluz_decode(paths):
     """Results in input order: ('OK', samples) or (reason, None)."""
     run = subprocess.run(
         [DECODER], input="\n".join(paths) + "\n", capture_output=True, text=True, timeout=300

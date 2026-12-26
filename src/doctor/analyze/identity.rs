@@ -79,7 +79,7 @@ fn normal_code(text: &str) -> Option<String> {
 enum Script {
     Latin,
     Other,
-    /// Written in a character set that voxel does not know.
+    /// Written in a character set that Trasluz does not know.
     Unknown,
 }
 

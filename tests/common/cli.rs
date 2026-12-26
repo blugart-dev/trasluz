@@ -4,26 +4,26 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-pub fn voxel(args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_voxel"))
+pub fn trasluz(args: &[String]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
         .output()
-        .expect("spawn voxel binary")
+        .expect("spawn trasluz binary")
 }
 
-pub fn voxel_with_env(args: &[String], key: &str, value: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_voxel"))
+pub fn trasluz_with_env(args: &[String], key: &str, value: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
         .env(key, value)
         .output()
-        .expect("spawn voxel binary")
+        .expect("spawn trasluz binary")
 }
 
-pub fn voxel_os(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_voxel"))
+pub fn trasluz_os(args: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
         .output()
-        .expect("spawn voxel binary")
+        .expect("spawn trasluz binary")
 }
 
 pub fn out_arg(path: &Path) -> &OsStr {
@@ -35,7 +35,7 @@ pub fn dir_arg(path: &Path) -> String {
 }
 
 pub fn series_json(dir: &Path) -> Value {
-    let output = voxel(&["series".to_string(), dir_arg(dir)]);
+    let output = trasluz(&["series".to_string(), dir_arg(dir)]);
     assert!(
         output.status.success(),
         "series failed: {}",

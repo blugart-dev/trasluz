@@ -1,7 +1,7 @@
 //! Files that do not follow the standard but that other programs read.
 //!
 //! Only for the study doctor: it must not call such a file damaged. The rest
-//! of voxel stays strict, as a wrong guess there would give wrong values.
+//! of Trasluz stays strict, as a wrong guess there would give wrong values.
 
 use super::api::parse_part10_fields;
 use super::primitives::{configured_decode_memory_budget, is_valid_vr};

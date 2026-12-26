@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, voxel};
+use common::cli::{dir_arg, trasluz};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -37,7 +37,7 @@ fn doctor(dir: &Path, extra: &[&str]) -> (Value, String, std::process::Output) {
     args.extend(extra.iter().map(|arg| s(arg)));
     args.push(s("--out"));
     args.push(dir_arg(&report_path));
-    let output = voxel(&args);
+    let output = trasluz(&args);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let json: Value = if output.status.success() {
         serde_json::from_str(&stdout).expect("doctor JSON")
@@ -269,7 +269,7 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
         request.to_lowercase().contains("corrupt") || request.to_lowercase().contains("truncated"),
         "{request}"
     );
-    // A format voxel cannot read is not the clinic's fault.
+    // A format Trasluz cannot read is not the clinic's fault.
     assert!(!request.to_lowercase().contains("jpeg 2000"), "{request}");
     assert!(
         !request.contains("DOE") && !request.contains("OTHER"),
@@ -345,7 +345,7 @@ fn doctor_defaults_to_spanish_and_accepts_show_free_text() {
     );
     dir.write("two.dcm", &image_bytes(&second));
     let report_path = dir.path().join("es-report.html");
-    let output = voxel(&[
+    let output = trasluz(&[
         s("doctor"),
         dir_arg(dir.path()),
         s("--out"),
@@ -383,7 +383,7 @@ fn doctor_defaults_to_spanish_and_accepts_show_free_text() {
     assert!(html.contains("lang=\"es\""));
     assert!(html.to_lowercase().contains("quemado") || html.to_lowercase().contains("texto"));
     // Invalid language is a usage error.
-    let bad = voxel(&[
+    let bad = trasluz(&[
         s("doctor"),
         dir_arg(dir.path()),
         s("--lang"),
@@ -569,7 +569,7 @@ fn doctor_reads_zip_in_memory_and_rejects_path_traversal() {
     ]);
     let zip_path = dir.write("disc.zip", &archive);
     let report_path = dir.path().join("zip-report.html");
-    let output = voxel(&[
+    let output = trasluz(&[
         s("doctor"),
         dir_arg(&zip_path),
         s("--lang"),
@@ -641,7 +641,7 @@ fn doctor_reports_dicomdir_missing_unreferenced_and_missing_geometry() {
         ]),
     );
     let report_path = dir.path().join("d-report.html");
-    let output = voxel(&[
+    let output = trasluz(&[
         s("doctor"),
         dir_arg(dir.path()),
         s("--lang"),
@@ -745,7 +745,7 @@ fn doctor_mcp_tool_matches_health_check_and_privacy() {
     );
     // Same check as CLI for the same directory.
     let report_path = root.path().join("mcp-cli.html");
-    let cli = voxel(&[
+    let cli = trasluz(&[
         s("doctor"),
         dir_arg(&root.path().join("mcpcases")),
         s("--lang"),

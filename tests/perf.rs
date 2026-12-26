@@ -5,16 +5,16 @@ use std::time::{Duration, Instant};
 
 use common::jpeg::{LosslessJpegSpec, encode_lossless_jpeg, jpeg_dicom_file};
 use common::*;
-use voxel::dicom::parse_dicom;
-use voxel::render::{Plane, Window, render_mip};
-use voxel::volume::assemble_series;
+use trasluz::dicom::parse_dicom;
+use trasluz::render::{Plane, Window, render_mip};
+use trasluz::volume::assemble_series;
 
 fn run_timed(binary: &str, args: &[String]) -> (Duration, std::process::Output) {
     let start = Instant::now();
     let output = Command::new(binary)
         .args(args)
         .output()
-        .expect("spawn voxel release binary");
+        .expect("spawn trasluz release binary");
     let elapsed = start.elapsed();
     (elapsed, output)
 }
@@ -70,7 +70,7 @@ fn measure_512x512x300_release() {
         generation.as_secs_f64()
     );
 
-    let binary = env!("CARGO_BIN_EXE_voxel");
+    let binary = env!("CARGO_BIN_EXE_trasluz");
     let dir_arg = dir.path().to_str().expect("UTF-8 temp path").to_string();
     let output_png = dir
         .path()
@@ -193,7 +193,7 @@ fn profile_512x512x133_ct_coronal_sagittal() {
         generation_start.elapsed().as_secs_f64()
     );
 
-    let binary = env!("CARGO_BIN_EXE_voxel");
+    let binary = env!("CARGO_BIN_EXE_trasluz");
     let dir_arg = dir.path().to_str().expect("UTF-8 temp path").to_string();
     let output_png = dir
         .path()

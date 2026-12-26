@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, voxel};
+use common::cli::{dir_arg, trasluz};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -54,7 +54,7 @@ fn write_series(dir: &TempDir, folder: &str, case: &Case<'_>, slices: impl Itera
 fn check(path: &Path, lang: &str) -> (Value, String) {
     let out = TempDir::new("doctor-report-out");
     let html_path = out.path().join("report.html");
-    let output = voxel(&[
+    let output = trasluz(&[
         "doctor".to_string(),
         dir_arg(path),
         "--lang".to_string(),
@@ -90,7 +90,7 @@ fn codes(json: &Value) -> Vec<String> {
 
 /// Runs a check that must fail and returns what it says.
 fn refusal(path: &Path, lang: &str) -> String {
-    let output = voxel(&[
+    let output = trasluz(&[
         "doctor".to_string(),
         dir_arg(path),
         "--lang".to_string(),

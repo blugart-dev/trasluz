@@ -1,4 +1,4 @@
-"""Compare voxel with libjpeg-turbo and CharLS on random colour streams.
+"""Compare Trasluz with libjpeg-turbo and CharLS on random colour streams.
 
 Usage: python tools/oracle/color_fuzz.py [seed] [cines] [mutations]
 
@@ -6,7 +6,7 @@ Needs `cargo build --release --example decode_raw`, numpy, Pillow and
 imagecodecs. Every file is a cine of one to four frames of the same size, each
 encoded in its own way, stored with or without offsets and in one or several
 fragments per frame. All pixels must be equal. Then the same streams are
-damaged: voxel may refuse them or not, but not panic.
+damaged: Trasluz may refuse them or not, but not panic.
 """
 import collections
 import os
@@ -19,7 +19,7 @@ import numpy as np
 
 from color_streams import (SYNTAX, adobe, as_sof1, charls, color_dicom, jpegls, libjpeg, lossless,
                            picture, pillow, separate_scans, without_app)
-from common import voxel_decode
+from common import trasluz_decode
 
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 cines = int(sys.argv[2]) if len(sys.argv) > 2 else 500
@@ -85,14 +85,14 @@ def frame(family, image, rows, cols):
 
 
 def check(folder, files):
-    """Runs voxel on [(bytes, label, pixels or None)] and prints what is wrong."""
+    """Runs Trasluz on [(bytes, label, pixels or None)] and prints what is wrong."""
     paths = []
     for index, (data, _, _) in enumerate(files):
         paths.append(os.path.join(folder, "%05d.dcm" % index))
         with open(paths[-1], "wb") as out:
             out.write(data)
     wrong, results = 0, collections.Counter()
-    for (_, label, pixels), (status, samples) in zip(files, voxel_decode(paths)):
+    for (_, label, pixels), (status, samples) in zip(files, trasluz_decode(paths)):
         results["OK" if status == "OK" else "panic" if "PANIC" in status else "refused"] += 1
         if pixels is None:
             bad = status == "PANIC"

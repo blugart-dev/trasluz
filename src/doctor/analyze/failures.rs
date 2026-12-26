@@ -149,16 +149,16 @@ impl FailedRecord {
             FailKind::Corrupt => lang.pick("Está dañado.", "It is corrupt."),
             FailKind::Unreadable => lang.pick("No se puede leer.", "It cannot be read."),
             FailKind::UnsupportedCompression => lang.pick(
-                "Voxel no sabe leer su compresión.",
-                "Voxel cannot read its compression.",
+                "Trasluz no sabe leer su compresión.",
+                "Trasluz cannot read its compression.",
             ),
             FailKind::Unsupported => lang.pick(
-                "Voxel no sabe leer este tipo de imagen.",
-                "Voxel cannot read this kind of image.",
+                "Trasluz no sabe leer este tipo de imagen.",
+                "Trasluz cannot read this kind of image.",
             ),
             FailKind::TooLarge => lang.pick(
-                "Es demasiado grande para voxel.",
-                "It is too large for voxel.",
+                "Es demasiado grande para Trasluz.",
+                "It is too large for Trasluz.",
             ),
             FailKind::NonImage => {
                 lang.pick("No contiene una imagen.", "It does not hold an image.")
@@ -228,12 +228,12 @@ pub(super) fn failure_issues(
         Severity::Notice,
         count(FailKind::TooLarge),
         (
-            "1 archivo es demasiado grande para que voxel lo compruebe; puede que esté bien.",
-            "{} archivos son demasiado grandes para que voxel los compruebe; puede que estén bien.",
+            "1 archivo es demasiado grande para que Trasluz lo compruebe; puede que esté bien.",
+            "{} archivos son demasiado grandes para que Trasluz los compruebe; puede que estén bien.",
         ),
         (
-            "1 file is too large for voxel to check; it may be fine.",
-            "{} files are too large for voxel to check; they may be fine.",
+            "1 file is too large for Trasluz to check; it may be fine.",
+            "{} files are too large for Trasluz to check; they may be fine.",
         ),
     );
     push(
@@ -241,12 +241,12 @@ pub(super) fn failure_issues(
         Severity::Notice,
         count(FailKind::Unsupported),
         (
-            "1 imagen usa un formato que voxel no sabe leer; puede que esté bien.",
-            "{} imágenes usan un formato que voxel no sabe leer; puede que estén bien.",
+            "1 imagen usa un formato que Trasluz no sabe leer; puede que esté bien.",
+            "{} imágenes usan un formato que Trasluz no sabe leer; puede que estén bien.",
         ),
         (
-            "1 image uses a format voxel cannot read; it may be fine.",
-            "{} images use a format voxel cannot read; they may be fine.",
+            "1 image uses a format Trasluz cannot read; it may be fine.",
+            "{} images use a format Trasluz cannot read; they may be fine.",
         ),
     );
     let names: BTreeSet<String> = failed
@@ -264,12 +264,12 @@ pub(super) fn failure_issues(
             lang,
             n,
             (
-                "1 imagen usa una compresión que voxel no sabe leer ({name}); puede que esté bien.",
-                "{} imágenes usan una compresión que voxel no sabe leer ({name}); puede que estén bien.",
+                "1 imagen usa una compresión que Trasluz no sabe leer ({name}); puede que esté bien.",
+                "{} imágenes usan una compresión que Trasluz no sabe leer ({name}); puede que estén bien.",
             ),
             (
-                "1 image uses a compression voxel cannot read ({name}); it may be fine.",
-                "{} images use a compression voxel cannot read ({name}); they may be fine.",
+                "1 image uses a compression Trasluz cannot read ({name}); it may be fine.",
+                "{} images use a compression Trasluz cannot read ({name}); they may be fine.",
             ),
         )
         .replace("{name}", &name);

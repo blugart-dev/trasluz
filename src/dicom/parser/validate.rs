@@ -402,7 +402,7 @@ pub(super) fn validate_image_fields(
         .ok_or_else(|| parse_error("decoded memory requirement overflow"))?;
     if required_bytes > memory_budget_bytes {
         return Err(Error::over_limit(format!(
-            "decoded pixel memory requirement {required_bytes} bytes for the declared frames exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+            "decoded pixel memory requirement {required_bytes} bytes for the declared frames exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set TRASLUZ_DECODE_MEMORY_MB to adjust the limit"
         )));
     }
     let signed = pixel_representation == 1;
@@ -659,7 +659,7 @@ pub(super) fn validate_image_fields(
             .ok_or_else(|| parse_error("mosaic memory requirement overflow"))?;
         if required > memory_budget_bytes {
             return Err(Error::over_limit(format!(
-                "decoded memory requirement {required} bytes for the mosaic exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set VOXEL_DECODE_MEMORY_MB to adjust the limit"
+                "decoded memory requirement {required} bytes for the mosaic exceeds the configured memory budget limit of {memory_budget_bytes} bytes; set TRASLUZ_DECODE_MEMORY_MB to adjust the limit"
             )));
         }
     }

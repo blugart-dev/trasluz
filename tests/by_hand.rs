@@ -22,9 +22,9 @@ fn study(dir: &TempDir) {
 
 /// Runs the program with its own user folder and `typed` as keyboard input.
 fn run(home: &TempDir, args: &[&str], typed: &str) -> (Output, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_voxel"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_trasluz"))
         .args(args)
-        .env("VOXEL_NO_BROWSER", "1")
+        .env("TRASLUZ_NO_BROWSER", "1")
         .env("LOCALAPPDATA", home.path())
         .env("XDG_DATA_HOME", home.path())
         .env("HOME", home.path())
@@ -70,6 +70,12 @@ fn a_dropped_folder_gets_a_report_in_the_user_folder() {
     assert!(output.stdout.is_empty());
     let reports = files_under(home.path());
     assert_eq!(reports.len(), 1, "{reports:?}");
+    let data = if cfg!(target_os = "macos") {
+        home.path().join("Library").join("Application Support")
+    } else {
+        home.path().to_path_buf()
+    };
+    assert!(reports[0].starts_with(data.join("trasluz")), "{reports:?}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -2,8 +2,8 @@ mod common;
 
 use common::cli::series_json;
 use common::*;
-use voxel::dicom::parse_dicom;
-use voxel::volume::{assemble_series, load_volume, scan_directory};
+use trasluz::dicom::parse_dicom;
+use trasluz::volume::{assemble_series, load_volume, scan_directory};
 
 const UID: &str = "1.2.826.0.1.3680043.8.498.1200.1";
 const TAG_TRIGGER_TIME: Tag = (0x0018, 0x1060);

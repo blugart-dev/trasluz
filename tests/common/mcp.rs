@@ -32,7 +32,7 @@ impl Session {
     }
 
     pub fn start_with_args(root: &Path, extra_args: &[&str]) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_voxel"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_trasluz"));
         command
             .arg("mcp")
             .arg(root)
@@ -40,7 +40,7 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn voxel mcp");
+        let mut child = command.spawn().expect("spawn trasluz mcp");
         let stdin = child.stdin.take().expect("child stdin");
         let stdout = child.stdout.take().expect("child stdout");
         Self {
@@ -100,7 +100,7 @@ impl Session {
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "voxel-mcp-tests", "version": "1.0.0"}
+                "clientInfo": {"name": "trasluz-mcp-tests", "version": "1.0.0"}
             }),
         );
         assert!(
@@ -129,7 +129,7 @@ impl Session {
 
     pub fn finish(mut self) -> ExitStatus {
         drop(self.stdin.take());
-        self.child.wait().expect("wait for voxel mcp")
+        self.child.wait().expect("wait for trasluz mcp")
     }
 }
 
