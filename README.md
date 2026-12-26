@@ -393,7 +393,8 @@ trasluz doctor D:\ copies/a copies/b.zip --csv checks.csv --json-out checks.json
   in the command from 1, and the same as with one, without previews. If it could not
   be checked, `copy` and `error`, with a `code` that is the same in every language and
   a `message`. Paths are not in it, as a folder may be called as a person.
-- The table has `copy`, `path` (**as it was written, with the names it has**),
+- The table has `copy`, `path` (**as it was written, with the names it has**, and a `'`
+  after each semicolon, so that a spreadsheet does not take the rest for a formula),
   `verdict`, `exit_code`, `studies`, `series`, `usable_series`, `images`,
   `open_images`, `defects`, `notices` (findings of each kind, wherever they are) and
   `error`. It is UTF-8, with commas, as RFC 4180 says.

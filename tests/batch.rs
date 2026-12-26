@@ -291,7 +291,7 @@ fn a_table_has_no_formulas() {
             "{piece} in {text}"
         );
     }
-    assert_eq!(table[2][1], "x;'=1+1;y");
+    assert_eq!(table[2][1], "x;'=1+1;'y");
 }
 
 /// The report hides the UIDs, so the number is what says which series of the

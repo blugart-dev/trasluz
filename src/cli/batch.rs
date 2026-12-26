@@ -70,21 +70,19 @@ fn field(text: &str) -> String {
 /// The path as it was given, if a spreadsheet would not take a part of it for a
 /// formula. One that begins as one leads to the same place with `./`. Many
 /// spreadsheets split a table by its semicolons or tabs, whatever its quotes:
-/// after one of those there is no way to write the same, so it has a mark, and
-/// `copy` says which one it was.
+/// after each of those there is a mark, and `copy` says which path it was.
 fn place(path: &Path) -> String {
+    let text = path.to_string_lossy();
     let mut out = String::new();
-    let mut before = None;
-    for ch in path.to_string_lossy().chars() {
-        if matches!(ch, '=' | '+' | '-' | '@') {
-            match before {
-                None => out.push_str("./"),
-                Some(';' | '\t' | '\n' | '\r') => out.push('\''),
-                Some(_) => {}
-            }
-        }
+    if text.starts_with(['=', '+', '-', '@']) {
+        out.push_str("./");
+    }
+    for ch in text.chars() {
         out.push(ch);
-        before = Some(ch);
+        // Whatever comes next: quotes and spaces do not stop a formula.
+        if matches!(ch, ';' | '\t' | '\n' | '\r') {
+            out.push('\'');
+        }
     }
     out
 }
@@ -250,6 +248,7 @@ mod tests {
         assert_eq!(field("a,\"b\"\n"), "\"a,\"\"b\"\"\n\"");
         assert_eq!(place(Path::new("-x")), "./-x");
         assert_eq!(place(Path::new("x-=")), "x-=");
-        assert_eq!(place(Path::new("a;=b;c\t@d,-e")), "a;'=b;c\t'@d,-e");
+        assert_eq!(place(Path::new("a;=b;c\t@d,-e")), "a;'=b;'c\t'@d,-e");
+        assert_eq!(field(&place(Path::new("x;\"=1;y"))), "\"x;'\"\"=1;'y\"");
     }
 }
