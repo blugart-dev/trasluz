@@ -6,14 +6,15 @@ use crate::dicom::{
     DicomImage, extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames,
 };
 use crate::error::{Error, SeriesProblem};
-use crate::limits::{KeptTally, shortened};
+use crate::limits::{KeptTally, PixelLimits, shortened};
 
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
 use super::directory::{
-    BoundedFileRead, Scope, collect_recursive_entries, compare_copies, is_link_like_metadata,
-    parallel_map, read_dicom_file_bounded, series_source_directory,
+    BoundedFileRead, Scope, compare_copies, parallel_map, read_dicom_file_bounded,
+    series_source_directory,
 };
+use super::folders::{Tree, is_link_like_metadata};
 use super::geometry::geometry_error;
 use super::{MAX_DICOM_FILE_BYTES, Volume, safe_skip_reason};
 
@@ -296,8 +297,12 @@ pub(super) fn load_selected_series_metadata_impl(
         }
     })?;
     let mut paths: Vec<(PathBuf, String)> = Vec::new();
+    let mut unreadable: Option<(String, String)> = None;
     if scope != Scope::Flat {
-        collect_recursive_entries(dir, dir, &mut paths, &mut Vec::new())?;
+        let tree = Tree::of(dir)?;
+        paths = tree.files;
+        let folder = tree.unreadable.into_iter().next();
+        unreadable = folder.map(|name| (name, "the folder could not be read".to_string()));
     }
     for entry in entries.filter(|_| scope == Scope::Flat) {
         let entry = entry.map_err(|err| {
@@ -321,7 +326,6 @@ pub(super) fn load_selected_series_metadata_impl(
     let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let mut non_image_problems: Vec<String> = Vec::new();
-    let mut unreadable: Option<(String, String)> = None;
     for outcome in outcomes {
         match outcome {
             SelectedFileOutcome::Other => {}
@@ -396,7 +400,7 @@ pub(super) fn load_selected_series_metadata_impl(
         .into_iter()
         .map(|(_, image)| image)
         .collect();
-    compare_copies(&paths, &mut images);
+    compare_copies(&paths, &mut images, &PixelLimits::new());
     let mut groups = assemble_series_groups(&images).map_err(|err| {
         let reason = if private_details {
             safe_skip_reason(&err.to_string())

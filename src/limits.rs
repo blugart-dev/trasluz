@@ -3,7 +3,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
-use crate::dicom::{DicomImage, DicomSummary};
+use crate::dicom::{
+    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DicomSummary, configured_decode_memory_budget,
+};
 use crate::error::Error;
 
 const MIB: usize = 1024 * 1024;
@@ -106,6 +108,59 @@ impl Tally {
     }
 }
 
+/// For the threads that read many files and decode all that is in them.
+pub(crate) struct PixelLimits {
+    reading: Gate,
+    budget: usize,
+    /// Pixels of nearly flat images decoded so far.
+    flat_bytes: Tally,
+}
+
+impl PixelLimits {
+    /// File contents held at once by all workers together.
+    const MAX_FILE_BYTES: usize = 256 * MIB;
+    /// Images that grow more than this when they are decoded are nearly flat.
+    const FLAT_RATIO: usize = 100;
+    /// Pixels of flat images that are decoded in one check. A study has few; a
+    /// small file made to waste time has thousands.
+    const MAX_FLAT_BYTES: usize = 2 * 1024 * MIB;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            reading: Gate::new(Self::MAX_FILE_BYTES),
+            budget: configured_decode_memory_budget().unwrap_or(DEFAULT_DECODE_MEMORY_BUDGET_BYTES),
+            flat_bytes: Tally::new(Self::MAX_FLAT_BYTES),
+        }
+    }
+
+    /// Waits until a file of `bytes` can be held.
+    pub(crate) fn enter(&self, bytes: usize) -> Permit<'_> {
+        self.reading.enter(bytes, self.budget)
+    }
+
+    /// Whether to decode an image that takes `stored` bytes in the copy.
+    pub(crate) fn admit(&self, image: &DicomImage, stored: usize) -> Result<(), Error> {
+        let channels = if image.is_color() { 3 } else { 1 };
+        let pixels = image
+            .rows
+            .saturating_mul(image.cols)
+            .saturating_mul(channels * 2)
+            .max(1)
+            .saturating_mul(image.number_of_frames.max(1));
+        self.admit_pixels(pixels, stored)
+    }
+
+    fn admit_pixels(&self, pixels: usize, stored: usize) -> Result<(), Error> {
+        if pixels / stored.max(1) <= Self::FLAT_RATIO || self.flat_bytes.add(pixels) {
+            return Ok(());
+        }
+        Err(Error::over_limit(format!(
+            "nearly flat images of over {} bytes in total are not decoded",
+            Self::MAX_FLAT_BYTES
+        )))
+    }
+}
+
 /// Limits what is kept, while a folder is read, of files that say far more
 /// than they hold, as only compressed ones can. The description of a real
 /// image is much smaller than its file.
@@ -204,6 +259,23 @@ mod tests {
             assert_eq!(summary.patient_name.unwrap_or_default().len(), name);
             assert_eq!(summary.image_type.len(), name);
         }
+    }
+
+    #[test]
+    fn only_so_many_flat_images_are_decoded() {
+        const LARGE: usize = 8192 * 8192 * 2;
+        let limits = PixelLimits::new();
+        let admitted = |stored: usize| {
+            (0..100)
+                .filter(|_| limits.admit_pixels(LARGE, stored).is_ok())
+                .count()
+        };
+        // Images with content, as many as there are.
+        assert_eq!(admitted(LARGE / 50), 100);
+        assert_eq!(admitted(150), PixelLimits::MAX_FLAT_BYTES / LARGE);
+        let error = limits.admit_pixels(LARGE, 150).unwrap_err();
+        assert!(error.is_over_limit());
+        assert_eq!(admitted(LARGE / 50), 100);
     }
 
     #[test]

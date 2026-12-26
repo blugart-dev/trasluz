@@ -7,27 +7,18 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::dicom::{
-    DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, Geometry, Irregularity, Reading,
-    configured_decode_memory_budget, decoded_digests, digest_of, irregularities, read_frames,
-    scan_dicom_summary, starts_with_data_set,
+    DicomImage, Geometry, Irregularity, Reading, decoded_digests, digest_of, irregularities,
+    read_frames, scan_dicom_summary, starts_with_data_set,
 };
 use crate::doctor::media::{MediaInput, ReadError};
 use crate::doctor::thumbnail::previews_of;
 use crate::doctor::{Language, Progress};
 use crate::error::Error;
-use crate::limits::{Gate, KeptTally, Tally};
+use crate::limits::{KeptTally, PixelLimits};
 
 use super::failures::{FailKind, FailedRecord, is_no_geometry_error};
 use super::files::has_dicom_extension;
 use super::lost::{Zeros, inspect};
-
-/// File contents held at once by all workers together.
-const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
-/// Images that grow more than this when they are decoded are nearly flat.
-const FLAT_RATIO: usize = 100;
-/// Pixels of flat images that are decoded in one check. A study has few; a
-/// small file made to waste time has thousands.
-const MAX_FLAT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 pub(super) enum Content {
     Image {
@@ -55,45 +46,9 @@ pub(super) struct Frames {
     pub(super) corrupt: Vec<usize>,
 }
 
-/// Pixels of all the frames of an image.
-fn pixel_bytes(image: &DicomImage) -> usize {
-    let channels = if image.is_color() { 3 } else { 1 };
-    image
-        .rows
-        .saturating_mul(image.cols)
-        .saturating_mul(channels * 2)
-        .max(1)
-        .saturating_mul(image.number_of_frames.max(1))
-}
-
 struct Limits {
-    reading: Gate,
-    budget: usize,
-    /// Pixels of nearly flat images decoded so far.
-    flat_bytes: Tally,
+    pixels: PixelLimits,
     kept: KeptTally,
-}
-
-impl Limits {
-    fn new() -> Self {
-        Self {
-            reading: Gate::new(MAX_FILE_BYTES),
-            budget: configured_decode_memory_budget().unwrap_or(DEFAULT_DECODE_MEMORY_BUDGET_BYTES),
-            flat_bytes: Tally::new(MAX_FLAT_BYTES),
-            kept: KeptTally::new(),
-        }
-    }
-
-    /// Whether to decode an image of `pixels` bytes that takes `stored` in
-    /// the copy.
-    fn admit(&self, pixels: usize, stored: usize) -> Result<(), Error> {
-        if pixels / stored.max(1) <= FLAT_RATIO || self.flat_bytes.add(pixels) {
-            return Ok(());
-        }
-        Err(Error::over_limit(format!(
-            "nearly flat images of over {MAX_FLAT_BYTES} bytes in total are not decoded"
-        )))
-    }
 }
 
 /// Decodes every frame, one at a time.
@@ -165,7 +120,7 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
         }
         return Content::Other(prefix);
     }
-    let _file_permit = limits.reading.enter(media.size(file), limits.budget);
+    let _file_permit = limits.pixels.enter(media.size(file));
     let bytes = match media.read_dicom(file) {
         Ok(bytes) => bytes,
         Err(ReadError::Damaged) => return failed(FailedRecord::of_kind(index, FailKind::Corrupt)),
@@ -173,7 +128,7 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
     };
     let decoded = parse_metadata(&bytes).and_then(|(image, reading)| {
         let stored = media.stored_size(file);
-        limits.admit(pixel_bytes(&image), stored)?;
+        limits.pixels.admit(&image, stored)?;
         limits.kept.admit(&image, stored)?;
         decode_all(&bytes, &image, reading).map(|frames| (image, reading, frames))
     });
@@ -216,7 +171,10 @@ pub(super) fn scan_files(
     lang: Language,
     progress: &Progress,
 ) -> Vec<(usize, Content)> {
-    let limits = Limits::new();
+    let limits = Limits {
+        pixels: PixelLimits::new(),
+        kept: KeptTally::new(),
+    };
     let scan = |position: usize| {
         let index = wanted[position];
         (index, scan_file(media, index, &limits))
@@ -230,14 +188,13 @@ pub(super) fn scan_files(
 /// Files with images that may be the same ones stored in another way: digests of
 /// their pixels as they are seen, for each file that gives them.
 pub(super) fn compare_pixels(media: &MediaInput, files: &[usize]) -> Vec<Option<PixelDigests>> {
-    let limits = Limits::new();
+    let limits = PixelLimits::new();
     let digests = |position: usize| {
         let file = &media.files[files[position]];
-        let _file_permit = limits.reading.enter(media.size(file), limits.budget);
+        let _file_permit = limits.enter(media.size(file));
         let bytes = media.read_dicom(file).ok()?;
         let (image, reading) = parse_metadata(&bytes).ok()?;
-        let pixels = pixel_bytes(&image);
-        limits.admit(pixels, media.stored_size(file)).ok()?;
+        limits.admit(&image, media.stored_size(file)).ok()?;
         decoded_digests(&bytes, reading).ok()
     };
     in_parallel(files.len(), digests, |_| {})
@@ -252,7 +209,7 @@ pub(super) fn previews(
     candidates: &[Vec<(usize, usize)>],
     max_side: usize,
 ) -> Vec<Option<String>> {
-    let limits = Limits::new();
+    let limits = PixelLimits::new();
     let mut found: Vec<Option<String>> = vec![None; candidates.len()];
     let most = candidates.iter().map(Vec::len).max().unwrap_or(0);
     for round in 0..most {
@@ -269,7 +226,7 @@ pub(super) fn previews(
         let make = |position: usize| {
             let (file, slices) = &wanted[position];
             let file = &media.files[*file];
-            let _file_permit = limits.reading.enter(media.size(file), limits.budget);
+            let _file_permit = limits.enter(media.size(file));
             let frames: Vec<usize> = slices.iter().map(|&(frame, _)| frame).collect();
             media
                 .read_dicom(file)
@@ -326,25 +283,4 @@ fn in_parallel<T: Send>(
     });
     results.sort_by_key(|(position, _)| *position);
     results.into_iter().map(|(_, result)| result).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_so_many_flat_images_are_decoded() {
-        const LARGE: usize = 8192 * 8192 * 2;
-        let limits = Limits::new();
-        let admitted = |stored: usize| {
-            (0..100)
-                .filter(|_| limits.admit(LARGE, stored).is_ok())
-                .count()
-        };
-        // Images with content, as many as there are.
-        assert_eq!(admitted(LARGE / 50), 100);
-        assert_eq!(admitted(150), MAX_FLAT_BYTES / LARGE);
-        assert!(limits.admit(LARGE, 150).unwrap_err().is_over_limit());
-        assert_eq!(admitted(LARGE / 50), 100);
-    }
 }

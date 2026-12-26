@@ -321,34 +321,43 @@ pub(super) fn take_detail_sequence(
         max_items: MAX_FRAMES,
         order: header.order,
     };
+    let is_regions = header.tag == TAG_ULTRASOUND_REGIONS;
+    let mut regions = Vec::new();
+    let mut first = None;
     let mut end = *pos;
-    let items = match parse_sequence_from_header(data, &mut end, header, ctx, read_item) {
-        Ok(items) => items,
+    // Items are not kept: there may be as many as the file has room for.
+    let read = parse_sequence_from_header(data, &mut end, header, ctx, |data, pos, end, ctx| {
+        let item = read_item(data, pos, end, ctx)?;
+        if !is_regions {
+            first.get_or_insert(item);
+        } else if regions.len() < MAX_REGIONS {
+            regions.extend(region_of(&item));
+        }
+        Ok(())
+    });
+    let count = match read {
+        Ok(items) => items.len(),
         Err(error) => {
-            let name = match header.tag {
-                TAG_ULTRASOUND_REGIONS => "SequenceOfUltrasoundRegions",
-                _ => "RadiopharmaceuticalInformationSequence",
+            let name = match is_regions {
+                true => "SequenceOfUltrasoundRegions",
+                false => "RadiopharmaceuticalInformationSequence",
             };
             fields.warnings.push(optional_warning(name, &error));
             return false;
         }
     };
     *pos = end;
-    if header.tag == TAG_ULTRASOUND_REGIONS {
-        fields.details.regions = items
-            .iter()
-            .take(MAX_REGIONS)
-            .filter_map(region_of)
-            .collect();
+    if is_regions {
+        fields.details.regions = regions;
         return true;
     }
     let pet = &mut fields.details.pet;
-    pet.doses = items.len();
-    if let Some(item) = items.first() {
-        pet.dose_bq = number_of(item, TAG_RADIONUCLIDE_TOTAL_DOSE);
-        pet.half_life_s = number_of(item, TAG_RADIONUCLIDE_HALF_LIFE);
-        pet.start_time = text_of(item, TAG_RADIOPHARMACEUTICAL_START_TIME);
-        pet.start_date_time = text_of(item, TAG_RADIOPHARMACEUTICAL_START_DATE_TIME);
+    pet.doses = count;
+    if let Some(item) = first {
+        pet.dose_bq = number_of(&item, TAG_RADIONUCLIDE_TOTAL_DOSE);
+        pet.half_life_s = number_of(&item, TAG_RADIONUCLIDE_HALF_LIFE);
+        pet.start_time = text_of(&item, TAG_RADIOPHARMACEUTICAL_START_TIME);
+        pet.start_date_time = text_of(&item, TAG_RADIOPHARMACEUTICAL_START_DATE_TIME);
     }
     true
 }
@@ -412,6 +421,19 @@ mod tests {
             assert_eq!(region.is_tissue, is_tissue);
             assert_eq!(region.pixel_mm, pixel_mm);
         }
+    }
+
+    #[test]
+    fn only_so_many_regions_are_kept() {
+        let corner = |tag| element(tag, b"UL", &1u32.to_le_bytes());
+        let region = item(&[
+            corner(TAG_REGION_MIN_X),
+            corner(TAG_REGION_MIN_Y),
+            corner(TAG_REGION_MAX_X),
+            corner(TAG_REGION_MAX_Y),
+        ]);
+        let fields = read(&element(TAG_ULTRASOUND_REGIONS, b"SQ", &region.repeat(500)));
+        assert_eq!(fields.details.regions.len(), MAX_REGIONS);
     }
 
     /// An image does not stop opening for what it says besides.

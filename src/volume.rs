@@ -16,6 +16,7 @@ mod candidates;
 mod color;
 mod copies;
 mod directory;
+mod folders;
 mod geometry;
 mod grouping;
 mod selected;
@@ -29,6 +30,7 @@ pub use directory::{
 pub(crate) use directory::{
     scan_series_everywhere, scan_series_metadata, scan_series_metadata_recursive,
 };
+pub(crate) use folders::is_system_folder;
 pub(crate) use geometry::{assign_axes, unit_patient_axis};
 pub(crate) use selected::{
     load_selected_series_everywhere, load_selected_series_metadata,

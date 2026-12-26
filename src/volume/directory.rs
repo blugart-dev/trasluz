@@ -8,11 +8,12 @@ use crate::dicom::{
     DicomImage, Reading, decoded_digests, extract_series_uid, parse_dicom, parse_dicom_metadata,
 };
 use crate::error::{Error, SeriesProblem};
-use crate::limits::{KeptTally, shortened};
+use crate::limits::{KeptTally, PixelLimits, shortened};
 
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
 use super::copies::possible_copies;
+use super::folders::Tree;
 use super::selected::{SelectedSeries, SliceSource};
 use super::{DirectoryScan, MAX_DICOM_FILE_BYTES, SkippedEntry, Volume};
 
@@ -243,84 +244,6 @@ fn process_directory_file_as(
     }
 }
 
-pub(super) fn is_link_like_metadata(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    let reparse_point = {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    };
-    #[cfg(not(windows))]
-    let reparse_point = false;
-    metadata.file_type().is_symlink() || reparse_point
-}
-
-/// Name of a file from the folder that is looked at, the same on any system.
-fn relative_name(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-pub(super) fn collect_recursive_entries(
-    root: &Path,
-    current: &Path,
-    paths: &mut Vec<(PathBuf, String)>,
-    non_file_skips: &mut Vec<(String, String)>,
-) -> Result<(), Error> {
-    let entries = match fs::read_dir(current) {
-        Ok(entries) => entries,
-        Err(err) if current == root => return Err(Error::Io(err).with_path(current)),
-        // Discs have folders of the system that nobody else can open.
-        Err(err) => {
-            non_file_skips.push((
-                relative_name(root, current),
-                format!("the folder could not be read: {err}"),
-            ));
-            return Ok(());
-        }
-    };
-    let mut items: Vec<(String, PathBuf)> = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| Error::Io(err).with_path(current))?;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        items.push((name, path));
-    }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (_, path) in items {
-        let relative = relative_name(root, &path);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(err) => {
-                non_file_skips.push((
-                    relative,
-                    format!("could not inspect directory entry: {err}"),
-                ));
-                continue;
-            }
-        };
-        if is_link_like_metadata(&metadata) {
-            non_file_skips.push((
-                relative,
-                "symbolic link or reparse point was not traversed".to_string(),
-            ));
-            continue;
-        }
-        if metadata.is_dir() {
-            collect_recursive_entries(root, &path, paths, non_file_skips)?;
-        } else if metadata.is_file() {
-            paths.push((path, relative));
-        } else {
-            non_file_skips.push((relative, "not a regular file; skipped".to_string()));
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn collect_directory_files(
     dir: &Path,
     metadata_only: bool,
@@ -335,18 +258,23 @@ pub(super) fn collect_directory_files_mode(
 ) -> Result<ParsedDirectoryFiles, Error> {
     let kept = KeptTally::new();
     if scope != Scope::Flat {
-        let mut paths: Vec<(PathBuf, String)> = Vec::new();
-        let mut non_file_skips: Vec<(String, String)> = Vec::new();
-        collect_recursive_entries(dir, dir, &mut paths, &mut non_file_skips)?;
-        paths.sort_by(|a, b| a.1.cmp(&b.1));
-        let outcomes = parallel_map(&paths, |(path, name)| {
+        let mut tree = Tree::of(dir)?;
+        tree.files.sort_by(|a, b| a.1.cmp(&b.1));
+        let outcomes = parallel_map(&tree.files, |(path, name)| {
             let mut outcome = process_directory_file_as(path, name.clone(), metadata_only, &kept);
             if scope == Scope::Everywhere {
                 outcome.directory = dir.to_path_buf();
             }
             outcome
         });
-        return finish_directory_files(outcomes, non_file_skips);
+        let mut parsed = finish_directory_files(outcomes, tree.skipped)?;
+        if scope == Scope::Everywhere {
+            let folders = tree.unreadable.into_iter();
+            parsed
+                .unreadable_files
+                .extend(folders.map(|name| (dir.to_path_buf(), name)));
+        }
+        return Ok(parsed);
     }
     let entries = fs::read_dir(dir).map_err(|err| Error::Io(err).with_path(dir))?;
     let mut paths = Vec::new();
@@ -458,11 +386,16 @@ pub(super) fn scan_directory_with_mode(
 
 /// Reads the pixels of the images that may be copies of others, so that they
 /// can be told.
-pub(super) fn compare_copies(paths: &[PathBuf], images: &mut [DicomImage]) {
+pub(super) fn compare_copies(paths: &[PathBuf], images: &mut [DicomImage], limits: &PixelLimits) {
     let wanted = possible_copies(images.iter());
-    let digests = parallel_map(&wanted, |&at| match read_dicom_file_bounded(&paths[at]) {
-        BoundedFileRead::Bytes(bytes) => decoded_digests(&bytes, Reading::STRICT).ok(),
-        _ => None,
+    let digests = parallel_map(&wanted, |&at| {
+        let stored = fs::metadata(&paths[at]).ok()?.len() as usize;
+        limits.admit(&images[at], stored).ok()?;
+        let _file_permit = limits.enter(stored);
+        match read_dicom_file_bounded(&paths[at]) {
+            BoundedFileRead::Bytes(bytes) => decoded_digests(&bytes, Reading::STRICT).ok(),
+            _ => None,
+        }
     });
     for (at, digests) in wanted.into_iter().zip(digests) {
         if let Some(digests) = digests {
@@ -510,6 +443,7 @@ pub(super) fn scan_directory_with_mode_options(
     let skipped_reasons_by_key = parsed.skip_reasons_by_key;
     let mut output_skipped_reasons: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut assembled_uids = BTreeSet::new();
+    let limits = PixelLimits::new();
     for ((uid, directory), files) in grouped {
         let unreadable_in_directory: Vec<&str> = parsed
             .unreadable_files
@@ -535,7 +469,7 @@ pub(super) fn scan_directory_with_mode_options(
             .unwrap_or_default();
         let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
         let mut images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
-        compare_copies(&paths, &mut images);
+        compare_copies(&paths, &mut images, &limits);
         if !file_problems.is_empty() && !only_pictures(&images) {
             // Never assemble a partial series whose other member files were
             // unusable: that could silently distort geometry.

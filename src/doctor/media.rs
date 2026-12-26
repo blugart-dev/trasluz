@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::dicom::{FileKind, with_file_header};
 use crate::error::Error;
+use crate::volume::is_system_folder;
 
 use super::problem::InputProblem;
 use super::zip::{
@@ -58,30 +59,6 @@ pub(crate) struct MediaInput {
     pub(crate) files: Vec<MediaFile>,
     pub(crate) problems: Vec<MediaProblem>,
     pub(crate) zip: Option<ZipSource>,
-}
-
-/// Folders that operating systems and other programs keep on every drive.
-/// They are not part of the copy, may not be readable, and may hold deleted
-/// files of someone else.
-fn is_system_folder(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "system volume information",
-        "$recycle.bin",
-        "recycler",
-        "recycled",
-        ".fseventsd",
-        ".spotlight-v100",
-        ".trashes",
-        ".temporaryitems",
-        ".documentrevisions-v100",
-        "lost+found",
-        "@eadir",
-        ".git",
-        ".svn",
-        ".hg",
-    ];
-    let name = name.to_ascii_lowercase();
-    NAMES.contains(&name.as_str()) || name.starts_with(".trash-")
 }
 
 /// Whether a file of an archive is inside one of those folders.

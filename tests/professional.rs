@@ -379,3 +379,49 @@ fn a_band_of_zeros_across_a_slice_is_lost_data() {
     // Between two parts of the body, from some slice on, there is only air.
     assert_healthy(&doctor(study(20..30, 20..40).path()));
 }
+
+/// Keeps anyone else from listing a folder while the result lives.
+#[cfg(windows)]
+fn locked(folder: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+        .expect("lock folder")
+}
+
+/// A series with a folder that cannot be read may lack images.
+#[test]
+#[cfg(windows)]
+fn a_series_is_not_listed_with_a_folder_that_cannot_be_read() {
+    let dir = TempDir::new("locked-folder");
+    for z in 0..30 {
+        let folder = if z < 20 { "A" } else { "B" };
+        dir.write(&format!("{folder}/IM{z}"), &image_bytes(&slice(z)));
+    }
+    let lock = locked(&dir.path().join("B"));
+    assert!(std::fs::read_dir(dir.path().join("B")).is_err());
+    let listed = series_json(dir.path());
+    assert_eq!(listed["series"], serde_json::json!([]), "{listed}");
+    assert!(listed["skipped"].to_string().contains("unreadable"));
+    let folder = dir_arg(dir.path());
+    let probe = ["probe", &folder, "--series", SERIES, "--voxel", "3,2,10"];
+    assert_eq!(exit_code(&probe), Some(1));
+    drop(lock);
+    assert_eq!(exit_code(&probe), Some(0));
+}
+
+/// What a system keeps in a drive is not part of the copy.
+#[test]
+fn series_leaves_out_the_folders_of_the_system() {
+    let dir = TempDir::new("system-folder");
+    for z in 0..30 {
+        let folder = if z < 20 { "A" } else { ".Trashes/501" };
+        dir.write(&format!("{folder}/IM{z}"), &image_bytes(&slice(z)));
+    }
+    let listed = series_json(dir.path());
+    assert_eq!(listed["series"][0]["slices"], 20, "{listed}");
+}
