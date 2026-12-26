@@ -79,6 +79,14 @@ impl Digest {
     }
 }
 
+/// To know later whether a file is still the same. Against accidents, and not
+/// against somebody who wants two files to have the same one.
+pub(crate) fn digest_of(file: &[u8]) -> u128 {
+    let mut digest = Digest::new(&[file.len() as u64]);
+    digest.add(file);
+    digest.value()
+}
+
 impl ValidatedImage {
     /// Digests of what is in a stored frame that is not compressed: one, or
     /// one for each tile of a mosaic.

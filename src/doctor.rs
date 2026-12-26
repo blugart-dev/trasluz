@@ -2,6 +2,7 @@
 //! plain language what is usable and what is wrong, and only when something is
 //! wrong writes the text to ask for another copy.
 
+use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -464,6 +465,8 @@ pub struct DoctorReport {
 pub(crate) struct Album {
     /// File and frame.
     pub(crate) slices: Vec<(usize, usize)>,
+    /// Of each file as it was checked.
+    pub(crate) digests: BTreeMap<usize, u128>,
     /// Whether the same brightness and contrast are right for all.
     pub(crate) alike: bool,
     /// Whether the files say how large things are inside the patient.

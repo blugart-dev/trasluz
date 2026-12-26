@@ -125,6 +125,49 @@ fn only_images_with_densities_have_the_windows_of_a_ct() {
     assert!(color.contains(&true) && color.contains(&false));
 }
 
+/// A disc with another study, whose files have the same names: its images are
+/// not those of the page, even if they are of the same size.
+#[test]
+fn images_that_were_not_checked_are_not_shown() {
+    let copy = |number: i32, path: &std::path::Path| {
+        for slice in 0..3 {
+            let mut spec = image("1", slice);
+            spec.samples.iter_mut().for_each(|value| *value += number);
+            std::fs::write(path.join(format!("IM{slice}")), image_bytes(&spec)).unwrap();
+        }
+    };
+    let dir = TempDir::new("viewer-swapped");
+    copy(0, dir.path());
+    let open = Open::new(dir.path(), Language::En);
+    assert_eq!(open.picture(1, 1).samples[0], 100);
+    copy(1, dir.path());
+    // The first one is still in memory.
+    let statuses = [2, 1, 0].map(|slice| open.get(&format!("i/1/{slice}")).status);
+    assert_eq!(statuses, [500, 500, 500]);
+    // The right disc is back.
+    copy(0, dir.path());
+    assert_eq!(open.picture(1, 2).samples[0], 200);
+
+    let zip = |number: i32| {
+        let folder = TempDir::new("viewer-swapped-zip");
+        copy(number, folder.path());
+        let files = [0, 1, 2].map(|slice| {
+            let name = format!("IM{slice}");
+            let bytes = std::fs::read(folder.path().join(&name)).unwrap();
+            (name, bytes)
+        });
+        let entries = files
+            .each_ref()
+            .map(|(name, bytes)| (name.as_str(), &bytes[..], ZipMethod::Deflate));
+        zip_bytes(&entries)
+    };
+    let packed = TempDir::new("viewer-swapped-packed");
+    let path = packed.write("study.zip", &zip(0));
+    let open = Open::new(&path, Language::En);
+    packed.write("study.zip", &zip(1));
+    assert_eq!(open.get("i/1/0").status, 500);
+}
+
 /// The previews of the report have it too.
 #[test]
 fn previews_keep_the_shape_of_the_pixels() {

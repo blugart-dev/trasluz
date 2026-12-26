@@ -659,6 +659,10 @@ by topic rather than by chronology.
   are the end. Time asleep does not count. Only requests with the secret keep
   it open. There is no message when a page closes, as going to the report
   looks the same.
+- Files are read again when their image is asked for, and only shown if they are
+  the same bytes that were checked: with another disc in the drive, files with
+  the same names would be of another study, or person. If not, the image cannot
+  be read.
 - What is sent is the stored values with their scale, and the page applies the
   window: brightness and contrast change without asking again.
 - Measuring needs the slices to have a position and to form a stack, or to be

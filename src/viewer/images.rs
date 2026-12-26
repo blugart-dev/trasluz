@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::dicom::{DicomImage, Reading, read_frames};
+use crate::dicom::{DicomImage, Reading, digest_of, read_frames};
 use crate::doctor::{Album, MediaInput, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
@@ -70,8 +70,7 @@ impl Images {
         let album = &self.albums[series];
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         let shared = self.window(series, &mut last);
-        let place = album.slices[slice];
-        self.read(&mut last, place, |image, frame, samples| {
+        self.read(&mut last, album, slice, |image, frame, samples| {
             let window = match shared {
                 Some(window) if !image.is_color() => window,
                 _ => window_of(image, frame, samples),
@@ -92,7 +91,7 @@ impl Images {
             let mut lows = Vec::new();
             let mut highs = Vec::new();
             for slice in slices_to_try(album.slices.len()) {
-                let window = self.read(last, album.slices[slice], |image, frame, samples| {
+                let window = self.read(last, album, slice, |image, frame, samples| {
                     (!image.is_color()).then(|| window_of(image, frame, samples))
                 });
                 if let Some((low, high)) = window.flatten() {
@@ -107,17 +106,24 @@ impl Images {
         })
     }
 
-    /// What `work` makes of an image, if it can be read.
+    /// What `work` makes of an image, if it can be read and is the one that was
+    /// checked.
     fn read<T>(
         &self,
         last: &mut Option<Last>,
-        (file, frame): (usize, usize),
+        album: &Album,
+        slice: usize,
         work: impl Fn(&DicomImage, usize, &[u16]) -> T,
     ) -> Option<T> {
+        let (file, frame) = album.slices[slice];
         if last.as_ref().is_none_or(|last| last.file != file) {
             // Before, so that there are never two.
             *last = None;
             let bytes = self.media.read_dicom(&self.media.files[file]).ok()?;
+            // With another disc in the drive, it may be of another person.
+            if album.digests.get(&file) != Some(&digest_of(&bytes)) {
+                return None;
+            }
             *last = Some(Last { file, bytes });
         }
         let bytes = &last.as_ref()?.bytes;

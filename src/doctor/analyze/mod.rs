@@ -463,12 +463,14 @@ pub(crate) fn analyze_media(
         match content {
             Content::Image {
                 image,
+                digest,
                 frames,
                 zeros,
                 irregularities,
             } => images.push(ParsedImage {
                 file_index,
                 image: *image,
+                digest,
                 frames,
                 zeros,
                 irregularities,

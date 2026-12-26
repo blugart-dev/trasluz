@@ -27,6 +27,7 @@ pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
 pub(crate) use charset::is_unknown_character;
 pub(crate) use dicomdir::parse_dicomdir;
 pub(crate) use layout::{StoredPixels, stored_pixels};
+pub(crate) use metadata::digest_of;
 pub(crate) use primitives::{configured_decode_memory_budget, pack_raw_sample};
 pub(crate) use reduce::{FileKind, reduce_file};
 pub(crate) use repair::{Irregularity, irregularities, starts_with_data_set, with_file_header};

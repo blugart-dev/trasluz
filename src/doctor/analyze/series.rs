@@ -89,6 +89,7 @@ impl Role {
 pub(super) struct ParsedImage {
     pub(super) file_index: usize,
     pub(super) image: DicomImage,
+    pub(super) digest: u128,
     pub(super) frames: Frames,
     pub(super) zeros: Option<Zeros>,
     pub(super) irregularities: Vec<Irregularity>,
@@ -592,6 +593,10 @@ fn build_report(
             .collect(),
         album: Album {
             slices,
+            digests: files
+                .iter()
+                .map(|&at| (draft.parsed[at].file_index, draft.parsed[at].digest))
+                .collect(),
             alike: has_positions || files.len() == 1,
             measurable: has_positions
                 && scanner

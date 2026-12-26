@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::dicom::{
     DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, Geometry, Irregularity, Reading,
-    configured_decode_memory_budget, irregularities, read_frames, scan_dicom_summary,
+    configured_decode_memory_budget, digest_of, irregularities, read_frames, scan_dicom_summary,
     starts_with_data_set,
 };
 use crate::doctor::media::{MediaInput, ReadError};
@@ -32,6 +32,8 @@ const MAX_FLAT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub(super) enum Content {
     Image {
         image: Box<DicomImage>,
+        /// Of the whole file.
+        digest: u128,
         frames: Frames,
         zeros: Option<Zeros>,
         irregularities: Vec<Irregularity>,
@@ -186,6 +188,7 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
             },
             zeros: inspect(&bytes, image.transfer_syntax.is_compressed()),
             image: Box::new(image),
+            digest: digest_of(&bytes),
             frames,
         },
         Err(error) => {
