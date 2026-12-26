@@ -328,3 +328,25 @@ fn images_are_not_opened_when_there_are_none_or_nobody_asked() {
     assert!(!said.contains("http"), "{said}");
     assert_eq!(files_under(home.path()).len(), 2);
 }
+
+/// Whoever asks for the texts of the files sees them in the reasons, and a
+/// console would obey those that are orders to it.
+#[test]
+fn a_copy_cannot_give_orders_to_the_console() {
+    let (media, home) = (TempDir::new("orders-media"), TempDir::new("orders-home"));
+    study(&media);
+    let mut spec = ImageSpec::new("1.2.3.801.1", 8, 8, vec![1; 64]);
+    add_text(&mut spec, TAG_STUDY_UID, "UI", "1.2.3.801");
+    let bytes = image_bytes(&spec);
+    let data_set = &bytes[file_meta(spec.syntax.transfer_syntax_uid()).len()..];
+    let orders = "1.2.840\x1b]0;own\x07\x1b[2J.9";
+    media.write("otro/IM0", &[&file_meta(orders), data_set].concat());
+    let folder = media.path().to_str().unwrap();
+    let (output, said) = run(&home, &["doctor", folder, "--show-free-text"], "");
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("1.2.840"), "{said}");
+    let order = said
+        .chars()
+        .find(|c| c.is_control() && !"\r\n".contains(*c));
+    assert_eq!(order, None, "{said:?}");
+}

@@ -17,7 +17,7 @@ use crate::viewer::Viewer;
 
 use super::messages::{heading, said, take_language};
 use super::options::{option_value, parse_flag, shows_free_text, split_option};
-use super::tone::painted;
+use super::tone::{harmless, painted};
 
 struct Options {
     lang: Language,
@@ -175,10 +175,10 @@ const REASONS_SHOWN: usize = 3;
 
 fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
     let texts = &lang.texts().console;
-    let mut verdict = painted(report.verdict_code, &report.summary.headline);
+    let mut verdict = painted(report.verdict_code, &harmless(&report.summary.headline));
     let reasons = reasons(report, lang);
     for line in reasons.iter().take(REASONS_SHOWN) {
-        verdict.push_str(&format!("\n  - {}", line.text));
+        verdict.push_str(&format!("\n  - {}", harmless(&line.text)));
     }
     if let Some(more @ 1..) = reasons.len().checked_sub(REASONS_SHOWN) {
         let more = (lang.texts().page.and_more)(&lang.integer(more));

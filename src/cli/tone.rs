@@ -32,6 +32,11 @@ fn paint(status: Status, text: &str, colours: bool) -> String {
     }
 }
 
+/// Text that may come from a copy, without what a console would obey.
+pub(super) fn harmless(text: &str) -> String {
+    text.replace(char::is_control, "\u{fffd}")
+}
+
 /// The text with its symbol and, where the messages are read in a console that
 /// can, its colour.
 pub(super) fn painted(status: Status, text: &str) -> String {
