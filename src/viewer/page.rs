@@ -4,12 +4,9 @@
 use std::fmt::Write;
 
 use crate::doctor::{
-    Album, DoctorReport, Language, SeriesReport, Severity, Status, colour, esc, findings, icon,
-    number, reasons, title, tone,
+    Album, DoctorReport, Language, Line, Reasons, SeriesReport, Severity, colour, esc, findings,
+    icon, number, reasons, title, tone,
 };
-
-/// Reasons of the verdict in sight; the rest is one click away.
-const REASONS_SHOWN: usize = 3;
 
 /// Some series of one study and one patient that have something to show,
 /// numbered as in the report. `title` says whose they are.
@@ -95,19 +92,13 @@ fn verdict(report: &DoctorReport, lang: Language) -> String {
         icon(sign),
         esc(&report.verdict_level)
     );
-    let severity = match report.verdict_code {
-        Status::Problem | Status::Unusable => Severity::Defect,
-        _ => Severity::Notice,
-    };
-    let lines = reasons(report, lang);
-    let (shown, rest) = lines.split_at(REASONS_SHOWN.min(lines.len()));
-    let list = |lines: &[_]| {
-        let line = |line: &crate::doctor::Line| (severity, line.status, line.text.clone());
-        let lines: Vec<_> = lines.iter().map(line).collect();
-        findings(lines.iter().map(|(a, b, text)| (*a, *b, text.as_str())))
+    let Reasons { shown, rest } = reasons(report, lang);
+    let list = |lines: &[Line]| {
+        let lines = lines.iter();
+        findings(lines.map(|line| (line.severity, line.status, line.text.as_str())))
     };
     if !shown.is_empty() {
-        out.push_str(&list(shown));
+        out.push_str(&list(&shown));
     }
     if !rest.is_empty() {
         let more = (lang.texts().page.and_more)(&lang.integer(rest.len()));
@@ -115,19 +106,23 @@ fn verdict(report: &DoctorReport, lang: Language) -> String {
             out,
             "<details><summary>{}</summary>{}</details>",
             esc(&more),
-            list(rest)
+            list(&rest)
         );
     }
     out.push_str("</section>");
     out
 }
 
-/// What is known of each series, for when it is chosen.
+/// What is known of each series, for when it is chosen. A doubt about whose the
+/// images of its study are is said too: in full screen, nothing else would.
 fn notes(report: &DoctorReport) -> String {
     let mut out = String::new();
-    for series in report.studies.iter().flat_map(|study| &study.series) {
-        let issues = series.issues.iter();
-        let mut issues = issues
+    let all = report.studies.iter();
+    for (study, series) in all.flat_map(|study| study.series.iter().map(move |one| (study, one))) {
+        let doubts = study.issues.iter();
+        let doubts = doubts.filter(|issue| issue.code == "identity_unclear");
+        let mut issues = doubts
+            .chain(&series.issues)
             .filter(|issue| issue.severity > Severity::Info)
             .map(|issue| (issue.severity, series.status_code, issue.message.as_str()))
             .peekable();

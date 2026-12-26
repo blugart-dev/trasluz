@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::doctor::{
-    Checked, DoctorOptions, DoctorReport, InputProblem, Language, Status, check_path, copy_root,
-    esc, explain_error, reasons, render_html_report, to_json,
+    Checked, DoctorOptions, DoctorReport, InputProblem, Language, Reasons, Status, check_path,
+    copy_root, esc, explain_error, reasons, render_html_report, to_json,
 };
 use crate::error::Error;
 use crate::viewer::Viewer;
@@ -156,7 +156,8 @@ fn check(input: &Path, options: &Options) -> Result<(Checked, PathBuf), Error> {
     let lang = options.lang;
     let mut doctor = DoctorOptions::new(lang, options.show_free_text);
     doctor.progress = true;
-    let checked = check_path(input, &doctor).map_err(|error| said(explain_error(&error, lang)))?;
+    let checked =
+        check_path(input, &doctor).map_err(|error| said(harmless(&explain_error(&error, lang))))?;
     let html = render_html_report(&checked.report);
     let path = match &options.out {
         Some(path) => write_to(path, &html).map(|()| path.clone()),
@@ -170,18 +171,16 @@ fn tell(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
 }
 
-/// Reasons of the verdict said in the console; the report has them all.
-const REASONS_SHOWN: usize = 3;
-
 fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
     let texts = &lang.texts().console;
     let mut verdict = painted(report.verdict_code, &harmless(&report.summary.headline));
-    let reasons = reasons(report, lang);
-    for line in reasons.iter().take(REASONS_SHOWN) {
+    // The report has them all.
+    let Reasons { shown, rest } = reasons(report, lang);
+    for line in &shown {
         verdict.push_str(&format!("\n  - {}", harmless(&line.text)));
     }
-    if let Some(more @ 1..) = reasons.len().checked_sub(REASONS_SHOWN) {
-        let more = (lang.texts().page.and_more)(&lang.integer(more));
+    if !rest.is_empty() {
+        let more = (lang.texts().page.and_more)(&lang.integer(rest.len()));
         verdict.push_str(&format!("\n  {more}"));
     }
     tell(&format!(
@@ -206,7 +205,7 @@ pub(super) fn command(args: &[OsString], lang: Language) -> Result<(), Error> {
     if let Some(json_path) = &options.json_out {
         write_to(json_path, &format!("{json}\n")).map_err(|_| cannot_save(options.lang))?;
     } else if !io::stdout().is_terminal() {
-        super::write_stdout_line(&json)?;
+        super::write_json(&json)?;
     }
     if options.out.is_none() || io::stdout().is_terminal() {
         tell_result(options.lang, &report, &path);

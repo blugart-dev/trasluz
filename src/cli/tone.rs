@@ -32,9 +32,31 @@ fn paint(status: Status, text: &str, colours: bool) -> String {
     }
 }
 
+/// Whether a console would obey this instead of writing it, or would write what
+/// follows in another order.
+fn is_order(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{61c}' | '\u{200e}' | '\u{200f}')
+        || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Text that may come from a copy, without what a console would obey.
 pub(super) fn harmless(text: &str) -> String {
-    text.replace(char::is_control, "\u{fffd}")
+    text.replace(is_order, "\u{fffd}")
+}
+
+/// The same JSON, with what a console would obey written as `\u009b`: to a
+/// program it says the same.
+pub(super) fn harmless_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        // All of them have at most four digits, and are only inside texts.
+        match is_order(ch) {
+            true => out.push_str(&format!("\\u{:04x}", u32::from(ch))),
+            false => out.push(ch),
+        }
+    }
+    out
 }
 
 /// The text with its symbol and, where the messages are read in a console that
@@ -78,6 +100,19 @@ fn understands_colours() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orders_are_not_obeyed() {
+        let orders = "a\x1b[2J\u{9b}2J\u{202e}\u{2067}\n\u{7f}é王";
+        assert_eq!(
+            harmless(orders),
+            "a\u{fffd}[2J\u{fffd}2J\u{fffd}\u{fffd}\u{fffd}\u{fffd}é王"
+        );
+        let json = serde_json::to_string(orders).unwrap();
+        let clean = harmless_json(&json);
+        assert!(!clean.contains(is_order), "{clean:?}");
+        assert_eq!(serde_json::from_str::<String>(&clean).unwrap(), orders);
+    }
 
     #[test]
     fn red_is_only_for_what_cannot_be_used() {

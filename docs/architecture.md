@@ -109,7 +109,8 @@ into focused modules.
   output. `src/cli/options.rs` parses their options and `src/cli/messages.rs`
   has the choice of language, the help and errors in words.
 - `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
-  paths, double click), and decides where the report goes.
+  paths, double click), and decides where the report goes. `src/cli/tone.rs` has
+  the colours of the console, and takes out what a copy could order to it.
 - `src/mcp.rs` defines shared MCP protocol/session types and public server entry
   points.
 - `src/mcp/protocol.rs` handles JSON-RPC framing, responses, and base64 tool

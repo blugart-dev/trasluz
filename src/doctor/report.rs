@@ -8,6 +8,10 @@ use super::{
 
 /// Findings of one kind in more series than this are told as one line.
 const MAX_LINES_PER_KIND: usize = 3;
+/// Reasons of the verdict in sight, in the viewer and in the console.
+const REASONS_SHOWN: usize = 3;
+/// Findings about whose the images are.
+const ABOUT_WHO: [&str; 2] = ["multiple_patients", "identity_unclear"];
 
 pub(crate) struct Findings<'a> {
     pub(crate) lang: Language,
@@ -189,6 +193,8 @@ fn general_message(lang: Language, issue: &Issue) -> String {
 /// Something found, as it is told.
 #[derive(Debug)]
 pub(crate) struct Line {
+    code: &'static str,
+    pub(crate) severity: Severity,
     pub(crate) text: String,
     /// Status of what it is about, or of the worst of it.
     pub(crate) status: Status,
@@ -251,6 +257,7 @@ fn found_in<'a>(
 }
 
 /// Everything found with this severity, one line each, whatever its number.
+/// Whose the images are goes first: nothing else matters if they are of another.
 pub(crate) fn finding_lines(
     lang: Language,
     issues: &[Issue],
@@ -263,6 +270,8 @@ pub(crate) fn finding_lines(
         .iter()
         .filter(|issue| issue.severity == severity)
         .map(|issue| Line {
+            code: issue.code,
+            severity,
             text: issue.message.clone(),
             status: Status::new([issue], true),
         })
@@ -284,6 +293,8 @@ pub(crate) fn finding_lines(
         let same: Vec<_> = found.iter().filter(|one| one.issue.code == code).collect();
         if same.len() <= MAX_LINES_PER_KIND {
             lines.extend(same.iter().map(|one| Line {
+                code,
+                severity,
                 text: match one.name.as_str() {
                     "" => one.issue.message.clone(),
                     name => lang.labelled(name, &one.issue.message),
@@ -307,6 +318,8 @@ pub(crate) fn finding_lines(
         // Of no use only if all of them are.
         let useless = same.iter().all(|one| one.status == Status::Unusable);
         lines.push(Line {
+            code,
+            severity,
             text: lang.labelled(&group, &general_message(lang, same[0].issue)),
             status: match useless {
                 true => Status::Unusable,
@@ -314,17 +327,39 @@ pub(crate) fn finding_lines(
             },
         });
     }
+    lines.sort_by_key(|line| !ABOUT_WHO.contains(&line.code));
     lines
 }
 
 /// Why the copy has the verdict that it has.
-pub(crate) fn reasons(report: &DoctorReport, lang: Language) -> Vec<Line> {
+#[derive(Debug, Default)]
+pub(crate) struct Reasons {
+    /// Those that are always in sight.
+    pub(crate) shown: Vec<Line>,
+    /// The others, and what is not a reason but is good to know.
+    pub(crate) rest: Vec<Line>,
+}
+
+/// A doubt about whose the images are is always among them, whatever else is
+/// wrong.
+pub(crate) fn reasons(report: &DoctorReport, lang: Language) -> Reasons {
     let severity = match report.verdict_code {
         Status::Problem | Status::Unusable => Severity::Defect,
         Status::Notice | Status::Unchecked => Severity::Notice,
-        Status::Ok | Status::NoStudies => return Vec::new(),
+        Status::Ok | Status::NoStudies => return Reasons::default(),
     };
-    lines_of(report, lang, severity)
+    let mut shown = lines_of(report, lang, severity);
+    let mut notices = Vec::new();
+    if severity == Severity::Defect {
+        notices = lines_of(report, lang, Severity::Notice);
+        let is_about_who = |line: &Line| ABOUT_WHO.contains(&line.code);
+        let doubts = notices.iter().take_while(|line| is_about_who(line)).count();
+        let place = shown.iter().take_while(|line| is_about_who(line)).count();
+        shown.splice(place..place, notices.drain(..doubts));
+    }
+    let mut rest = shown.split_off(REASONS_SHOWN.min(shown.len()));
+    rest.extend(notices);
+    Reasons { shown, rest }
 }
 
 /// The findings of a report, as it calls its series.

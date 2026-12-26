@@ -25,7 +25,7 @@ pub use crate::i18n::Language;
 pub(crate) use html::{colour, esc, findings, icon, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
-pub(crate) use report::{Line, number, reasons, title};
+pub(crate) use report::{Line, Reasons, number, reasons, title};
 pub(crate) use thumbnail::{slices_to_try, window_of};
 
 #[derive(Debug, Clone)]

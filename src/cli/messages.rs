@@ -7,6 +7,8 @@ use crate::doctor::InputProblem;
 use crate::error::{Error, SeriesProblem};
 use crate::i18n::{Catalog, Language};
 
+use super::tone::harmless;
+
 /// A finished sentence, as an error.
 pub(super) fn said(sentence: String) -> Error {
     Error::Localized(sentence)
@@ -110,13 +112,25 @@ pub(super) fn with_help(lang: Language, mistake: String) -> Error {
 }
 
 /// Any error, told in the language of the user. What comes from the depths of
-/// a decoder stays in English, as a technical detail with a label.
+/// a decoder stays in English, as a technical detail with a label. It may quote
+/// the copy: none of it reaches the console as an order.
 pub(super) fn explain(error: &Error, lang: Language) -> String {
+    match error {
+        // Ours, with lines of their own.
+        Error::Localized(sentence) => {
+            let lines: Vec<String> = sentence.split('\n').map(harmless).collect();
+            lines.join("\n")
+        }
+        other => harmless(&in_words(other, lang)),
+    }
+}
+
+fn in_words(error: &Error, lang: Language) -> String {
     let texts = &lang.texts().cli;
     match error {
         Error::Localized(sentence) => sentence.clone(),
         Error::Path { path, source } if matches!(**source, Error::Io(_)) => {
-            lang.labelled(&path.display().to_string(), &explain(source, lang))
+            lang.labelled(&path.display().to_string(), &in_words(source, lang))
         }
         Error::NoSuchSlice { index, last, .. } => {
             (texts.no_such_slice)(&index.to_string(), &last.to_string())

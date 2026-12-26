@@ -23,6 +23,8 @@ mod tone;
 use messages::{explain, help, said, take_language, with_help};
 use options::{Options, option_value, parse_flag, positive_number, shows_free_text, split_option};
 
+use tone::{harmless, harmless_json};
+
 pub use doctor::{started_by_hand, wait_before_closing};
 
 #[derive(Serialize)]
@@ -39,6 +41,10 @@ fn write_stdout_line(line: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn write_json(json: &str) -> Result<(), Error> {
+    write_stdout_line(&harmless_json(json))
+}
+
 /// The warnings are the ones of the JSON, in English; only their label is not.
 fn write_warnings(lang: Language, warnings: &[String]) -> Result<(), Error> {
     if warnings.is_empty() {
@@ -46,7 +52,7 @@ fn write_warnings(lang: Language, warnings: &[String]) -> Result<(), Error> {
     }
     let mut stderr = io::stderr().lock();
     for warning in warnings {
-        let line = lang.labelled(lang.texts().cli.warning, warning);
+        let line = lang.labelled(lang.texts().cli.warning, &harmless(warning));
         writeln!(stderr, "{line}").map_err(Error::Io)?;
     }
     stderr.flush().map_err(Error::Io)
@@ -68,7 +74,7 @@ fn command_series(dir: &Path) -> Result<(), Error> {
     };
     let json = serde_json::to_string(&payload)
         .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
-    write_stdout_line(&json)
+    write_json(&json)
 }
 
 fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
@@ -156,7 +162,7 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<()
         serde_json::to_string(&result)
             .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?
     };
-    write_stdout_line(&json)
+    write_json(&json)
 }
 
 /// The largest side of an image that the server accepts.

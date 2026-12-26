@@ -468,6 +468,12 @@ by topic rather than by chronology.
   without an `error:` label. What the parser or the geometry say about a file
   is quoted in English after a translated sentence: it is the same text as in
   the JSON, it is for whoever repairs the file, and there are hundreds.
+- No command writes to the console a control character or a mark of writing
+  direction that comes from a copy: they could clear the screen, change its title
+  or turn a text around. They become `U+FFFD`, or an escape in the JSON of stdout.
+  It is done where things are written (`harmless` in `cli/tone.rs`), not where
+  they are read, so that a new message is covered too. Files written with
+  `--json-out` have what the copy says.
 
 ## Languages
 
@@ -514,14 +520,25 @@ by topic rather than by chronology.
   amber. `tone` in `html.rs` decides for the report, the viewer and the console,
   and there is a symbol with each colour. The console of Windows gets `√` and `×`,
   as its fonts may lack `✔` and `✖`.
-- Whose each series is: people who are surely the same are one patient; who says
-  less joins who says more only if there is a single one they can be. A name alone
-  and a number alone do not contradict each other, but are not joined. A doubt is
-  settled only within a study, which is of one person; between studies it is told
-  as a doubt ("may be the same person as patient 1"), as putting two people
-  together is worse than keeping one apart. Series that say nothing are of the
-  patient of their study, if it has only one. Numbers go by the order of the
-  files. With over 200 identities only the equal ones are joined.
+- Whose each series is (`analyze/patients.rs`). Putting two people together is
+  worse than keeping one apart, so when in doubt they are apart and the doubt is
+  told, in the label ("may be the same person as patient 1 or 2") and as a notice.
+  - Between studies, two are one patient only if the name or the number is the
+    same and nothing differs. To be born on the same day is not enough. A name
+    alone and a number alone do not contradict each other, but are not joined.
+  - A doubt is settled only within a study, which is of one person. What is
+    settled there does not join the people of two other studies: a series
+    without a number in the first does not make its patient that of the second.
+  - Who may be either of two people is neither.
+  - Series that say nothing are of the patient of their study, if it has only one.
+    Several studies in which nobody is named may be of several people: that is
+    told too.
+  - Numbers go by the order of the files. With over 200 identities only the equal
+    ones are joined, and all the others are told as a doubt.
+- A doubt about whose the images are is always among the reasons, also behind a
+  defect, and next to each series of its study. Whose they are goes before any
+  other reason: nothing else matters if they are of another person. The other
+  notices of a copy with defects are one click away, and counted in the console.
 - Findings name the series by its number in the report, which is also that of the
   viewer. The request text does not: it goes to who has other numbers.
 - How to see the images begins with this program. Others are named for 3D, which
@@ -568,7 +585,16 @@ by topic rather than by chronology.
     study has nothing else, its largest secondary stack is the one for 3D:
     some machines label their main scan that way.
   - One differing identity field may be a spelling or a hospital number; two
-    are another person. Only names of fields are reported.
+    are another person. If only the number differs it is a notice as well, although
+    a person in two hospitals gets it: where names were taken out, or are common,
+    the number is all that tells two people apart. Only names of fields are
+    reported.
+  - What programs write to fill a place says nothing of anyone: "Anonymous" and
+    the like in six languages, only zeros or X, and the dates 0001, 1800 and 1900
+    on 1 January. Two nameless people of whom only one thing is known, and
+    differs, are a doubt and not two: who takes the names out may change the rest.
+  - A name with an empty alphabetic group is read from the others (`=王^小`). Two
+    names with the same letters and other characters are a doubt.
   - A name with all the words of the other ("García", "García López") may be
     the same person, unless the birth date says otherwise: a notice.
   - Names are read in the character set of the file (0008,0005). Bytes that are

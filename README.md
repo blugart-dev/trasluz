@@ -81,9 +81,9 @@ There, Enter with nothing explains it again, and a second time in a row closes i
   `~/.local/share/trasluz` on Linux, in a folder named in the language of the
   report (`reports`, `informes`, `rapports`…). It contains images of the patient.
 - Nothing is changed in the copy and nothing is sent over the internet.
-- The window says how good the copy is and up to three reasons. It stays open
-  while the images are being looked at, or until Enter is pressed, so errors can
-  be read. `NO_COLOR` leaves it without colours.
+- The window says how good the copy is and up to three reasons; whose the images
+  are goes first. It stays open while the images are being looked at, or until
+  Enter is pressed, so errors can be read. `NO_COLOR` leaves it without colours.
 - Texts are in the language of the system, if it is one of [those there
   are](#languages), or else in English.
 - `TRASLUZ_NO_BROWSER=1` only saves the report. `TRASLUZ_NO_BROWSER=address`
@@ -96,11 +96,14 @@ arrow keys, the slider, or a finger. It changes brightness and contrast, with
 ready-made ones for CT (soft tissue, lungs, bones). **It is not a medical
 device, and the images it shows are not enough for a diagnosis.**
 
-- At the top, how good the copy is and why.
-- If the copy has images of more than one person, the series are grouped as
+- At the top, how good the copy is and why. If it is not clear whose the images
+  are, that is always there, whatever else is wrong.
+- If the copy may have images of more than one person, the series are grouped as
   "Patient 1 · Study 1", "Patient 2 · Study 2"…, and the one of the image is
   always next to it, with a colour. It never says who they are. If it cannot
-  tell whether two are the same person, it says that too.
+  tell whether two are the same person, it says that too ("Patient 2 (may be the
+  same person as patient 1)"). It only knows what the files say: two people with
+  the same name and nothing else that differs look like one.
 - Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
   or a double click; `0` or its button shows the whole image again. A large
   image is moved by dragging it or with Shift and the arrow keys; while measuring,
@@ -310,7 +313,7 @@ worst one:
 | `severity` | Meaning | Examples |
 | --- | --- | --- |
 | `defect` | the copy is bad | truncated, corrupt or blank images; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
-| `notice` | worth knowing | lossy compression; a format Trasluz cannot read; images that do not form one ordered series; images missing from the `DICOMDIR` |
+| `notice` | worth knowing | lossy compression; a format Trasluz cannot read; patient data that may be of one person or of two; images that do not form one ordered series; images missing from the `DICOMDIR` |
 | `info` | normal | identical duplicates; tilted scanner; reports among the images; blank slices at the ends |
 
 | `verdict_code` | |
@@ -344,11 +347,21 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
 - Slice gaps within 5 % of the nominal one are even. Missing slices at either
   end of a series cannot be noticed.
 - Patients are compared by name, ID and birth date, ignoring case, accents and
-  word order. Values are never written, only which fields differ.
-- If there is more than one, `patients` lists them (`number`, `kind_code` and
-  `label`) and each series has the number of its own in `patient`. `kind_code` is
-  `patient`, `not_stated` for images that do not say whose they are, or `several`
-  for a series that mixes people. With one patient, neither key is there.
+  word order. What only fills a place ("Anonymous", `19000101`) does not count.
+  Values are never written, only which fields differ.
+- Two people are a defect (`multiple_patients`). A doubt is a notice
+  (`identity_unclear`): the same name and birth date with two IDs, only the
+  birth date in common, or several studies that do not say whose they are. One
+  person with a number in each hospital gets it too, as nothing in the files
+  tells them from two people.
+- If there is more than one, or may be, `patients` lists them (`number`,
+  `kind_code` and `label`) and each series has the number of its own in `patient`.
+  `kind_code` is `patient`, `not_stated` for images that do not say whose they
+  are, or `several` for a series that mixes people. With one patient, neither key
+  is there.
+- What the console shows is without control characters and marks that change the
+  order of the text, which a copy could use to give it orders. In the JSON written
+  to stdout they are escapes (`\u009b`), which mean the same to a program.
 - What is said of a series has its number in the report and the viewer. The text
   to ask for another copy does not: the clinic has other numbers.
 - ZIP: stored and DEFLATE entries, ZIP64 included, are read from disk one at a
