@@ -232,6 +232,7 @@ pub(crate) struct Files {
 
     pub(crate) image_truncated: Text,
     pub(crate) image_corrupt: Text,
+    pub(crate) no_image_inside: Text,
     pub(crate) image_unreadable: Text,
     pub(crate) image_compression: Text,
     pub(crate) image_unsupported: Text,
@@ -273,6 +274,10 @@ pub(crate) struct Verdict {
 pub(crate) struct Findings {
     pub(crate) truncated: Plural,
     pub(crate) corrupt: Plural,
+    /// Whole files that say they are images and hold none.
+    pub(crate) no_image_inside: Plural,
+    /// After a finding about files that do not say their series.
+    pub(crate) unknown_series: Plural,
     pub(crate) unreadable: Plural,
     pub(crate) too_large: Plural,
     pub(crate) unsupported: Plural,
@@ -332,6 +337,7 @@ pub(crate) struct CopyFindings {
     pub(crate) damaged_files: Plural,
     pub(crate) nested_zip: Plural,
     pub(crate) other_objects: Plural,
+    pub(crate) damaged_objects: Plural,
     pub(crate) no_images: Text,
     pub(crate) index_corrupt: Plural,
     pub(crate) index_missing: Plural,
@@ -356,6 +362,7 @@ pub(crate) struct General {
     pub(crate) irregular_spacing: Text,
     pub(crate) truncated: Text,
     pub(crate) corrupt: Text,
+    pub(crate) no_image_inside: Text,
     pub(crate) corrupt_frames: Text,
     pub(crate) unreadable: Text,
     pub(crate) lost_data: Text,
@@ -419,6 +426,10 @@ pub(crate) struct ViewerTexts {
     pub(crate) not_for_diagnosis: Text,
     pub(crate) report: Text,
     pub(crate) see_images: Text,
+    /// When there is only one.
+    pub(crate) see_image: Text,
+    /// The images of a study that are the only one of their series.
+    pub(crate) singles: Text,
     pub(crate) close: Text,
     pub(crate) closed: Text,
     pub(crate) series: Text,
@@ -434,6 +445,8 @@ pub(crate) struct ViewerTexts {
     pub(crate) leave_full_screen: Text,
     pub(crate) loading: Text,
     pub(crate) how_to_zoom: Text,
+    /// After that, if there is more than one image.
+    pub(crate) how_to_turn: Text,
     pub(crate) brightness: Text,
     pub(crate) contrast: Text,
     /// Brightness and contrast, back as they were.
@@ -495,6 +508,8 @@ pub(crate) struct PageTexts {
     pub(crate) and_more: With1,
     /// Follows "3 more series".
     pub(crate) with_problems: With1,
+    /// To unfold those of a study.
+    pub(crate) see_series: Plural,
     pub(crate) request_label: Text,
     pub(crate) copy: Text,
     pub(crate) copied: Text,

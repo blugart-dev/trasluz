@@ -29,6 +29,7 @@ impl ByteOrder {
     }
 }
 
+pub(super) const TAG_META_SOP_CLASS_UID: Tag = (0x0002, 0x0002);
 pub(super) const TAG_META_TS_UID: Tag = (0x0002, 0x0010);
 pub(super) const TAG_SPECIFIC_CHARACTER_SET: Tag = (0x0008, 0x0005);
 pub(super) const TAG_SOP_CLASS_UID: Tag = (0x0008, 0x0016);

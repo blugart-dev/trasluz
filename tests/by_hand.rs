@@ -326,6 +326,9 @@ fn images_are_not_opened_when_there_are_none_or_nobody_asked() {
     let (mut child, _, said) = start(&home, &[folder]);
     assert!(child.wait().unwrap().success());
     assert!(!said.contains("http"), "{said}");
+    // Nor does the report have them.
+    assert!(said.contains("Informe guardado en:"), "{said}");
+    assert!(!said.contains("imágenes del paciente"), "{said}");
     assert_eq!(files_under(home.path()).len(), 2);
 }
 

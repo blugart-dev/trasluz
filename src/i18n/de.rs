@@ -170,6 +170,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         is_normal: "Es ist normal, dass sie da ist; sie ist kein medizinisches Bild.",
         image_truncated: "Sie ist abgeschnitten.",
         image_corrupt: "Sie ist beschädigt.",
+        no_image_inside: "Sie ist als Bild gekennzeichnet, enthält aber keines.",
         image_unreadable: "Sie ist nicht lesbar.",
         image_compression: "Trasluz kann ihre Komprimierung nicht lesen.",
         image_unsupported: "Trasluz kann diese Art von Bild nicht lesen.",
@@ -209,6 +210,14 @@ pub(super) static CATALOG: Catalog = Catalog {
         corrupt: plural!(
             "{n} Bild ist beschädigt und lässt sich nicht öffnen.",
             "{n} Bilder sind beschädigt und lassen sich nicht öffnen."
+        ),
+        no_image_inside: plural!(
+            "{n} Datei ist als Bild gekennzeichnet, enthält aber keines.",
+            "{n} Dateien sind als Bilder gekennzeichnet, enthalten aber keine."
+        ),
+        unknown_series: plural!(unnumbered
+            "Die zugehörige Serie ist nicht bekannt.",
+            "Die zugehörigen Serien sind nicht bekannt."
         ),
         unreadable: plural!(
             "{n} Datei lässt sich nicht vom Datenträger lesen.",
@@ -311,6 +320,10 @@ pub(super) static CATALOG: Catalog = Catalog {
             "Es gibt {n} DICOM-Datei, die kein Bild ist (ein Bericht oder Markierungen); das ist normal.",
             "Es gibt {n} DICOM-Dateien, die keine Bilder sind (Berichte oder Markierungen); das ist normal."
         ),
+        damaged_objects: plural!(
+            "{n} DICOM-Datei, die kein Bild ist (ein Bericht oder Markierungen), ist beschädigt.",
+            "{n} DICOM-Dateien, die keine Bilder sind (Berichte oder Markierungen), sind beschädigt."
+        ),
         no_images: "Es gibt Dateien einer Untersuchung, aber kein Bild.",
         index_corrupt: plural!(only
             "Das Verzeichnis der CD (DICOMDIR) ist beschädigt; manche Bildbetrachter öffnen die CD dann nicht.",
@@ -362,6 +375,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         irregular_spacing: "die Abstände zwischen den Schichten sind ungleich.",
         truncated: "es gibt abgeschnittene Bilder.",
         corrupt: "es gibt beschädigte Bilder.",
+        no_image_inside: "es gibt Dateien, die als Bilder gekennzeichnet sind, aber keine enthalten.",
         corrupt_frames: "es gibt beschädigte Bilder; die anderen in ihren Dateien lassen sich öffnen.",
         unreadable: "es gibt Dateien, die nicht lesbar sind.",
         lost_data: "es gibt Bilder, die anscheinend einen Teil verloren haben.",
@@ -433,6 +447,8 @@ Vielen Dank."),
         not_for_diagnosis: "Die Bilder sind zum Ansehen da; für eine Diagnose reicht diese Darstellung nicht aus.",
         report: "Prüfbericht ansehen",
         see_images: "Bilder ansehen",
+        see_image: "Bild ansehen",
+        singles: "Einzelbilder",
         close: "Bildbetrachter schließen",
         closed: "Der Bildbetrachter ist geschlossen. Sie können auch diese Seite schließen. Um die Bilder wieder anzusehen, ziehen Sie die Kopie noch einmal auf Trasluz.",
         series: "Serie",
@@ -446,7 +462,8 @@ Vielen Dank."),
         full_screen: "Vollbild",
         leave_full_screen: "Vollbild beenden",
         loading: "Das Bild wird geladen…",
-        how_to_zoom: "Zum Vergrößern: die Schaltflächen + und −, das Mausrad mit der Strg-Taste (⌘ auf dem Mac) oder zwei Finger. Das vergrößerte Bild verschieben Sie durch Ziehen oder mit der Umschalttaste und den Pfeiltasten. Mit dem Mausrad allein und den Pfeiltasten allein blättern Sie immer durch die Bilder.",
+        how_to_zoom: "Zum Vergrößern: die Schaltflächen + und −, das Mausrad mit der Strg-Taste (⌘ auf dem Mac) oder zwei Finger. Das vergrößerte Bild verschieben Sie durch Ziehen oder mit der Umschalttaste und den Pfeiltasten.",
+        how_to_turn: "Mit dem Mausrad allein und den Pfeiltasten allein blättern Sie immer durch die Bilder.",
         brightness: "Helligkeit",
         contrast: "Kontrast",
         reset: "Zurücksetzen",
@@ -496,6 +513,7 @@ Vielen Dank."),
         best_for_3d: "Am besten für 3D",
         and_more: say!(n; "… und {n} weitere."),
         with_problems: say!(n; " ({n} mit Problemen)"),
+        see_series: plural!(only "Die Serie ansehen", "Die {n} Serien ansehen"),
         request_label: "Text, um eine neue Kopie zu verlangen",
         copy: "Text kopieren",
         copied: "Kopiert",

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::dicom::{DicomSummary, TransferSyntax};
+use crate::dicom::{DicomSummary, NOTHING_INSIDE, TransferSyntax};
 use crate::doctor::media::ReadError;
 use crate::doctor::{FileIssue, Issue, Language, Privacy, Severity};
 use crate::error::Error;
@@ -14,12 +14,20 @@ use super::compression::compression_name_for_uid;
 pub(super) enum FailKind {
     Truncated,
     Corrupt,
+    /// Whole, and says that it is an image, but there is none in it.
+    Empty,
     Unreadable,
     UnsupportedCompression,
     Unsupported,
     TooLarge,
     NonImage,
+    /// Not an image either, and damaged.
+    DamagedObject,
 }
+
+/// What an interrupted copy leaves at the end of a file: an element of a data
+/// set is not made of so many zeros.
+const LOST_END: [u8; 16] = [0; 16];
 
 #[derive(Debug, Clone)]
 pub(super) struct FailedRecord {
@@ -104,10 +112,22 @@ impl FailedRecord {
         Self::of_kind(file_index, kind)
     }
 
-    pub(super) fn from_error(file_index: usize, error: &Error, summary: DicomSummary) -> Self {
+    /// Of the file with these `bytes`.
+    pub(super) fn from_error(
+        file_index: usize,
+        error: &Error,
+        summary: DicomSummary,
+        bytes: &[u8],
+    ) -> Self {
         let syntax = summary.transfer_syntax_uid.as_deref();
         let kind = match error {
             Error::NotImage(_) => FailKind::NonImage,
+            // The index of the disc has a check of its own.
+            _ if summary.is_index() => FailKind::NonImage,
+            _ if summary.is_other_object() => match error {
+                Error::Parse(_) if !error.is_over_limit() => FailKind::DamagedObject,
+                _ => FailKind::NonImage,
+            },
             Error::Unsupported(_)
                 if syntax.is_some_and(|uid| TransferSyntax::from_uid(uid).is_err()) =>
             {
@@ -116,6 +136,11 @@ impl FailedRecord {
             Error::Unsupported(_) => FailKind::Unsupported,
             _ if error.is_over_limit() => FailKind::TooLarge,
             Error::Parse(message) if is_truncated_message(message) => FailKind::Truncated,
+            Error::Parse(message)
+                if message.contains(NOTHING_INSIDE) && !bytes.ends_with(&LOST_END) =>
+            {
+                FailKind::Empty
+            }
             _ => FailKind::Corrupt,
         };
         Self {
@@ -143,7 +168,8 @@ impl FailedRecord {
         let texts = &lang.texts().files;
         let message = match self.kind {
             FailKind::Truncated => texts.image_truncated,
-            FailKind::Corrupt => texts.image_corrupt,
+            FailKind::Corrupt | FailKind::DamagedObject => texts.image_corrupt,
+            FailKind::Empty => texts.no_image_inside,
             FailKind::Unreadable => texts.image_unreadable,
             FailKind::UnsupportedCompression => texts.image_compression,
             FailKind::Unsupported => texts.image_unsupported,
@@ -184,6 +210,12 @@ pub(super) fn failure_issues(
         &texts.corrupt,
     );
     push(
+        "no_image_inside",
+        Severity::Defect,
+        FailKind::Empty,
+        &texts.no_image_inside,
+    );
+    push(
         "unreadable_files",
         Severity::Defect,
         FailKind::Unreadable,
@@ -217,6 +249,21 @@ pub(super) fn failure_issues(
             n,
             message,
         ));
+    }
+    issues
+}
+
+/// The same, of files that do not say their series: they say so.
+pub(super) fn issues_without_series(
+    failed: &[FailedRecord],
+    lang: Language,
+    privacy: &Privacy,
+) -> Vec<Issue> {
+    let mut issues = failure_issues(failed, lang, privacy);
+    for issue in &mut issues {
+        let count = issue.count.unwrap_or(1);
+        let unknown = lang.count(&lang.texts().findings.unknown_series, count);
+        issue.message = format!("{} {unknown}", issue.message);
     }
     issues
 }

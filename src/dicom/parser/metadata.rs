@@ -5,6 +5,9 @@ use crate::error::Error;
 use super::primitives::parse_error;
 use super::types::{FrameMetadata, FunctionalGroup, RawFields, ValidatedImage};
 
+/// That of a DICOMDIR, whatever its name is.
+pub(super) const INDEX_SOP_CLASS: &str = "1.2.840.10008.1.3.10";
+
 pub(super) fn is_known_non_image_sop_class(uid: &str) -> bool {
     uid.starts_with("1.2.840.10008.5.1.4.1.1.11.")
         || uid == "1.2.840.10008.5.1.4.1.1.66"
@@ -12,7 +15,7 @@ pub(super) fn is_known_non_image_sop_class(uid: &str) -> bool {
         || uid.starts_with("1.2.840.10008.5.1.4.1.1.88.")
         || uid.starts_with("1.2.840.10008.5.1.4.1.1.9.")
         || uid.starts_with("1.2.840.10008.5.1.4.1.1.481.")
-        || uid == "1.2.840.10008.1.3.10"
+        || uid == INDEX_SOP_CLASS
 }
 
 pub(super) fn is_standard_image_sop_class(uid: &str) -> bool {
@@ -35,13 +38,18 @@ pub(super) fn is_non_image_object(fields: &RawFields) -> bool {
     }) {
         return true;
     }
-    !(fields.rows.is_some()
+    !describes_an_image(fields)
+}
+
+/// Whether anything is said of an image: its size, its bits or its place.
+pub(super) fn describes_an_image(fields: &RawFields) -> bool {
+    fields.rows.is_some()
         || fields.cols.is_some()
         || fields.pixel_spacing.is_some()
         || fields.image_position.is_some()
         || fields.image_orientation.is_some()
         || fields.bits_allocated.is_some()
-        || fields.samples_per_pixel.is_some())
+        || fields.samples_per_pixel.is_some()
 }
 
 pub(super) fn hash_digest_bytes(hash: &mut (u64, u64), bytes: &[u8]) {

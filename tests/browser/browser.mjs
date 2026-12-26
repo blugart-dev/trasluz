@@ -32,6 +32,7 @@ class Element {
     this.textContent = "";
     this.hidden = / hidden/.test(tagText);
     for (const [, name, value] of tagText.matchAll(/([\w-]+)="([^"]*)"/g)) this.attributes[name] = written(value);
+    if (/ selected/.test(tagText)) this.attributes.selected = "";
     for (const [, name] of tagText.matchAll(/ data-(\w+)/g)) this.dataset[name] = this.attributes["data-" + name] ?? "";
     this.classList = new Classes(this.attributes.class?.split(" "));
     this.text = this.attributes.value ?? "";
@@ -84,7 +85,9 @@ export class Page {
     Object.defineProperty(this.series, "selectedOptions", {
       get() { return this.options.filter((option) => option.value === this.value); },
     });
-    this.series.value = this.series.options[0].value;
+    // The one that the page says, as in a browser.
+    const marked = this.series.options.find((option) => "selected" in option.attributes);
+    this.series.value = (marked ?? this.series.options[0]).value;
     this.$("speed").value = 1;
     this.$("ruler").children = all.filter((element) => element.tag === "line");
     this.$("windows").children = all.filter((element) => "low" in element.dataset);
@@ -241,9 +244,9 @@ export class Page {
     }
   }
 
-  // What the viewer says of the image of the screen.
-  async image() {
-    const buffer = await (await get(`i/${this.series.value}/${this.at}`)).arrayBuffer();
+  // What the viewer says of the image of the screen, or of that of a route.
+  async image(route = `i/${this.series.value}/${this.at}`) {
+    const buffer = await (await get(route)).arrayBuffer();
     const [width, height, channels, signed, slope, intercept, inverted, low, high, row, col, measurable] =
       new Float64Array(buffer, 0, 12);
     const raw = channels === 3 ? new Uint8Array(buffer, 96)
@@ -252,8 +255,8 @@ export class Page {
   }
 
   // The screen has it, with this window and its proportions.
-  async check(window) {
-    const image = await this.image();
+  async check(window, image) {
+    image ??= await this.image();
     const { low, high } = window ?? image;
     assert(!this.canvas.classList.has("absent") && !this.canvas.classList.has("late"));
     assert.equal(this.pixels.length, image.width * image.height * 4);

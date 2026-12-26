@@ -1,0 +1,303 @@
+//! The list of what can be seen. A disc may have dozens of series of one image,
+//! made to plan the others or computed from them: those of a study are one
+//! entry, after what is worth going through.
+
+use std::fmt::Write;
+
+use serde_json::{Value, json};
+
+use crate::doctor::{
+    Album, Clip, DoctorReport, Gap, Language, SeriesReport, colour, esc, number, ranges, title,
+};
+
+/// Images per second of a clip that does not say them: a usual number.
+const USUAL_RATE: f64 = 20.0;
+
+/// A list for the script, as an attribute, if there is something in it.
+fn attribute(name: &str, list: Vec<Value>) -> String {
+    match list.is_empty() {
+        true => String::new(),
+        false => format!(" data-{name}=\"{}\"", esc(&Value::from(list).to_string())),
+    }
+}
+
+/// Where each clip begins, how many images it has, how fast they go and what
+/// is said of that.
+fn clips(clips: &[Clip], lang: Language) -> Vec<Value> {
+    let texts = &lang.texts().viewer;
+    let clip = |clip: &Clip| {
+        let rate = clip.rate.unwrap_or(USUAL_RATE);
+        // Many are 1000 divided by 33.
+        let decimals = usize::from((rate - rate.round()).abs() >= 0.05);
+        let number = lang.decimal(rate, decimals);
+        let text = match clip.rate {
+            Some(_) => (texts.pace)(&number),
+            None => (texts.pace_unknown)(&number),
+        };
+        json!([clip.start, clip.length, rate, text])
+    };
+    clips.iter().map(clip).collect()
+}
+
+/// Before which image something is missing, and what is said of it.
+fn gaps(gaps: &[Gap], count: usize, lang: Language) -> Vec<Value> {
+    let (texts, impact) = (&lang.texts().viewer, &lang.texts().impact);
+    let gap = |gap: &Gap| {
+        let place = match gap.at {
+            0 => texts.gap_before.to_string(),
+            at if at == count => texts.gap_after.to_string(),
+            at => (texts.gap_between)(&lang.integer(at), &lang.integer(at + 1)),
+        };
+        let mut wrong = Vec::new();
+        if gap.missing > 0 {
+            wrong.push(lang.count(&impact.missing_slices, gap.missing));
+        }
+        if gap.unreadable > 0 {
+            wrong.push(lang.count(&impact.not_open, gap.unreadable));
+        }
+        if wrong.is_empty() {
+            wrong.push(texts.gap_wide.to_string());
+        }
+        let text = format!("{}.", lang.labelled(&place, &lang.join(&wrong)));
+        json!([gap.at, text])
+    };
+    gaps.iter().map(gap).collect()
+}
+
+/// A series with something to show.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    series: &'a SeriesReport,
+    album: &'a Album,
+}
+
+impl<'a> Shown<'a> {
+    fn new(series: &'a SeriesReport, albums: &'a [Album]) -> Option<Self> {
+        let place = number(series).parse::<usize>().ok()?.checked_sub(1)?;
+        let album = albums.get(place).filter(|album| !album.slices.is_empty())?;
+        Some(Self { series, album })
+    }
+
+    /// Whether it is, and always was, one image.
+    fn is_single(&self) -> bool {
+        self.series.image_count == 1 && self.album.clips.is_empty() && self.album.gaps.is_empty()
+    }
+
+    fn short(&self) -> String {
+        format!("{}. {}", number(self.series), self.series.plain_name)
+    }
+
+    /// The smaller, the more there is to see in it. The volumes go in the
+    /// order in which the report recommends them.
+    fn rank(&self, report: &DoctorReport) -> (usize, usize) {
+        let recommended = &report.recommended_series;
+        if let Some(place) = recommended
+            .iter()
+            .position(|id| *id == self.series.series_id)
+        {
+            return (0, place);
+        }
+        let kind = match (self.series.role_code, self.is_single()) {
+            ("blank", _) => 7,
+            ("localizer", _) => 6,
+            ("derived", true) => 5,
+            (_, true) => 4,
+            ("derived", false) => 3,
+            ("unordered", false) => 1,
+            _ => 2,
+        };
+        (kind, usize::MAX - self.album.slices.len())
+    }
+}
+
+/// What goes together in the list: what one study has of one patient.
+struct Group<'a> {
+    title: Option<String>,
+    patient: Option<usize>,
+    several: Vec<Shown<'a>>,
+    singles: Vec<Shown<'a>>,
+}
+
+struct List<'a> {
+    report: &'a DoctorReport,
+    lang: Language,
+    /// The number of the series that is most worth seeing.
+    best: &'a str,
+    out: String,
+}
+
+impl List<'_> {
+    /// Whose something is, for the page to say it always.
+    fn marks(&self, group: &Group<'_>) -> String {
+        let patient = group.patient.and_then(|n| self.report.patients.get(n - 1));
+        patient.map_or_else(String::new, |patient| {
+            format!(
+                " data-patient=\"{}\" data-colour=\"{}\"",
+                patient.number,
+                colour(patient.number)
+            )
+        })
+    }
+
+    /// The name in the list: of a closed one only this is seen, so whose it is
+    /// goes here too.
+    fn name(&self, group: &Group<'_>, name: &str) -> String {
+        let patient = group.patient.and_then(|n| self.report.patients.get(n - 1));
+        match patient {
+            Some(patient) => format!("{} · {name}", patient.label),
+            None => name.to_string(),
+        }
+    }
+
+    fn selected(&self, series: &[Shown<'_>]) -> &'static str {
+        match series.iter().any(|one| number(one.series) == self.best) {
+            true => " selected",
+            false => "",
+        }
+    }
+
+    fn series(&mut self, group: &Group<'_>, one: &Shown<'_>) {
+        let Shown { series, album } = one;
+        let (lang, number, short) = (self.lang, number(series), one.short());
+        let count = album.slices.len();
+        let mut name = self.name(group, &format!("{short} · {}", series.role));
+        // The name of those says already that there is one.
+        if series.role_code != "single_image" {
+            name.push_str(&format!(" · {}", lang.images(count, series.image_count)));
+        }
+        if let Some(description) = &series.description {
+            name.push_str(&format!(" · {description}"));
+        }
+        let mut marks = self.marks(group);
+        let whose = match &group.title {
+            Some(title) => format!("{title} · {short}"),
+            None => {
+                marks.push_str(" data-alone");
+                short.clone()
+            }
+        };
+        let whose = esc(&whose);
+        // Writing to a String cannot fail.
+        let _ = write!(
+            self.out,
+            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{marks} data-whose=\"{whose}\">{}</option>",
+            self.selected(&[*one]),
+            if album.alike { " data-alike" } else { "" },
+            if album.ct { " data-ct" } else { "" },
+            attribute("clips", clips(&album.clips, lang)),
+            attribute("gaps", gaps(&album.gaps, count, lang)),
+            esc(&name)
+        );
+        if album.overall.is_some() {
+            let texts = &lang.texts().viewer;
+            let views = attribute(
+                "views",
+                vec![texts.from_front.into(), texts.from_side.into()],
+            );
+            let _ = write!(
+                self.out,
+                "<option value=\"{number}-all\" data-count=\"2\"{views}{marks} data-whose=\"{whose}\">{}</option>",
+                esc(&format!("{short} · {}", texts.overall))
+            );
+        }
+    }
+
+    /// Some images, each one with its number, whose it is and what it is.
+    fn singles(&mut self, group: &Group<'_>) {
+        let lang = self.lang;
+        let part = |one: &Shown<'_>| {
+            let mut whose = one.short();
+            if let Some(title) = &group.title {
+                whose = format!("{title} · {whose}");
+            }
+            // The usual one tells nothing.
+            if one.series.role_code != "single_image" {
+                whose.push_str(&format!(" · {}", one.series.role));
+            }
+            if let Some(description) = &one.series.description {
+                whose.push_str(&format!(" · {description}"));
+            }
+            json!([number(one.series), whose, u8::from(one.album.ct)])
+        };
+        let parts: Vec<Value> = group.singles.iter().map(part).collect();
+        let first = group.singles[0].series;
+        let alike = |one: &Shown<'_>| one.series.plain_name == first.plain_name;
+        let kind = match group.singles.iter().all(alike) {
+            true => first.plain_name.as_str(),
+            false => lang.texts().viewer.singles,
+        };
+        let count = parts.len();
+        let images = lang.count(&lang.texts().words.images, count);
+        let mut numbers: Vec<usize> = group
+            .singles
+            .iter()
+            .filter_map(|one| number(one.series).parse().ok())
+            .collect();
+        numbers.sort_unstable();
+        let numbers = (lang.texts().words.numbers)(&ranges(&numbers));
+        let name = self.name(group, &format!("{kind} · {images} · {numbers}"));
+        let _ = write!(
+            self.out,
+            "<option value=\"g{}\"{} data-count=\"{count}\"{}{}>{}</option>",
+            number(first),
+            self.selected(&group.singles),
+            attribute("parts", parts),
+            self.marks(group),
+            esc(&name)
+        );
+    }
+
+    fn group(&mut self, group: &Group<'_>) {
+        if let Some(title) = &group.title {
+            let _ = write!(self.out, "<optgroup label=\"{}\">", esc(title));
+        }
+        for one in &group.several {
+            self.series(group, one);
+        }
+        match group.singles.as_slice() {
+            [] => {}
+            [one] => self.series(group, one),
+            _ => self.singles(group),
+        }
+        if group.title.is_some() {
+            self.out.push_str("</optgroup>");
+        }
+    }
+}
+
+/// The series by study and patient, numbered as in the report. The studies
+/// with something to go through are first, and those of a patient together.
+pub(super) fn choices(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
+    let only = report.studies.len() < 2 && report.patients.is_empty();
+    let mut groups = Vec::new();
+    for (index, study) in report.studies.iter().enumerate() {
+        for series in study.series.chunk_by(|a, b| a.patient == b.patient) {
+            let shown = series.iter().filter_map(|one| Shown::new(one, albums));
+            let (singles, several): (Vec<_>, Vec<_>) = shown.partition(Shown::is_single);
+            if singles.is_empty() && several.is_empty() {
+                continue;
+            }
+            groups.push(Group {
+                title: (!only).then(|| title(report, lang, index, series)),
+                patient: series[0].patient,
+                several,
+                singles,
+            });
+        }
+    }
+    groups.sort_by_key(|group| (group.patient, group.several.is_empty()));
+    let all = groups
+        .iter()
+        .flat_map(|group| group.several.iter().chain(&group.singles));
+    let best = all.min_by_key(|one| one.rank(report));
+    let mut list = List {
+        report,
+        lang,
+        best: best.map_or("", |one| number(one.series)),
+        out: String::new(),
+    };
+    for group in &groups {
+        list.group(group);
+    }
+    list.out
+}

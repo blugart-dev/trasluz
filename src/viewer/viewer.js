@@ -25,6 +25,9 @@
   let center = [0.5, 0.5]; // what is in the middle, as parts of the image
   let gaps = [];          // [image before which some are missing, what is said]
   let views = [];         // names of the images, if they are not slices
+  // Of the images of a group, one of each series: [number of the series, whose
+  // it is, whether it has the windows of a CT].
+  let parts = [];
 
   // A button without effect says so, and keeps the focus: some browsers send the
   // keys of a disabled one nowhere.
@@ -41,7 +44,7 @@
   // other out, and it would never end.
   const asked = new Set();
 
-  const key = (index) => series.value + "/" + index;
+  const key = (index) => (parts.length ? parts[index][0] + "/0" : series.value + "/" + index);
 
   function keep(name, image) {
     kept.set(name, image);
@@ -75,8 +78,9 @@
       const index = clip
         ? clip.start + (at - clip.start + away) % clip.length
         : at + away * step;
+      if (index < 0 || index >= count) continue;
       const name = key(index);
-      if (index < 0 || index >= count || name === current) continue;
+      if (name === current) continue;
       if (!kept.has(name) && !asked.has(name)) return index;
     }
     return null;
@@ -317,12 +321,14 @@
     }
     at = to;
     current = null;
+    // Another series: nothing of the last one is for it.
+    if (parts.length && to !== from) begin();
     if (!player.clip()) remember();
     player.update();
     tellGaps(from);
     const place = (at + 1) + " / " + count + (views[at] ? " · " + views[at] : "");
     slider.value = at + 1;
-    slider.setAttribute("aria-valuetext", place);
+    slider.setAttribute("aria-valuetext", parts.length ? place + " · " + parts[at][1] : place);
     $("where").textContent = place;
     enable("previous", at > 0);
     enable("next", at < count - 1);
@@ -393,22 +399,43 @@
     draw();
   }
 
-  function choose() {
+  const list = (text) => JSON.parse(text || "[]");
+
+  // At this image if it is given, or where the person was.
+  function choose(wanted = -1) {
     const option = series.selectedOptions[0];
     if (!option) return;
     asked.clear();
     count = Number(option.dataset.count);
-    const list = (text) => JSON.parse(text || "[]");
     gaps = list(option.dataset.gaps);
     views = list(option.dataset.views);
+    parts = list(option.dataset.parts);
     const moves = player.choose(list(option.dataset.clips));
     markGaps();
     offerOverall();
     const alike = "alike" in option.dataset;
     slider.max = count;
-    $("slices").hidden = $("how-to-move").hidden = count < 2;
-    $("windows").hidden = !("ct" in option.dataset);
+    for (const id of ["slices", "how-to-move", "how-to-turn"]) $(id).hidden = count < 2;
     current = null;
+    history.replaceState(null, "", "#" + series.value);
+    const before = wanted >= 0 ? wanted : remembered();
+    // Halfway through the body there is more to see than at its ends. What
+    // moves begins at its beginning.
+    const first = before >= 0 ? before : alike && !moves ? Math.floor(count / 2) : 0;
+    // Nobody has gone past anything to get here.
+    at = Math.min(first, count - 1);
+    step = 1;
+    begin();
+    see(at);
+  }
+
+  // Before the first image of a series is seen: whose it is, what is said of
+  // it, and all as it was.
+  function begin() {
+    const option = series.selectedOptions[0];
+    const [number, name, ct] = parts.length ? parts[at]
+      : [series.value.split("-")[0], option.dataset.whose, "ct" in option.dataset];
+    $("windows").hidden = !ct;
     shown = null;
     range = null;
     line = null;
@@ -422,24 +449,15 @@
     $("unreadable").hidden = true;
     $("loading").hidden = false;
     const whose = $("whose"), alone = "alone" in option.dataset;
-    whose.textContent = option.dataset.whose;
+    whose.textContent = name;
     whose.className = (option.dataset.colour || "whose") + (alone ? " alone" : "");
     $("notes").hidden = true;
     for (const notes of $("notes").children) {
-      notes.hidden = notes.dataset.series !== series.value.split("-")[0];
+      notes.hidden = notes.dataset.series !== number;
       if (notes.hidden) continue;
       $("notes").hidden = false;
       $("notes").classList.toggle("told", "told" in notes.dataset);
     }
-    history.replaceState(null, "", "#" + series.value);
-    const before = remembered();
-    // Halfway through the body there is more to see than at its ends. What
-    // moves begins at its beginning.
-    const first = before >= 0 ? before : alike && !moves ? Math.floor(count / 2) : 0;
-    // Nobody has gone past anything to get here.
-    at = Math.min(first, count - 1);
-    step = 1;
-    see(at);
   }
 
   // The whole body at once, of the series that have it.
@@ -458,13 +476,18 @@
 
   function chooseFromAddress() {
     const wanted = location.hash.slice(1);
+    let place = -1;
     for (const option of series.options) {
-      if (option.value === wanted) series.value = wanted;
+      // The report has a link to each series, also to those of a group.
+      const part = list(option.dataset.parts).findIndex(([number]) => number === wanted);
+      if (option.value !== wanted && part < 0) continue;
+      series.value = option.value;
+      place = part;
     }
-    choose();
+    choose(place);
   }
 
-  series.addEventListener("change", choose);
+  series.addEventListener("change", () => choose());
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
   for (const one of [series, brightness, contrast, $("speed")]) {

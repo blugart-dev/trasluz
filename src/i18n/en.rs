@@ -170,6 +170,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         is_normal: "It is normal to find it; it is not a medical image.",
         image_truncated: "It is truncated.",
         image_corrupt: "It is corrupt.",
+        no_image_inside: "It says it is an image, but has no image inside.",
         image_unreadable: "It cannot be read.",
         image_compression: "Trasluz cannot read its compression.",
         image_unsupported: "Trasluz cannot read this kind of image.",
@@ -209,6 +210,14 @@ pub(super) static CATALOG: Catalog = Catalog {
         corrupt: plural!(
             "{n} image is corrupt and cannot be opened.",
             "{n} images are corrupt and cannot be opened."
+        ),
+        no_image_inside: plural!(
+            "{n} file says it is an image, but has no image inside.",
+            "{n} files say they are images, but have no image inside."
+        ),
+        unknown_series: plural!(unnumbered
+            "It is not known which series it belongs to.",
+            "It is not known which series they belong to."
         ),
         unreadable: plural!(
             "{n} file cannot be read from the disc.",
@@ -311,6 +320,10 @@ pub(super) static CATALOG: Catalog = Catalog {
             "There is {n} DICOM file that is not an image (a report or annotations); this is normal.",
             "There are {n} DICOM files that are not images (reports or annotations); this is normal."
         ),
+        damaged_objects: plural!(
+            "{n} DICOM file that is not an image (a report or annotations) is damaged.",
+            "{n} DICOM files that are not images (reports or annotations) are damaged."
+        ),
         no_images: "There are files of a study, but no images.",
         index_corrupt: plural!(only
             "The disc index (DICOMDIR) is corrupt; some viewers will not open the disc.",
@@ -362,6 +375,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         irregular_spacing: "the spacing between slices is irregular.",
         truncated: "there are truncated images.",
         corrupt: "there are corrupt images.",
+        no_image_inside: "there are files that say they are images and have no image inside.",
         corrupt_frames: "there are corrupt images; the others in their files open.",
         unreadable: "there are files that cannot be read.",
         lost_data: "there are images that seem to have lost a part.",
@@ -427,6 +441,8 @@ Thank you."),
         not_for_diagnosis: "The images are here to be seen; this way of showing them is not enough for a diagnosis.",
         report: "See the report",
         see_images: "See the images",
+        see_image: "See the image",
+        singles: "Single images",
         close: "Close the viewer",
         closed: "The viewer is closed. You can close this page too. To see the images again, drop the copy on Trasluz once more.",
         series: "Series",
@@ -440,7 +456,8 @@ Thank you."),
         full_screen: "Full screen",
         leave_full_screen: "Leave full screen",
         loading: "Loading the image…",
-        how_to_zoom: "To zoom: the + and − buttons, the wheel with the Ctrl key (⌘ on a Mac) or two fingers. Once enlarged, drag the image to move it, or use Shift and the arrows. The wheel alone and the arrows alone always go through the images.",
+        how_to_zoom: "To zoom: the + and − buttons, the wheel with the Ctrl key (⌘ on a Mac) or two fingers. Once enlarged, drag the image to move it, or use Shift and the arrows.",
+        how_to_turn: "The wheel alone and the arrows alone always go through the images.",
         brightness: "Brightness",
         contrast: "Contrast",
         reset: "As it was",
@@ -490,6 +507,7 @@ Thank you."),
         best_for_3d: "Best for 3D",
         and_more: say!(n; "… and {n} more."),
         with_problems: say!(n; " ({n} with problems)"),
+        see_series: plural!(only "See the series", "See the {n} series"),
         request_label: "Text to ask for another copy",
         copy: "Copy request",
         copied: "Copied",

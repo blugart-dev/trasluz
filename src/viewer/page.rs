@@ -3,156 +3,12 @@
 
 use std::fmt::Write;
 
-use serde_json::{Value, json};
-
 use crate::doctor::{
-    About, Album, Clip, DoctorReport, Gap, Language, Line, Reasons, SeriesReport, Severity, colour,
-    esc, findings, icon, marked_findings, number, reasons, title, tone,
+    About, Album, DoctorReport, Language, Line, Reasons, Severity, esc, findings, icon,
+    marked_findings, number, reasons, tone,
 };
 
-/// Images per second of a clip that does not say them: a usual number.
-const USUAL_RATE: f64 = 20.0;
-
-/// A list for the script, as an attribute, if there is something in it.
-fn attribute(name: &str, list: Vec<Value>) -> String {
-    match list.is_empty() {
-        true => String::new(),
-        false => format!(" data-{name}=\"{}\"", esc(&Value::from(list).to_string())),
-    }
-}
-
-/// Where each clip begins, how many images it has, how fast they go and what
-/// is said of that.
-fn clips(clips: &[Clip], lang: Language) -> Vec<Value> {
-    let texts = &lang.texts().viewer;
-    let clip = |clip: &Clip| {
-        let rate = clip.rate.unwrap_or(USUAL_RATE);
-        // Many are 1000 divided by 33.
-        let decimals = usize::from((rate - rate.round()).abs() >= 0.05);
-        let number = lang.decimal(rate, decimals);
-        let text = match clip.rate {
-            Some(_) => (texts.pace)(&number),
-            None => (texts.pace_unknown)(&number),
-        };
-        json!([clip.start, clip.length, rate, text])
-    };
-    clips.iter().map(clip).collect()
-}
-
-/// Before which image something is missing, and what is said of it.
-fn gaps(gaps: &[Gap], count: usize, lang: Language) -> Vec<Value> {
-    let (texts, impact) = (&lang.texts().viewer, &lang.texts().impact);
-    let gap = |gap: &Gap| {
-        let place = match gap.at {
-            0 => texts.gap_before.to_string(),
-            at if at == count => texts.gap_after.to_string(),
-            at => (texts.gap_between)(&lang.integer(at), &lang.integer(at + 1)),
-        };
-        let mut wrong = Vec::new();
-        if gap.missing > 0 {
-            wrong.push(lang.count(&impact.missing_slices, gap.missing));
-        }
-        if gap.unreadable > 0 {
-            wrong.push(lang.count(&impact.not_open, gap.unreadable));
-        }
-        if wrong.is_empty() {
-            wrong.push(texts.gap_wide.to_string());
-        }
-        let text = format!("{}.", lang.labelled(&place, &lang.join(&wrong)));
-        json!([gap.at, text])
-    };
-    gaps.iter().map(gap).collect()
-}
-
-/// Some series of one study and one patient that have something to show,
-/// numbered as in the report. `title` says whose they are.
-fn options(
-    report: &DoctorReport,
-    series: &[SeriesReport],
-    albums: &[Album],
-    lang: Language,
-    title: Option<&str>,
-) -> String {
-    let mut out = String::new();
-    for series in series {
-        let number = number(series);
-        let place = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-        let Some(album) = place
-            .and_then(|place| albums.get(place))
-            .filter(|album| !album.slices.is_empty())
-        else {
-            continue;
-        };
-        let count = album.slices.len();
-        let images = lang.images(count, series.image_count);
-        let short = format!("{number}. {}", series.plain_name);
-        let mut name = format!("{short} · {} · {images}", series.role);
-        let mut marks = String::new();
-        // Said here too: of a closed list, only this is seen.
-        if let Some(patient) = series.patient.and_then(|n| report.patients.get(n - 1)) {
-            name = format!("{} · {name}", patient.label);
-            marks = format!(
-                " data-patient=\"{}\" data-colour=\"{}\"",
-                patient.number,
-                colour(patient.number)
-            );
-        }
-        if let Some(description) = &series.description {
-            name.push_str(&format!(" · {description}"));
-        }
-        let whose = match title {
-            Some(title) => format!("{title} · {short}"),
-            None => short.clone(),
-        };
-        if title.is_none() {
-            marks.push_str(" data-alone");
-        }
-        let whose = esc(&whose);
-        // Writing to a String cannot fail.
-        let _ = write!(
-            out,
-            "<option value=\"{number}\" data-count=\"{count}\"{}{}{}{}{marks} data-whose=\"{whose}\">{}</option>",
-            if album.alike { " data-alike" } else { "" },
-            if album.ct { " data-ct" } else { "" },
-            attribute("clips", clips(&album.clips, lang)),
-            attribute("gaps", gaps(&album.gaps, count, lang)),
-            esc(&name)
-        );
-        if album.overall.is_some() {
-            let texts = &lang.texts().viewer;
-            let views = attribute(
-                "views",
-                vec![texts.from_front.into(), texts.from_side.into()],
-            );
-            let _ = write!(
-                out,
-                "<option value=\"{number}-all\" data-count=\"2\"{views}{marks} data-whose=\"{whose}\">{}</option>",
-                esc(&format!("{short} · {}", texts.overall))
-            );
-        }
-    }
-    out
-}
-
-/// The series by study and patient.
-fn choices(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
-    let mut out = String::new();
-    for (index, study) in report.studies.iter().enumerate() {
-        for series in study.series.chunk_by(|a, b| a.patient == b.patient) {
-            if report.studies.len() < 2 && report.patients.is_empty() {
-                out.push_str(&options(report, series, albums, lang, None));
-                continue;
-            }
-            let title = title(report, lang, index, series);
-            let inside = options(report, series, albums, lang, Some(&title));
-            if !inside.is_empty() {
-                let title = esc(&title);
-                let _ = write!(out, "<optgroup label=\"{title}\">{inside}</optgroup>");
-            }
-        }
-    }
-    out
-}
+use super::choices::choices;
 
 /// How good the copy is, and why, before the images.
 fn verdict(report: &DoctorReport, lang: Language) -> String {
@@ -250,7 +106,7 @@ fn cine(lang: Language) -> String {
     )
 }
 
-/// The page starts with the series of its `#number`, or with the first.
+/// The page starts with the series of its `#number`, or with the most useful.
 pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
     let texts = lang.texts();
     let viewer = &texts.viewer;
@@ -326,7 +182,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
 <p class=\"help\" id=\"how-to-gaps\" hidden>{how_to_gaps}</p>
 <p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
-<p class=\"help\">{how_to_zoom}</p>
+<p class=\"help\">{how_to_zoom} <span id=\"how-to-turn\">{how_to_turn}</span></p>
 </div>
 </main>
 </body>
@@ -358,6 +214,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         full_screen = esc(viewer.full_screen),
         leave_full_screen = esc(viewer.leave_full_screen),
         how_to_zoom = esc(viewer.how_to_zoom),
+        how_to_turn = esc(viewer.how_to_turn),
         previous = arrow("previous", "‹", viewer.previous),
         next = arrow("next", "›", viewer.next),
         brightness = slider("brightness", viewer.brightness),

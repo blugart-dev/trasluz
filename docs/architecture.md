@@ -151,7 +151,7 @@ into focused modules.
   `http.rs` reads requests and writes answers, `token.rs` makes the secret of
   the address, `images.rs` reads one image at a time and prepares it,
   `overall.rs` makes the two pictures of a whole PET, and
-  `page.rs` writes the page. `viewer.js`, `cine.js` (which plays clips),
+  `page.rs` writes the page, and `choices.rs` its list of series. `viewer.js`, `cine.js` (which plays clips),
   `viewer.css` and `alive.js` are inside the program. The doctor gives it an `Album` per series: the images that open,
   in order, what their files were, whether they can be measured, its clips and
   its gaps. `tests/viewer_*.mjs` run the scripts of the page in Node, with the

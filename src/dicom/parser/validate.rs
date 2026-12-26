@@ -5,7 +5,7 @@ use crate::error::Error;
 
 use super::elements::defined_pixel_bytes;
 use super::metadata::{
-    frame_metadata_from_group, hash_digest_bytes, is_known_non_image_sop_class,
+    describes_an_image, frame_metadata_from_group, hash_digest_bytes, is_known_non_image_sop_class,
     is_non_image_object, is_standard_image_sop_class, raw_metadata_heap_bytes,
     resolve_enhanced_frames, top_level_functional_group, validate_uncompressed_pixel_data,
 };
@@ -79,6 +79,10 @@ fn build_palette(fields: &RawFields) -> Result<PaletteColorLut, Error> {
     })
 }
 
+/// Begins the error of a file that says that it is an image and has nothing of
+/// one: it is not that a part of it has been lost.
+pub(crate) const NOTHING_INSIDE: &str = "the file says it is an image and holds none";
+
 /// Whether an image must say where it lies in the patient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Geometry {
@@ -149,6 +153,11 @@ pub(super) fn validate_image_fields(
                 .unwrap_or_default();
             return Err(Error::NotImage(format!(
                 "missing PixelData (7FE0,0010); file is not a supported DICOM image object{detail}"
+            )));
+        }
+        if !describes_an_image(&fields) {
+            return Err(parse_error(format!(
+                "{NOTHING_INSIDE}: no PixelData (7FE0,0010), nor anything that describes one"
             )));
         }
         return Err(parse_error(

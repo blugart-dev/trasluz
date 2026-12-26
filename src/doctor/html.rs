@@ -11,7 +11,7 @@ use crate::i18n::Catalog;
 
 /// Series shown open in each study; the rest is one click away.
 const SERIES_SHOWN: usize = 4;
-/// Studies shown open.
+/// Studies whose series are in sight. Of the others, what they are.
 const STUDIES_SHOWN: usize = 3;
 /// Longest list of files; nobody reads further.
 const LIST_LIMIT: usize = 100;
@@ -203,11 +203,15 @@ impl Page {
         self.raw("</section>\n");
     }
 
-    /// To all the images of a series, or to the first ones without a number.
-    fn images_link(&mut self, series: &str) {
+    /// To the images of a series, or to the first ones without a number.
+    fn images_link(&mut self, series: &str, count: usize) {
         if self.live {
             self.raw("<p class=\"images\">");
-            let text = self.texts().viewer.see_images;
+            let texts = &self.texts().viewer;
+            let text = match count {
+                1 => texts.see_image,
+                _ => texts.see_images,
+            };
             let class = if series.is_empty() {
                 "class=\"button\" "
             } else {
@@ -275,13 +279,20 @@ impl Page {
         }
         self.element("p", &series.usable_reason);
         if series.readable_image_count > 0 {
-            self.images_link(number(series));
+            self.images_link(number(series), series.readable_image_count);
         }
         self.issues(&series.issues, series.status_code);
         self.raw("</div></article>");
     }
 
-    fn study(&mut self, report: &DoctorReport, study: &StudyReport, title: Option<String>) {
+    /// With this many of its series in sight.
+    fn study(
+        &mut self,
+        report: &DoctorReport,
+        study: &StudyReport,
+        title: Option<String>,
+        in_sight: usize,
+    ) {
         if let Some(title) = title {
             // The patient of its first series: if there are more, each says its own.
             let class = match study.series.first().and_then(|series| series.patient) {
@@ -296,7 +307,7 @@ impl Page {
         }
         self.issues(&study.issues, study.status_code);
         let several_volumes = study.series.iter().filter(|s| s.use_for_3d).count() > 1;
-        let (shown, rest) = study.series.split_at(SERIES_SHOWN.min(study.series.len()));
+        let (shown, rest) = study.series.split_at(in_sight.min(study.series.len()));
         for series in shown {
             self.series_card(report, series, several_volumes);
         }
@@ -304,7 +315,11 @@ impl Page {
             return;
         }
         let texts = self.texts();
-        let mut summary = self.lang.count(&texts.words.more_series, rest.len());
+        let text = match in_sight {
+            0 => &texts.page.see_series,
+            _ => &texts.words.more_series,
+        };
+        let mut summary = self.lang.count(text, rest.len());
         let bad = rest
             .iter()
             .filter(|series| matches!(series.status_code, Status::Problem | Status::Unusable))
@@ -327,20 +342,20 @@ impl Page {
         self.raw("<section class=\"card\">");
         let texts = self.texts();
         self.element("h2", texts.page.inside);
-        self.element("p class=\"muted\"", texts.page.what_a_series_is);
+        // One image has nothing to do with slices.
+        if report.summary.image_file_count > 1 {
+            self.element("p class=\"muted\"", texts.page.what_a_series_is);
+        }
         if let [only] = report.studies.as_slice() {
-            self.study(report, only, None);
+            self.study(report, only, None, SERIES_SHOWN);
         } else {
             for (index, study) in report.studies.iter().enumerate() {
                 let title = title(report, self.lang, index, &study.series);
-                if index < STUDIES_SHOWN {
-                    self.study(report, study, Some(title));
-                } else {
-                    self.raw("<details>");
-                    self.element("summary", &format!("{title} · {}", study.what_it_is));
-                    self.study(report, study, None);
-                    self.raw("</details>");
-                }
+                let in_sight = match index < STUDIES_SHOWN {
+                    true => SERIES_SHOWN,
+                    false => 0,
+                };
+                self.study(report, study, Some(title), in_sight);
             }
         }
         self.raw("</section>\n");
@@ -394,6 +409,7 @@ impl Page {
         if let Some(zip) = &report.media.zip {
             self.paths(texts.page.zip_not_opened, &zip.unsafe_entries);
         }
+        self.file_issues(&report.file_issues);
         if !report.non_dicom.is_empty() {
             self.element("p", texts.page.not_dicom);
             // The ones that matter first.
@@ -443,9 +459,13 @@ impl Page {
     fn footer(&mut self, report: &DoctorReport) {
         let texts = &report.disclaimers;
         self.raw("<footer>");
-        self.element("p", self.texts().page.keep_private);
+        let mut privacy = texts.privacy.clone();
+        if report.has_pictures() {
+            self.element("p", self.texts().page.keep_private);
+            privacy = format!("{} {privacy}", texts.thumbnails);
+        }
         for text in [
-            format!("{} {}", texts.thumbnails, texts.privacy),
+            privacy,
             format!("{} {}", texts.medical, texts.no_interpretation),
             texts.completeness.clone(),
         ] {
@@ -501,7 +521,7 @@ pub(crate) fn render_html(report: &DoctorReport, live: bool) -> String {
         page.element("p class=\"limits\"", &report.disclaimers.integrity);
     }
     if report.summary.open_image_count > 0 {
-        page.images_link("");
+        page.images_link("", report.summary.open_image_count);
     }
     page.raw("</section>\n");
     page.findings_section(report, Severity::Defect, texts.page.what_is_wrong);

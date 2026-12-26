@@ -145,7 +145,7 @@ fn series_name(lang: Language, series: &SeriesReport, names: Names<'_>, only: bo
 }
 
 /// "2-5, 8", from numbers in order.
-fn ranges(numbers: &[usize]) -> String {
+pub(crate) fn ranges(numbers: &[usize]) -> String {
     let runs = numbers.chunk_by(|a, b| a + 1 == *b).map(|run| match run {
         [first, _, .., last] => format!("{first}-{last}"),
         few => few
@@ -182,6 +182,7 @@ fn general_message(lang: Language, issue: &Issue) -> String {
         "irregular_spacing" => texts.irregular_spacing,
         "truncated_files" => texts.truncated,
         "corrupt_files" => texts.corrupt,
+        "no_image_inside" => texts.no_image_inside,
         "corrupt_frames" => texts.corrupt_frames,
         "unreadable_files" => texts.unreadable,
         "lost_data" => texts.lost_data,

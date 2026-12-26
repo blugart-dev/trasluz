@@ -194,7 +194,7 @@ fn tell_result(lang: Language, report: &DoctorReport, path: Option<&Path>) {
     }
     if let Some(path) = path {
         verdict.push_str(&format!("\n\n{}\n  {}", texts.saved_in, path.display()));
-        if report.verdict_code != Status::NoStudies {
+        if report.has_pictures() {
             verdict.push_str(&format!("\n{}", texts.keep_private));
         }
     }

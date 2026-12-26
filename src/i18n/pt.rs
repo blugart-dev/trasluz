@@ -170,6 +170,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         is_normal: "É normal que esteja aí; não é uma imagem médica.",
         image_truncated: "Está cortado.",
         image_corrupt: "Está danificado.",
+        no_image_inside: "Diz ser uma imagem, mas não tem nenhuma dentro.",
         image_unreadable: "Não pode ser lido.",
         image_compression: "O Trasluz não sabe ler sua compressão.",
         image_unsupported: "O Trasluz não sabe ler este tipo de imagem.",
@@ -209,6 +210,14 @@ pub(super) static CATALOG: Catalog = Catalog {
         corrupt: plural!(
             "{n} imagem está danificada e não abre.",
             "{n} imagens estão danificadas e não abrem."
+        ),
+        no_image_inside: plural!(
+            "{n} arquivo diz ser uma imagem, mas não tem nenhuma dentro.",
+            "{n} arquivos dizem ser imagens, mas não têm nenhuma dentro."
+        ),
+        unknown_series: plural!(unnumbered
+            "Não se sabe de que série é.",
+            "Não se sabe de que séries são."
         ),
         unreadable: plural!(
             "{n} arquivo não pode ser lido do disco.",
@@ -311,6 +320,10 @@ pub(super) static CATALOG: Catalog = Catalog {
             "Há {n} arquivo DICOM que não é uma imagem (um laudo ou marcações); é normal.",
             "Há {n} arquivos DICOM que não são imagens (laudos ou marcações); é normal."
         ),
+        damaged_objects: plural!(
+            "{n} arquivo DICOM que não é uma imagem (um laudo ou marcações) está danificado.",
+            "{n} arquivos DICOM que não são imagens (laudos ou marcações) estão danificados."
+        ),
         no_images: "Há arquivos de um exame, mas nenhuma imagem.",
         index_corrupt: plural!(only
             "O índice do disco (DICOMDIR) está danificado; alguns visualizadores não vão abrir o disco.",
@@ -362,6 +375,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         irregular_spacing: "os cortes não estão a distâncias iguais.",
         truncated: "há imagens cortadas.",
         corrupt: "há imagens danificadas.",
+        no_image_inside: "há arquivos que dizem ser imagens e não têm nenhuma dentro.",
         corrupt_frames: "há imagens danificadas; as outras dos mesmos arquivos abrem.",
         unreadable: "há arquivos que não podem ser lidos.",
         lost_data: "há imagens que parecem ter perdido uma parte.",
@@ -430,6 +444,8 @@ Agradeço desde já."),
         not_for_diagnosis: "As imagens são para ver; esta forma de mostrá-las não basta para um diagnóstico.",
         report: "Ver o relatório",
         see_images: "Ver as imagens",
+        see_image: "Ver a imagem",
+        singles: "Imagens isoladas",
         close: "Fechar o visualizador",
         closed: "O visualizador está fechado. Você também já pode fechar esta página. Para ver as imagens de novo, arraste outra vez a cópia para o Trasluz.",
         series: "Série",
@@ -443,7 +459,8 @@ Agradeço desde já."),
         full_screen: "Tela cheia",
         leave_full_screen: "Sair da tela cheia",
         loading: "Carregando a imagem…",
-        how_to_zoom: "Para ampliar: os botões + e −, a roda com a tecla Ctrl (⌘ no Mac) ou dois dedos. Depois de ampliada, arraste a imagem para movê-la, ou use Shift e as setas. A roda sozinha e as setas sozinhas sempre passam as imagens.",
+        how_to_zoom: "Para ampliar: os botões + e −, a roda com a tecla Ctrl (⌘ no Mac) ou dois dedos. Depois de ampliada, arraste a imagem para movê-la, ou use Shift e as setas.",
+        how_to_turn: "A roda sozinha e as setas sozinhas sempre passam as imagens.",
         brightness: "Brilho",
         contrast: "Contraste",
         reset: "Como estava",
@@ -493,6 +510,7 @@ Agradeço desde já."),
         best_for_3d: "Melhor para 3D",
         and_more: say!(n; "… e mais {n}."),
         with_problems: say!(n; " ({n} com problemas)"),
+        see_series: plural!(only "Ver a série", "Ver as {n} séries"),
         request_label: "Texto para pedir outra cópia",
         copy: "Copiar pedido",
         copied: "Copiado",

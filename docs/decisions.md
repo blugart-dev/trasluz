@@ -607,6 +607,18 @@ by topic rather than by chronology.
     multi-byte Asian sets that Trasluz does not read, are never called different
     from a Latin name; two of them are still compared with each other.
   - Findings of the same kind in more than three series are told as one line.
+  - "Damaged" is for what was whole once. A file whose class is that of an image and
+    has no pixels, size, depth, spacing or position has nothing to show that it
+    ever was: it says that it is an image and has none (`no_image_inside`). It is
+    still a defect, counts as an image that does not open and is asked for, as
+    the clinic is who can tell. Any of those elements, a tail of zeros or a cut
+    make it damaged as before.
+  - The class of an object is read from its header too, which survives more
+    damage. An index of a disc (`1.2.840.10008.1.3.10`) is never an image,
+    whatever its name; other damaged objects (`damaged_objects`) are a defect of
+    the copy and not an image less.
+  - If a damaged image does not say its series, that is said: a finding without
+    a place looks like an oversight.
 - Files that bend the standard (`parser/repair.rs`). A file is not damaged
   because its writer was careless, and another copy would be the same.
   - Only the doctor forgives, and only after the strict reading failed: no
@@ -664,7 +676,12 @@ by topic rather than by chronology.
 - `schema_version` 2 of the JSON adds `verdict_code`, `status_code`,
   `role_code`, `kind_code`, issue `code` and `severity`, `what_to_do` and
   `how_to_view`. `patients`, and `patient` in each series, came later without
-  another version: they are only there when there are several.
+  another version: they are only there when there are several. So did
+  `file_issues` at the top, for the files that belong to no series.
+- The report shows whole the first three studies. Of the others, what they are and
+  how many series they have, and these one click away: a heading with nothing
+  below looked like an empty study. That it has images of the patient is said only
+  if it has them.
 - MCP:
   - The read-only `doctor` tool accepts a confined folder or relative `.zip`
     path (or opaque folder id) plus `lang` (`en` by default), applies the
@@ -676,6 +693,22 @@ by topic rather than by chronology.
 - After a drop, the images; `trasluz doctor` still writes only the report. The
   same report is a page of the viewer with links to each series. The page of the
   images begins with the verdict of the copy and its reasons.
+- The list of series (`choices.rs`). A disc has dozens of series of one image,
+  that plan the others or were computed from them, and what one looks for was lost
+  among them.
+  - The single images of one study and patient are one entry, last. Never of
+    two: whose they are matters more than a short list. One alone stays as it
+    was, and so does what was more than one image: a clip, or a series that lost
+    the others, where being one is the news.
+  - The page has nothing new to go through them: it is a series whose image N is
+    the only one of another. What suits one says nothing of the next, so each is
+    seen as it was. They have no order in the body, so it begins at the first.
+  - The address of a series of a group, which the report has, leads to its image.
+    That of the group has a `g`, not to be taken for a series.
+  - It opens at the first volume that the report recommends. Without one: series
+    without order, others, derived, single images, single derived, those to plan
+    and blank ones; the longest of its kind. The patients keep their order, and
+    in each one the studies with something to go through are first.
 - Whose the image is goes in a bar next to it, inside what fills the screen, with
   one of four colours that no verdict has. The list of series says it too, as a
   closed list does not show its groups.

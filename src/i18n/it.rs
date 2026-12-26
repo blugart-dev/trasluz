@@ -171,6 +171,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         is_normal: "È normale che ci sia; non è un'immagine medica.",
         image_truncated: "È troncato.",
         image_corrupt: "È danneggiato.",
+        no_image_inside: "Risulta essere un'immagine, ma non ne contiene nessuna.",
         image_unreadable: "Non si può leggere.",
         image_compression: "Trasluz non sa leggere la sua compressione.",
         image_unsupported: "Trasluz non sa leggere questo tipo di immagine.",
@@ -210,6 +211,14 @@ pub(super) static CATALOG: Catalog = Catalog {
         corrupt: plural!(
             "{n} immagine è danneggiata e non si apre.",
             "{n} immagini sono danneggiate e non si aprono."
+        ),
+        no_image_inside: plural!(
+            "{n} file risulta essere un'immagine, ma non ne contiene nessuna.",
+            "{n} file risultano essere immagini, ma non ne contengono nessuna."
+        ),
+        unknown_series: plural!(unnumbered
+            "Non si sa di quale serie sia.",
+            "Non si sa di quali serie siano."
         ),
         unreadable: plural!(
             "{n} file non si può leggere dal disco.",
@@ -312,6 +321,10 @@ pub(super) static CATALOG: Catalog = Catalog {
             "C'è {n} file DICOM che non è un'immagine (un referto o delle annotazioni); è normale.",
             "Ci sono {n} file DICOM che non sono immagini (referti o annotazioni); è normale."
         ),
+        damaged_objects: plural!(
+            "{n} file DICOM che non è un'immagine (un referto o delle annotazioni) è danneggiato.",
+            "{n} file DICOM che non sono immagini (referti o annotazioni) sono danneggiati."
+        ),
         no_images: "Ci sono file di un esame, ma nessuna immagine.",
         index_corrupt: plural!(only
             "L'indice del disco (DICOMDIR) è danneggiato; alcuni visualizzatori non apriranno il disco.",
@@ -363,6 +376,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         irregular_spacing: "le sezioni non sono a distanze uguali.",
         truncated: "ci sono immagini troncate.",
         corrupt: "ci sono immagini danneggiate.",
+        no_image_inside: "ci sono file che risultano essere immagini ma non ne contengono nessuna.",
         corrupt_frames: "ci sono immagini danneggiate; le altre dei loro file si aprono.",
         unreadable: "ci sono file che non si possono leggere.",
         lost_data: "ci sono immagini che sembrano aver perso una parte.",
@@ -431,6 +445,8 @@ Grazie."),
         not_for_diagnosis: "Le immagini sono da guardare; questo modo di mostrarle non basta per una diagnosi.",
         report: "Vedi il rapporto",
         see_images: "Vedi le immagini",
+        see_image: "Vedi l'immagine",
+        singles: "Immagini singole",
         close: "Chiudi il visualizzatore",
         closed: "Il visualizzatore è chiuso. Può chiudere anche questa pagina. Per rivedere le immagini, trascini di nuovo la copia su Trasluz.",
         series: "Serie",
@@ -444,7 +460,8 @@ Grazie."),
         full_screen: "Schermo intero",
         leave_full_screen: "Esci da schermo intero",
         loading: "Caricamento dell'immagine…",
-        how_to_zoom: "Per ingrandire: i pulsanti + e −, la rotellina con il tasto Ctrl (⌘ su Mac) o due dita. Una volta ingrandita, trascini l'immagine per spostarla, o usi Maiusc e le frecce. La rotellina da sola e le frecce da sole scorrono sempre le immagini.",
+        how_to_zoom: "Per ingrandire: i pulsanti + e −, la rotellina con il tasto Ctrl (⌘ su Mac) o due dita. Una volta ingrandita, trascini l'immagine per spostarla, o usi Maiusc e le frecce.",
+        how_to_turn: "La rotellina da sola e le frecce da sole scorrono sempre le immagini.",
         brightness: "Luminosità",
         contrast: "Contrasto",
         reset: "Come prima",
@@ -494,6 +511,7 @@ Grazie."),
         best_for_3d: "Migliore per il 3D",
         and_more: say!(n; "… e altri {n}."),
         with_problems: say!(n; " ({n} con problemi)"),
+        see_series: plural!(only "Vedi la serie", "Vedi le {n} serie"),
         request_label: "Testo per chiedere un'altra copia",
         copy: "Copia la richiesta",
         copied: "Copiato",

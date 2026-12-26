@@ -1,4 +1,5 @@
 use super::charset::CharacterSet;
+use super::metadata::{INDEX_SOP_CLASS, is_known_non_image_sop_class};
 use super::primitives::*;
 use super::reduce::{Keep, readable_part};
 use super::sequences::skip_value_after_header;
@@ -7,6 +8,8 @@ use super::types::TransferSyntax;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DicomSummary {
+    /// What kind of file it says it is.
+    pub(crate) sop_class_uid: Option<String>,
     pub(crate) series_uid: Option<String>,
     pub(crate) study_uid: Option<String>,
     pub(crate) modality: Option<String>,
@@ -24,8 +27,9 @@ impl DicomSummary {
     /// standard has them.
     const USUAL_LENGTH: usize = 64;
 
-    fn texts(&mut self) -> [&mut Option<String>; 8] {
+    fn texts(&mut self) -> [&mut Option<String>; 9] {
         [
+            &mut self.sop_class_uid,
             &mut self.series_uid,
             &mut self.study_uid,
             &mut self.modality,
@@ -35,6 +39,17 @@ impl DicomSummary {
             &mut self.patient_birth_date,
             &mut self.accession_number,
         ]
+    }
+
+    /// Whether it is an index of a disc, whatever its name is.
+    pub(crate) fn is_index(&self) -> bool {
+        self.sop_class_uid.as_deref() == Some(INDEX_SOP_CLASS)
+    }
+
+    /// Whether it says that it is not an image: a report, annotations…
+    pub(crate) fn is_other_object(&self) -> bool {
+        let class = self.sop_class_uid.as_deref();
+        class.is_some_and(is_known_non_image_sop_class)
     }
 
     /// Memory that its texts take.
@@ -113,6 +128,7 @@ fn scan_dataset(
         let text = |value| Some(character_set.decode(value)).filter(|text| !text.is_empty());
         match header.tag {
             TAG_SPECIFIC_CHARACTER_SET => character_set = CharacterSet::from_value(value),
+            TAG_SOP_CLASS_UID => out.sop_class_uid = decode_optional_text(value),
             TAG_SERIES_UID => out.series_uid = decode_optional_text(value),
             TAG_STUDY_UID => out.study_uid = decode_optional_text(value),
             TAG_MODALITY => out.modality = decode_optional_text(value),
@@ -136,6 +152,20 @@ fn scan_dataset(
     }
 }
 
+/// The kind of file that its header says, from `pos`.
+fn class_in_header(data: &[u8], mut pos: usize) -> Option<String> {
+    while data.get(pos..)?.starts_with(&[2, 0]) {
+        let header = read_header(data, &mut pos, data.len(), true, ByteOrder::Little).ok()?;
+        let end = pos.checked_add(usize::try_from(header.length).ok()?)?;
+        let value = data.get(pos..end)?;
+        if header.tag == TAG_META_SOP_CLASS_UID {
+            return decode_optional_text(value);
+        }
+        pos = end;
+    }
+    None
+}
+
 /// Best-effort read of top-level reporting tags from a Part 10 file. Never
 /// returns or logs patient identity values.
 pub(crate) fn scan_dicom_summary(data: &[u8]) -> Option<DicomSummary> {
@@ -153,6 +183,7 @@ pub(crate) fn scan_dicom_summary(data: &[u8]) -> Option<DicomSummary> {
     let order = syntax.byte_order();
     let mut summary = DicomSummary {
         transfer_syntax_uid: ts_uid,
+        sop_class_uid: class_in_header(data, 132),
         ..DicomSummary::default()
     };
     if syntax.is_deflated() {

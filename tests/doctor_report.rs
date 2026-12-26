@@ -244,9 +244,10 @@ fn several_studies_are_told_apart() {
     for study in 1..=5 {
         assert!(html.contains(&format!("Estudio {study}")));
     }
-    // Only the first ones are shown open.
-    assert!(html.contains("<summary>Estudio 4"));
-    assert!(!html.contains("<summary>Estudio 3"));
+    // Only the first ones are shown open. The others are not empty headings.
+    let (open, folded) = html.split_once("Estudio 4").unwrap();
+    assert!(open.contains("Estudio 3") && !open.contains("<summary>Ver la serie"));
+    assert_eq!(folded.matches("<summary>Ver la serie</summary>").count(), 2);
 }
 
 #[test]

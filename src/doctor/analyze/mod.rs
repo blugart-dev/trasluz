@@ -6,8 +6,9 @@ use std::path::Path;
 use super::media::{InputKind, MediaInput};
 use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
 use super::{
-    Album, DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry,
-    PatientReport, Privacy, Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
+    Album, DoctorOptions, DoctorReport, FileIssue, InputReport, Issue, Language, MediaReport,
+    NonDicomEntry, PatientReport, Privacy, Progress, SeriesReport, Severity, Status, StudyReport,
+    SummaryReport,
 };
 
 mod compression;
@@ -24,7 +25,7 @@ mod scan;
 mod series;
 mod stacks;
 mod views;
-use failures::{FailKind, FailedRecord, failure_issues};
+use failures::{FailKind, FailedRecord, issues_without_series};
 use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};
 use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
@@ -281,6 +282,18 @@ fn by_patient(studies: &Studies, lang: Language) -> Patients<'_> {
     }
 }
 
+/// Which files they are, and what is wrong with each one.
+fn file_issues<'a>(
+    context: &SeriesContext<'_>,
+    records: impl IntoIterator<Item = &'a FailedRecord>,
+) -> Vec<FileIssue> {
+    let one = |record: &FailedRecord| {
+        let key = &context.media.files[record.file_index].key;
+        record.file_issue(context.lang, context.privacy, key)
+    };
+    records.into_iter().map(one).collect()
+}
+
 fn build_study(
     context: &SeriesContext<'_>,
     uid: Option<&str>,
@@ -327,7 +340,7 @@ fn build_study(
     let mut issues: Vec<Issue> = identity_issue(&draft.identities, lang)
         .into_iter()
         .collect();
-    issues.extend(failure_issues(&draft.orphans, lang, privacy));
+    issues.extend(issues_without_series(&draft.orphans, lang, privacy));
     let inconsistent = draft.identities.worst() != Match::Same;
     let usable = series.iter().any(|series| series.usable);
     let status = Status::new(
@@ -385,14 +398,7 @@ fn build_study(
         },
         recommended_series_ids: Vec::new(),
         issues,
-        file_issues: draft
-            .orphans
-            .iter()
-            .map(|record| {
-                let key = &context.media.files[record.file_index].key;
-                record.file_issue(lang, privacy, key)
-            })
-            .collect(),
+        file_issues: file_issues(context, &draft.orphans),
         series,
     };
     (report, images)
@@ -472,12 +478,20 @@ fn other_file_issues(files: &OtherFiles, lang: Language) -> Vec<Issue> {
 fn copy_issues(
     studies: &Studies,
     unknown: &[FailedRecord],
-    objects: usize,
+    [objects, damaged_objects]: [usize; 2],
     doubt: bool,
     lang: Language,
     privacy: &Privacy,
 ) -> Vec<Issue> {
-    let mut issues = failure_issues(unknown, lang, privacy);
+    let mut issues = issues_without_series(unknown, lang, privacy);
+    if damaged_objects > 0 {
+        issues.push(Issue::counted(
+            "damaged_objects",
+            Severity::Defect,
+            damaged_objects,
+            lang.count(&lang.texts().copy.damaged_objects, damaged_objects),
+        ));
+    }
     // Within one study it is said there; here, only between studies.
     let mut everyone = Identities::default();
     for study in studies.values() {
@@ -547,7 +561,9 @@ pub(crate) fn analyze_media(
     }
     let (object_records, failed): (Vec<_>, Vec<_>) = failed
         .into_iter()
-        .partition(|record| record.kind == FailKind::NonImage);
+        .partition(|record| matches!(record.kind, FailKind::NonImage | FailKind::DamagedObject));
+    let is_damaged = |record: &&FailedRecord| record.kind == FailKind::DamagedObject;
+    let damaged_objects: Vec<_> = object_records.iter().filter(is_damaged).collect();
     let objects = object_records.len();
     let corrupt_frames: usize = images.iter().map(|image| image.frames.corrupt.len()).sum();
     let failed_count = failed.len() + corrupt_frames;
@@ -587,7 +603,7 @@ pub(crate) fn analyze_media(
     issues.extend(copy_issues(
         &studies,
         &unknown,
-        objects,
+        [objects - damaged_objects.len(), damaged_objects.len()],
         patients.doubt,
         lang,
         &privacy,
@@ -701,6 +717,7 @@ pub(crate) fn analyze_media(
             problems: media_issues,
         },
         non_dicom: other_files.entries,
+        file_issues: file_issues(&context, unknown.iter().chain(damaged_objects)),
         issues,
         patients: patients.reports,
         recommended_for_3d_series: recommended.clone(),

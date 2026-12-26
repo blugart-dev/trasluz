@@ -5,6 +5,18 @@ with `0.`, anything may change from one to the next.
 
 ## Unreleased
 
+- The list of series of the viewer is short: the single images of a study (those to
+  plan, computed ones, X-rays) are one entry to go through, after the real series. It
+  opens at the most useful one, and not at the first.
+- A file that says it is an image and has none inside is told as that, and not as a
+  damaged image. Damaged files that are not images are no longer counted as images,
+  and the index of a disc with another name is not one.
+- When a damaged image does not say its series, the report says so, and which file it
+  is in the technical details. The JSON has them in `file_issues`.
+- In copies with many studies, those after the third no longer look empty: a line
+  opens their series.
+- With one image, the texts talk of one image, and not of going through them. The
+  report says that it has images of the patient only if it has them.
 - Clips (ultrasound, angiography and any file with images that follow each other in
   time) can be played: a button or the space bar, at the speed that the file says, or
   at 20 images a second, saying so, if it does not. From a quarter of that speed to

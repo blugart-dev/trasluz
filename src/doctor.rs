@@ -26,7 +26,7 @@ pub(crate) use album::{Album, Clip, Gap, Overall};
 pub(crate) use html::{colour, esc, findings, icon, marked_findings, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
-pub(crate) use report::{About, Line, Reasons, number, reasons, title};
+pub(crate) use report::{About, Line, Reasons, number, ranges, reasons, title};
 pub(crate) use thumbnail::{slices_to_try, window_of};
 
 #[derive(Debug, Clone)]
@@ -467,6 +467,10 @@ pub struct DoctorReport {
     pub patients: Vec<PatientReport>,
     pub studies: Vec<StudyReport>,
     pub issues: Vec<Issue>,
+    /// Files that do not say which study they are of, or that are not images,
+    /// and are damaged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_issues: Vec<FileIssue>,
     pub recommended_for_3d_series: Vec<String>,
     pub recommended_series: Vec<String>,
     pub what_to_do: Vec<String>,
@@ -475,6 +479,14 @@ pub struct DoctorReport {
     pub how_to_view: Vec<String>,
     pub thumbnails_warning: String,
     pub disclaimers: Disclaimers,
+}
+
+impl DoctorReport {
+    /// Whether the page of the report has images of somebody.
+    pub(crate) fn has_pictures(&self) -> bool {
+        let mut series = self.studies.iter().flat_map(|study| &study.series);
+        series.any(|series| series.thumbnail_data_uri.is_some())
+    }
 }
 
 /// A copy after its check.

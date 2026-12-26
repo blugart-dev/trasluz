@@ -201,7 +201,7 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
                 return Content::Other(prefix);
             }
             let summary = limits.kept.admit_summary(summary);
-            failed(FailedRecord::from_error(index, &error, summary))
+            failed(FailedRecord::from_error(index, &error, summary, &bytes))
         }
     }
 }

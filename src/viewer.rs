@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::doctor::{Checked, DoctorOptions, Language, check_path, render_live_report};
 use crate::error::Error;
 
+mod choices;
 mod crowd;
 mod http;
 mod images;

@@ -37,4 +37,4 @@ pub use types::{
     DicomImage, DimensionIndexDefinition, Frame, FrameMetadata, PaletteChannel, PaletteColorLut,
     PhotometricInterpretation, TransferSyntax,
 };
-pub(crate) use validate::{Geometry, Reading};
+pub(crate) use validate::{Geometry, NOTHING_INSIDE, Reading};

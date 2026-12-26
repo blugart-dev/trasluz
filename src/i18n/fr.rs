@@ -173,6 +173,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         is_normal: "Sa présence est normale\u{a0}; ce n'est pas une image médicale.",
         image_truncated: "Il est tronqué.",
         image_corrupt: "Il est endommagé.",
+        no_image_inside: "Il se présente comme une image, mais n'en contient aucune.",
         image_unreadable: "Il est illisible.",
         image_compression: "Trasluz ne sait pas lire sa compression.",
         image_unsupported: "Trasluz ne sait pas lire ce type d'image.",
@@ -212,6 +213,14 @@ pub(super) static CATALOG: Catalog = Catalog {
         corrupt: plural!(
             "{n} image est endommagée et ne s'ouvre pas.",
             "{n} images sont endommagées et ne s'ouvrent pas."
+        ),
+        no_image_inside: plural!(
+            "{n} fichier se présente comme une image, mais n'en contient aucune.",
+            "{n} fichiers se présentent comme des images, mais n'en contiennent aucune."
+        ),
+        unknown_series: plural!(unnumbered
+            "On ne sait pas de quelle série il s'agit.",
+            "On ne sait pas de quelles séries il s'agit."
         ),
         unreadable: plural!(
             "{n} fichier est illisible sur le disque.",
@@ -314,6 +323,10 @@ pub(super) static CATALOG: Catalog = Catalog {
             "Il y a {n} fichier DICOM qui n'est pas une image (un compte rendu ou des annotations)\u{a0}; c'est normal.",
             "Il y a {n} fichiers DICOM qui ne sont pas des images (comptes rendus ou annotations)\u{a0}; c'est normal."
         ),
+        damaged_objects: plural!(
+            "{n} fichier DICOM qui n'est pas une image (un compte rendu ou des annotations) est endommagé.",
+            "{n} fichiers DICOM qui ne sont pas des images (comptes rendus ou annotations) sont endommagés."
+        ),
         no_images: "Il y a des fichiers d'un examen, mais aucune image.",
         index_corrupt: plural!(only
             "L'index du disque (DICOMDIR) est endommagé\u{a0}; certaines visionneuses n'ouvriront pas le disque.",
@@ -365,6 +378,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         irregular_spacing: "les coupes ne sont pas à distances égales.",
         truncated: "il y a des images tronquées.",
         corrupt: "il y a des images endommagées.",
+        no_image_inside: "il y a des fichiers qui se présentent comme des images et n'en contiennent aucune.",
         corrupt_frames: "il y a des images endommagées\u{a0}; les autres de leurs fichiers s'ouvrent.",
         unreadable: "il y a des fichiers illisibles.",
         lost_data: "il y a des images qui semblent avoir perdu une partie.",
@@ -433,6 +447,8 @@ Merci."),
         not_for_diagnosis: "Les images sont là pour être vues\u{a0}; cette façon de les montrer ne suffit pas pour un diagnostic.",
         report: "Voir le rapport",
         see_images: "Voir les images",
+        see_image: "Voir l'image",
+        singles: "Images isolées",
         close: "Fermer la visionneuse",
         closed: "La visionneuse est fermée. Vous pouvez aussi fermer cette page. Pour revoir les images, faites glisser à nouveau la copie sur Trasluz.",
         series: "Série",
@@ -446,7 +462,8 @@ Merci."),
         full_screen: "Plein écran",
         leave_full_screen: "Quitter le plein écran",
         loading: "Chargement de l'image…",
-        how_to_zoom: "Pour agrandir\u{a0}: les boutons + et −, la molette avec la touche Ctrl (⌘ sur Mac) ou deux doigts. Une fois agrandie, faites glisser l'image pour la déplacer, ou utilisez Maj et les flèches. La molette seule et les flèches seules font toujours défiler les images.",
+        how_to_zoom: "Pour agrandir\u{a0}: les boutons + et −, la molette avec la touche Ctrl (⌘ sur Mac) ou deux doigts. Une fois agrandie, faites glisser l'image pour la déplacer, ou utilisez Maj et les flèches.",
+        how_to_turn: "La molette seule et les flèches seules font toujours défiler les images.",
         brightness: "Luminosité",
         contrast: "Contraste",
         reset: "Comme au départ",
@@ -496,6 +513,7 @@ Merci."),
         best_for_3d: "La meilleure pour la 3D",
         and_more: say!(n; "… et {n} de plus."),
         with_problems: say!(n; " ({n} avec des problèmes)"),
+        see_series: plural!(only "Voir la série", "Voir les {n} séries"),
         request_label: "Texte pour demander une autre copie",
         copy: "Copier la demande",
         copied: "Copié",

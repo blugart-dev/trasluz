@@ -99,6 +99,13 @@ device, and the images it shows are not enough for a diagnosis.**
 
 - At the top, how good the copy is and why. If it is not clear whose the images
   are, that is always there, whatever else is wrong.
+- It opens at the series with most to see: one to go through before a single image,
+  and what came from the machine before what was computed from it or only served to
+  plan. The studies with such a series go first in the list.
+- The single images of a study, if there are two or more, are one entry of the list,
+  to go through them like the slices of a series. Above each one is which series it
+  is, and the links of the report lead to it. Brightness, zoom and distances do not
+  pass from one to the next, as they are different images.
 - If the copy may have images of more than one person, the series are grouped as
   "Patient 1 · Study 1", "Patient 2 · Study 2"…, and the one of the image is
   always next to it, with a colour. It never says who they are. If it cannot
@@ -326,7 +333,7 @@ worst one:
 
 | `severity` | Meaning | Examples |
 | --- | --- | --- |
-| `defect` | the copy is bad | truncated, corrupt or blank images; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
+| `defect` | the copy is bad | truncated, corrupt or blank images; files that say they are images and have none inside; damaged files of other kinds, such as reports; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
 | `notice` | worth knowing | lossy compression; a format Trasluz cannot read; patient data that may be of one person or of two; images that do not form one ordered series; images missing from the `DICOMDIR` |
 | `info` | normal | identical duplicates; tilted scanner; reports among the images; blank slices at the ends |
 
@@ -352,6 +359,12 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
   (its images open and have nothing in them) or `unusable` (they do not open).
 - `request_text`, the message to ask for another copy, is empty unless there is
   a defect. It has blanks for the name and date, and no patient data.
+- A file that says it is an image and has neither pixels nor anything that describes
+  one (`no_image_inside`) is not called damaged: it may be whole, but the image is
+  not there. If it describes an image and has no pixels, ends in zeros or is cut, it
+  is damaged. An index of a disc with another name is not an image either.
+- A damaged image that does not say its series is told apart, with those words.
+  Which file it is goes in the technical details and, in the JSON, in `file_issues`.
 - Files without extension, or listed in the `DICOMDIR`, that are empty, cut,
   zeroed or unrecognizable count as damaged images. Viewers, manuals, licences
   and system files do not count against the copy, and system folders such as
@@ -387,7 +400,8 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
 The HTML has the verdict, what is wrong, what to do (only when something is
 wrong), how to see the images (here first, and with other programs for 3D or for
 what Trasluz cannot show), and one section per study with the most useful series
-first and the rest folded. Previews come from the middle slice, or
+first and the rest folded. After the third study, each one says what it is and has
+its series behind "See the 4 series". Previews come from the middle slice, or
 another if that one shows nothing. It is not a medical device and gives no
 medical interpretation; the JSON always says that completeness is unknown.
 
