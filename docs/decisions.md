@@ -666,9 +666,11 @@ by topic rather than by chronology.
   the report: from `PixelSpacing`, `ImagerPixelSpacing` or `PixelAspectRatio`,
   in that order. Without a position it is only a proportion, and nothing can be
   measured. One of over 100 to 1 is ignored.
-- The same window for all the slices of a stack, taken from the first one that
-  is shown: if each had its own, the brightness would jump. One each for loose
-  images.
+- The same window for all the slices of a stack: if each had its own, the
+  brightness would jump. It is the middle one of those of five slices, dark and
+  light ends apart, as one slice may ask for something odd. One each for loose
+  images. The windows of a CT are not offered for colour images: they have no
+  densities.
 - While an image is on its way, the previous one is dimmed: it is not the one
   of the number.
 

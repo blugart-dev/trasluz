@@ -596,7 +596,9 @@ fn build_report(
             measurable: has_positions
                 && scanner
                 && matches!(stack.role, Role::Volume | Role::Single),
-            ct: draft.modality == "CT",
+            // In colour there are no densities.
+            ct: draft.modality == "CT"
+                && !files.iter().any(|&at| draft.parsed[at].image.is_color()),
         },
     }
 }

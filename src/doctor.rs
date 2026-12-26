@@ -24,7 +24,7 @@ pub use crate::i18n::Language;
 pub(crate) use html::{esc, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
-pub(crate) use thumbnail::window_of;
+pub(crate) use thumbnail::{slices_to_try, window_of};
 
 #[derive(Debug, Clone)]
 pub struct DoctorOptions {

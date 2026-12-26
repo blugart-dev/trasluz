@@ -58,6 +58,73 @@ fn pixels_that_are_not_square_keep_their_shape() {
     }
 }
 
+fn with_window(slice: usize, center: &str, width: &str) -> ImageSpec {
+    let mut spec = image("1", slice);
+    add_text(&mut spec, (0x0028, 0x1050), "DS", center);
+    add_text(&mut spec, (0x0028, 0x1051), "DS", width);
+    spec
+}
+
+/// The same window for a whole volume, and not that of the one that is shown
+/// first: it may ask for something odd.
+#[test]
+fn a_volume_has_one_window_and_an_odd_slice_does_not_choose_it() {
+    let dir = TempDir::new("viewer-windows");
+    for slice in 0..9 {
+        let spec = match slice {
+            4 => with_window(slice, "-600", "60"),
+            _ => with_window(slice, "-500", "1000"),
+        };
+        dir.write(&format!("IM{slice}"), &image_bytes(&spec));
+    }
+    let open = Open::new(dir.path(), Language::En);
+    for slice in [4, 0, 8, 1] {
+        let picture = open.picture(1, slice);
+        assert_eq!((picture.low, picture.high), (-1000.0, 0.0), "{slice}");
+        assert_eq!(picture.samples[0] as usize, slice * 100);
+    }
+    // Without those of the slices that can no longer be read.
+    let open = Open::new(dir.path(), Language::En);
+    std::fs::remove_file(dir.path().join("IM3")).unwrap();
+    std::fs::write(dir.path().join("IM6"), b"nothing").unwrap();
+    assert_eq!(open.picture(1, 4).low, -1000.0);
+    assert_eq!(open.get("i/1/3").status, 500);
+}
+
+/// Loose images may have nothing to do with each other.
+#[test]
+fn loose_images_have_a_window_each() {
+    let dir = TempDir::new("viewer-loose");
+    for slice in 0..3 {
+        let center = ["-980", "-900", "-800"][slice];
+        let mut spec = with_window(slice, center, "40");
+        spec.modality = "DX".to_string();
+        dir.write(&format!("IM{slice}"), &without_position(&spec));
+    }
+    let open = Open::new(dir.path(), Language::En);
+    let lows = [0, 1, 2].map(|slice| open.picture(1, slice).low);
+    assert_eq!(lows, [-1000.0, -920.0, -820.0]);
+}
+
+/// A colour image of a CT is a map or a screenshot: it has no densities.
+#[test]
+fn only_images_with_densities_have_the_windows_of_a_ct() {
+    let dir = TempDir::new("viewer-ct");
+    dir.write("CT1", &image_bytes(&image("1", 0)));
+    let mut spec = ColorSpec::new(8, 8, picture(8, 8, 1));
+    spec.modality = "CT".to_string();
+    dir.write("CT2", &spec.bytes());
+    let open = Open::new(dir.path(), Language::En);
+    let offered: Vec<bool> = open
+        .series()
+        .iter()
+        .map(|(_, attributes)| attributes.contains("data-ct"))
+        .collect();
+    let color = [1, 2].map(|series| open.picture(series, 0).color);
+    assert_eq!(offered, color.map(|color| !color));
+    assert!(color.contains(&true) && color.contains(&false));
+}
+
 /// The previews of the report have it too.
 #[test]
 fn previews_keep_the_shape_of_the_pixels() {

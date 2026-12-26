@@ -1,10 +1,10 @@
 //! The images as the page draws them: one at a time, read when it asks.
 
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::dicom::{DicomImage, Reading, read_frames};
-use crate::doctor::{Album, MediaInput, window_of};
+use crate::doctor::{Album, MediaInput, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
 /// Larger sides than this are reduced: no screen shows more, and some
@@ -18,9 +18,16 @@ static SENDING: Gate = Gate::new(2 * MAX_PICTURE);
 pub(super) struct Images {
     media: MediaInput,
     albums: Vec<Album>,
-    /// The last file that was read: it may have many images. Its lock also
-    /// keeps them from being read all at once.
-    last: Mutex<Option<(usize, Vec<u8>)>>,
+    /// Those of the series whose images are alike, once one is asked for.
+    windows: Vec<OnceLock<Option<(f64, f64)>>>,
+    /// Its lock also keeps images from being read all at once.
+    last: Mutex<Option<Last>>,
+}
+
+/// The last file that was read: it may have many images.
+struct Last {
+    file: usize,
+    bytes: Vec<u8>,
 }
 
 impl fmt::Debug for Images {
@@ -39,6 +46,7 @@ impl Images {
     pub(super) fn new(media: MediaInput, albums: Vec<Album>) -> Self {
         Self {
             media,
+            windows: albums.iter().map(|_| OnceLock::new()).collect(),
             albums,
             last: Mutex::new(None),
         }
@@ -49,31 +57,77 @@ impl Images {
         SENDING.enter(MAX_PICTURE, usize::MAX)
     }
 
-    /// The image of `i/<series>/<image>`: series from 1, as in the report,
-    /// and images from 0.
-    pub(super) fn find(&self, route: &str) -> Option<(&Album, usize)> {
+    /// The series and the image, both from 0, of `i/<series>/<image>`: there
+    /// the series are numbered from 1, as in the report.
+    pub(super) fn find(&self, route: &str) -> Option<(usize, usize)> {
         let (series, slice) = route.strip_prefix("i/")?.split_once('/')?;
-        let album = self.albums.get(number(series)?.checked_sub(1)?)?;
+        let series = number(series)?.checked_sub(1)?;
         let slice = number(slice)?;
-        (slice < album.slices.len()).then_some((album, slice))
+        (slice < self.albums.get(series)?.slices.len()).then_some((series, slice))
     }
 
-    pub(super) fn picture(&self, album: &Album, slice: usize) -> Option<Vec<u8>> {
-        let (file, frame) = album.slices[slice];
+    pub(super) fn picture(&self, (series, slice): (usize, usize)) -> Option<Vec<u8>> {
+        let album = &self.albums[series];
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.as_ref().is_none_or(|(kept, _)| *kept != file) {
+        let shared = self.window(series, &mut last);
+        let place = album.slices[slice];
+        self.read(&mut last, place, |image, frame, samples| {
+            let window = match shared {
+                Some(window) if !image.is_color() => window,
+                _ => window_of(image, frame, samples),
+            };
+            encode(image, frame, samples, window, album.measurable)
+        })
+    }
+
+    /// The same for all the images of a series that are alike, so that the
+    /// brightness does not jump: the middle of those of some of them, as one
+    /// may ask for something odd.
+    fn window(&self, series: usize, last: &mut Option<Last>) -> Option<(f64, f64)> {
+        let album = &self.albums[series];
+        if !album.alike || album.slices.len() < 2 {
+            return None;
+        }
+        *self.windows[series].get_or_init(|| {
+            let mut lows = Vec::new();
+            let mut highs = Vec::new();
+            for slice in slices_to_try(album.slices.len()) {
+                let window = self.read(last, album.slices[slice], |image, frame, samples| {
+                    (!image.is_color()).then(|| window_of(image, frame, samples))
+                });
+                if let Some((low, high)) = window.flatten() {
+                    lows.push(low);
+                    highs.push(high);
+                }
+            }
+            lows.sort_unstable_by(f64::total_cmp);
+            highs.sort_unstable_by(f64::total_cmp);
+            let middle = lows.len() / 2;
+            Some((*lows.get(middle)?, *highs.get(middle)?))
+        })
+    }
+
+    /// What `work` makes of an image, if it can be read.
+    fn read<T>(
+        &self,
+        last: &mut Option<Last>,
+        (file, frame): (usize, usize),
+        work: impl Fn(&DicomImage, usize, &[u16]) -> T,
+    ) -> Option<T> {
+        if last.as_ref().is_none_or(|last| last.file != file) {
             // Before, so that there are never two.
             *last = None;
-            *last = Some((file, self.media.read_dicom(&self.media.files[file]).ok()?));
+            let bytes = self.media.read_dicom(&self.media.files[file]).ok()?;
+            *last = Some(Last { file, bytes });
         }
-        let (_, bytes) = last.as_ref()?;
+        let bytes = &last.as_ref()?.bytes;
         Reading::ALL.into_iter().find_map(|reading| {
-            let mut picture = None;
+            let mut made = None;
             let read = read_frames(bytes, &[frame], reading, |image, frame, samples| {
-                picture = Some(encode(image, frame, &samples?, album.measurable));
+                made = Some(work(image, frame, &samples?));
                 Ok(())
             });
-            picture.filter(|_| read.is_ok())
+            made.filter(|_| read.is_ok())
         })
     }
 }
@@ -102,7 +156,13 @@ fn reduce(
 
 /// What the page needs to draw and measure, as twelve numbers, and then the
 /// samples: 16 bits of grey, or 8 of each colour.
-fn encode(image: &DicomImage, frame: usize, samples: &[u16], measurable: bool) -> Vec<u8> {
+fn encode(
+    image: &DicomImage,
+    frame: usize,
+    samples: &[u16],
+    (low, high): (f64, f64),
+    measurable: bool,
+) -> Vec<u8> {
     let size = [image.cols, image.rows];
     let channels = if image.is_color() { 3 } else { 1 };
     let factor = size.map(|side| side.div_ceil(MAX_SIDE));
@@ -114,7 +174,6 @@ fn encode(image: &DicomImage, frame: usize, samples: &[u16], measurable: bool) -
         (frame.rescale_slope, frame.rescale_intercept)
     });
     let [row_mm, col_mm] = image.pixel_shape(frame).map(|mm| mm * factor as f64);
-    let (low, high) = window_of(image, frame, samples);
     let yes = |yes: bool| f64::from(u8::from(yes));
     let head = [
         width as f64,

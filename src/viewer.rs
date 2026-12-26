@@ -186,14 +186,13 @@ impl Viewer {
                 Answer::nothing()
             }
             _ => {
-                let (album, slice) = self.images.find(route).ok_or(Refusal::NotFound)?;
+                let place = self.images.find(route).ok_or(Refusal::NotFound)?;
                 // Held until it has been sent.
                 let _permit = Images::room();
                 if state.stopping.load(Ordering::SeqCst) {
                     return Ok(Ok(()));
                 }
-                let picture = self.images.picture(album, slice);
-                let picture = picture.ok_or(Refusal::Unreadable)?;
+                let picture = self.images.picture(place).ok_or(Refusal::Unreadable)?;
                 return Ok(Answer::data(&picture).send(stream));
             }
         };
