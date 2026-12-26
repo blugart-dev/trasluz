@@ -839,6 +839,35 @@ by topic rather than by chronology.
   letters of where that is: the same in slices that lean, where the `z` of the corner
   says little. In an animal, a sign and no letters. The thickness is `SliceThickness`
   as it is, which is not the distance between slices.
+- Two series side by side (`link.js`). The danger is to take two people for one, or two
+  places for the same, so nothing is guessed.
+  - Two patients are not shown together, and the second image is not even asked for.
+    `patients.rs` already says who may be who: if nothing is against it the page warns
+    all the time, next to the images; if something is, or there were too many people to
+    compare them, it refuses. A series that mixes people is always refused. To refuse
+    one person written in two ways is a nuisance; the other mistake is not.
+  - They move together by themselves only with the same `FrameOfReferenceUID` **in one
+    study**. The same UID in two studies is not trusted: the person got up in between.
+    The UID says which copy it is, so the page has numbers.
+  - The slices have to be parallel within 5 degrees: some machines write nearly the same
+    direction with other decimals, and a head leans that much between two series. More
+    than that is another cut of the body. Up to 30 degrees a person may pair them.
+  - Each slice goes with the nearest to its middle. Further than half a step and half a
+    millimetre, the page says how far it is, as there is no slice of that place.
+  - By hand, from two slices that a person chose, the same millimetres towards the same
+    side of the body. Another series, and it is forgotten. The page says it is by hand
+    and which slices. No alignment by the content of the images: it would be wrong at
+    times without anybody seeing it.
+  - The line where one goes through the other needs the same point too. It is drawn only
+    as far as both images reach, and not with less than 10 degrees between them, where
+    it would move a lot for nothing. It has another colour than what is measured, and
+    dashes.
+  - If the answer with the places does not come, each one moves alone.
+  - One series may be on both sides: two windows of the same slice are of use.
+  - Images are still read one at a time. With 512 x 512 slices the two take 5 ms, and
+    4 ms if they are asked for at once. What was slow is two series in one file each,
+    which pushed each other out of memory: the last two files are kept, up to 128 MiB
+    each, and a larger one alone.
 - Zoom is a size and a place of the picture, never a change of its pixels. Points
   are measured from where the browser says that the picture is, so the scale is
   the same at any zoom, and a line stays on its two points. A pointer that leaves

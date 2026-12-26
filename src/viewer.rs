@@ -21,12 +21,16 @@ mod http;
 mod images;
 mod overall;
 mod page;
+mod parts;
+mod places;
 mod sides;
 mod token;
 
 use crowd::{Crowd, Guest};
 use http::{Answer, Refusal};
 use images::Images;
+use parts::Parts;
+use places::Places;
 
 /// Without news of the page for this long, nobody is looking. Browsers slow
 /// hidden pages down to one message a minute.
@@ -50,6 +54,7 @@ pub struct Viewer {
     idle_ticks: u32,
     images: Images,
     page: String,
+    style: String,
     report: String,
 }
 
@@ -73,6 +78,7 @@ impl Viewer {
         let token = token::new()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let host = listener.local_addr()?.to_string();
+        let places = Places::new(&checked.report, &checked.albums);
         Ok(Self {
             address: format!("http://{host}/{token}/"),
             listener,
@@ -81,7 +87,8 @@ impl Viewer {
             idle_ticks: 0,
             page: page::html(&checked.report, &checked.albums, lang),
             report: render_live_report(&checked.report),
-            images: Images::new(checked.media, checked.albums),
+            style: Parts::style(include_str!("viewer/viewer.css")),
+            images: Images::new(checked, places),
         }
         .idle_after(IDLE))
     }
@@ -181,17 +188,22 @@ impl Viewer {
             "panel.js" => Answer::script(include_bytes!("viewer/panel.js")),
             "grey.js" => Answer::script(include_bytes!("viewer/grey.js")),
             "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
+            "planes.js" => Answer::script(include_bytes!("viewer/planes.js")),
+            "link.js" => Answer::script(include_bytes!("viewer/link.js")),
             "measures.js" => Answer::script(include_bytes!("viewer/measures.js")),
             "roi.js" => Answer::script(include_bytes!("viewer/roi.js")),
             "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),
             "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
-            "viewer.css" => Answer::style(include_bytes!("viewer/viewer.css")),
+            "viewer.css" => Answer::style(self.style.as_bytes()),
             "alive" => Answer::nothing(),
             "close" => {
                 state.stopping.store(true, Ordering::SeqCst);
                 Answer::nothing()
             }
             _ => {
+                if let Some(planes) = self.images.planes(route) {
+                    return Ok(Answer::data(&planes).send(stream));
+                }
                 let place = self.images.find(route).ok_or(Refusal::NotFound)?;
                 // Held until it has been sent.
                 let _permit = Images::room();

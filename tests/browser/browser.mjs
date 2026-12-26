@@ -43,6 +43,11 @@ class Element {
     this.offsetHeight = 31;
   }
   blur() { this.blurred = true; }
+  cloneNode() {
+    const copy = new Element(this.tag, "");
+    Object.assign(copy, { attributes: { ...this.attributes }, dataset: { ...this.dataset }, text: this.text, hidden: this.hidden });
+    return copy;
+  }
   get value() { return this.text; }
   set value(value) { this.text = String(value); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
@@ -62,7 +67,7 @@ class Element {
   closest(list) { return this.matches(list) ? this : null; }
   setPointerCapture() {}
   getBoundingClientRect() {
-    if (this.attributes.id !== "picture") return { ...STAGE };
+    if (!this.attributes.id?.startsWith("picture")) return { ...STAGE };
     const side = (name) => parseFloat(this.style[name]);
     return { left: STAGE.left + side("left"), top: STAGE.top + side("top"), width: side("width"), height: side("height") };
   }
@@ -81,16 +86,26 @@ export class Page {
     const all = [...html.matchAll(/<([a-z]+)([^>]*)>/g)].map(([, tag, tagText]) => new Element(tag, tagText));
     this.$ = (id) => all.find((element) => element.attributes.id === id) ?? null;
     this.series = this.$("series");
-    this.series.options = all.filter((element) => element.tag === "option" && "count" in element.dataset);
-    Object.defineProperty(this.series, "selectedOptions", {
-      get() { return this.options.filter((option) => option.value === this.value); },
-    });
+    // One after another, those that follow an element.
+    const after = (id, test) => {
+      const from = all.indexOf(this.$(id)) + 1, end = all.findIndex((element, i) => i >= from && !test(element));
+      return all.slice(from, end);
+    };
+    for (const suffix of ["", "-b"]) {
+      const series = this.$("series" + suffix);
+      Object.defineProperties(series, {
+        options: { get() { return this.children; } },
+        selectedOptions: { get() { return this.options.filter((option) => option.value === this.value); } },
+      });
+      this.$("speed" + suffix).value = 1;
+      this.$("ruler" + suffix).children = after("ruler" + suffix, (element) => element.tag === "path");
+      this.$("crossing" + suffix).children = after("crossing" + suffix, (element) => element.tag === "path");
+      this.$("windows" + suffix).children = after("windows" + suffix, (element) => "low" in element.dataset);
+    }
+    this.series.children = all.filter((element) => element.tag === "option" && "count" in element.dataset);
     // The one that the page says, as in a browser.
     const marked = this.series.options.find((option) => "selected" in option.attributes);
     this.series.value = (marked ?? this.series.options[0]).value;
-    this.$("speed").value = 1;
-    this.$("ruler").children = all.filter((element) => element.tag === "path" && !/start|stop/.test(element.attributes.class));
-    this.$("windows").children = all.filter((element) => "low" in element.dataset);
     this.$("notes").children = all.filter((element) => "series" in element.dataset);
     this.root = all.find((element) => element.tag === "html");
     this.root.lang = this.root.attributes.lang;
@@ -98,6 +113,7 @@ export class Page {
     this.stage = this.$("stage");
     this.window = new Element("window", "");
     this.requests = [];
+    this.sized = [];       // what is told of a new size of the window
     this.waits = [];       // of the retries, in ms
     this.unreadable = new Set(); // images that the viewer cannot read any more
     this.broken = 0;       // how many of the next requests of images fail
@@ -131,11 +147,23 @@ export class Page {
       setInterval() {},
       setTimeout: (what, ms) => { this.waits.push(ms); return this.later(what, ms / 100); },
       clearTimeout: (timer) => { if (timer && !timer.done) { clearTimeout(timer.id); this.finish(timer); } },
-      ResizeObserver: class { constructor(what) { page.resized = what; } observe() {} },
+      ResizeObserver: class { constructor(what) { page.sized.push(what); } observe() {} },
       fetch: (route) => this.fetch(route),
     });
     world.window = world;
     for (const script of scripts) vm.runInContext(script, world);
+  }
+
+  resized() { for (const what of this.sized) what(); }
+
+  // The page as who looks at its second image finds it.
+  get second() {
+    const page = Object.create(this, {
+      $: { value: (id) => this.$(id + "-b") },
+      ...Object.fromEntries(["series", "stage"].map((id) => [id, { value: this.$(id + "-b") }])),
+      canvas: { value: this.$("picture-b") },
+    });
+    return page;
   }
 
   finish(timer) { timer.done = true; this.busy--; }
@@ -151,6 +179,7 @@ export class Page {
     this.requests.push(route);
     this.busy++;
     try {
+      if (this.lost && route.startsWith(this.lost)) throw new TypeError("Failed to fetch");
       if (route.startsWith("i/") && this.broken > 0) {
         this.broken--;
         throw new TypeError("Failed to fetch");

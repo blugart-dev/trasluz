@@ -320,15 +320,18 @@ pub(super) fn tell_apart(claims: &[Claim<'_>], lang: Language) -> Told {
     let mut patients = Vec::new();
     for (index, owner) in owners.iter().enumerate() {
         let number = index + 1;
+        let mut may_be = None;
         let (kind_code, label) = match owner {
             Owner::One(set) => {
-                let label = match who_may_be(&sets, &owners[..index], *set) {
-                    None => (words.patient)(&number.to_string()),
-                    Some(others) => {
+                let others = who_may_be(&sets, &owners[..index], *set);
+                let label = match others.as_deref() {
+                    Some([]) => (words.patient)(&number.to_string()),
+                    others => {
                         doubt = true;
-                        maybe(lang, number, &others)
+                        maybe(lang, number, others.unwrap_or_default())
                     }
                 };
+                may_be = others;
                 ("patient", label)
             }
             Owner::NotStated => {
@@ -341,6 +344,7 @@ pub(super) fn tell_apart(claims: &[Claim<'_>], lang: Language) -> Told {
             number,
             kind_code,
             label,
+            may_be,
         });
     }
     let numbers: BTreeMap<Owner, usize> = owners.iter().copied().zip(1..).collect();
@@ -366,18 +370,17 @@ fn maybe(lang: Language, number: usize, others: &[usize]) -> String {
     (words.maybe_same_patient)(&number, &lang.either(&others))
 }
 
-/// The numbers of those before who may be the same person, if any: nobody in
-/// particular when there are too many people to compare them.
+/// The numbers of those before who may be the same person. None when there are
+/// too many people to compare them.
 fn who_may_be(sets: &Sets<'_>, before: &[Owner], set: usize) -> Option<Vec<usize>> {
     if sets.pairs.is_empty() {
-        return Some(Vec::new());
+        return None;
     }
     let numbered = before.iter().zip(1..);
-    let others: Vec<usize> = numbered
+    let others = numbered
         .filter(|(other, _)| matches!(other, Owner::One(other) if sets.may_be_one(set, *other)))
-        .map(|(_, number)| number)
-        .collect();
-    (!others.is_empty()).then_some(others)
+        .map(|(_, number)| number);
+    Some(others.collect())
 }
 
 #[cfg(test)]

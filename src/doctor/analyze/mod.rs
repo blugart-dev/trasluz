@@ -23,6 +23,7 @@ mod media_checks;
 mod names;
 mod numbers;
 mod patients;
+mod places;
 mod scan;
 mod series;
 mod stacks;

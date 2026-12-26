@@ -141,9 +141,10 @@ fn images_that_were_not_checked_are_not_shown() {
     let open = Open::new(dir.path(), Language::En);
     assert_eq!(open.picture(1, 1).samples[0], 100);
     copy(1, dir.path());
-    // The first one is still in memory.
     let statuses = [2, 1, 0].map(|slice| open.get(&format!("i/1/{slice}")).status);
-    assert_eq!(statuses, [500, 500, 500]);
+    assert_eq!(statuses, [500, 200, 500]);
+    // That one was still in memory: it is the one that was checked.
+    assert_eq!(open.picture(1, 1).samples[0], 100);
     // The right disc is back.
     copy(0, dir.path());
     assert_eq!(open.picture(1, 2).samples[0], 200);

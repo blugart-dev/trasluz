@@ -137,6 +137,10 @@ impl<'a> Shown<'a> {
 
 /// What goes together in the list: what one study has of one patient.
 struct Group<'a> {
+    /// The place of its study in the report.
+    study: usize,
+    /// Whether some image of the study may be of someone else.
+    doubt: bool,
     title: Option<String>,
     patient: Option<usize>,
     several: Vec<Shown<'a>>,
@@ -152,16 +156,30 @@ struct List<'a> {
 }
 
 impl List<'_> {
-    /// Whose something is, for the page to say it always.
+    /// Whose something is, for the page to say it always, and to know next to
+    /// which others it may be seen (`samePerson` in `link.js`).
     fn marks(&self, group: &Group<'_>) -> String {
+        let mut marks = format!(" data-study=\"{}\"", group.study + 1);
+        if group.doubt {
+            marks.push_str(" data-doubt");
+        }
         let patient = group.patient.and_then(|n| self.report.patients.get(n - 1));
-        patient.map_or_else(String::new, |patient| {
-            format!(
-                " data-patient=\"{}\" data-colour=\"{}\"",
-                patient.number,
-                colour(patient.number)
-            )
-        })
+        let Some(patient) = patient else {
+            return marks;
+        };
+        let (number, colour) = (patient.number, colour(patient.number));
+        marks.push_str(&format!(
+            " data-patient=\"{number}\" data-colour=\"{colour}\""
+        ));
+        match patient.kind_code {
+            "several" => marks.push_str(" data-who=\"several\""),
+            "not_stated" => marks.push_str(" data-who=\"none\""),
+            _ => {}
+        }
+        // Without it, those who were not compared are different.
+        let may_be = patient.may_be.iter().flatten();
+        marks.push_str(&attribute("maybe", may_be.map(|&n| n.into()).collect()));
+        marks
     }
 
     /// The name in the list: of a closed one only this is seen, so whose it is
@@ -312,13 +330,19 @@ pub(super) fn choices(report: &DoctorReport, albums: &[Album], lang: Language) -
     let only = report.studies.len() < 2 && report.patients.is_empty();
     let mut groups = Vec::new();
     for (index, study) in report.studies.iter().enumerate() {
+        let has = |code: &str| study.issues.iter().any(|issue| issue.code == code);
+        let (unclear, mixed) = (has("identity_unclear"), has("multiple_patients"));
         for series in study.series.chunk_by(|a, b| a.patient == b.patient) {
             let shown = series.iter().filter_map(|one| Shown::new(one, albums));
             let (singles, several): (Vec<_>, Vec<_>) = shown.partition(Shown::is_single);
             if singles.is_empty() && several.is_empty() {
                 continue;
             }
+            let whose = series[0].patient.and_then(|n| report.patients.get(n - 1));
+            let not_stated = whose.is_some_and(|whose| whose.kind_code == "not_stated");
             groups.push(Group {
+                study: index,
+                doubt: unclear || mixed && not_stated,
                 title: (!only).then(|| title(report, lang, index, series)),
                 patient: series[0].patient,
                 several,

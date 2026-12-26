@@ -14,6 +14,7 @@ use super::identity::Person;
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
+use super::places::places;
 use super::scan::Frames;
 use super::stacks::{LOCALIZER_TYPES, Stack, missing_slices, stacks};
 use super::units::{calendar, unit_of};
@@ -620,6 +621,10 @@ fn build_report(
             (draft.parsed[at].file_index, frame)
         })
         .collect();
+    let (places, references) = places(open.iter().map(|&slice| {
+        let (at, frame) = stack.slices[slice];
+        (&draft.parsed[at].image, frame)
+    }));
     let scanner = OF_SLICES.contains(&draft.modality.as_str());
     let images: Vec<&DicomImage> = files.iter().map(|&at| &draft.parsed[at].image).collect();
     BuiltSeries {
@@ -648,6 +653,8 @@ fn build_report(
             clips,
             gaps,
             overall: overall(draft, &stack, &open).filter(|_| usable),
+            places,
+            references,
         },
     }
 }

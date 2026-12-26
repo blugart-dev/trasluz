@@ -505,6 +505,30 @@ pub(crate) struct ViewerTexts {
     pub(crate) area_pixels: Text,
     /// Only a part of an ultrasound can be measured.
     pub(crate) outside_scale: Text,
+    /// Two series side by side, and back to one.
+    pub(crate) compare: Text,
+    pub(crate) stop_comparing: Text,
+    /// Before the list of the second one.
+    pub(crate) other_series: Text,
+    /// Why the second one is not shown.
+    pub(crate) other_person: Text,
+    pub(crate) several_people: Text,
+    /// All the time, when it is not known if both are of one person.
+    pub(crate) maybe_other_person: Text,
+    /// How they go together, and the button that changes it: by the place that
+    /// the scanner says, or by two slices that a person has put together, which
+    /// the page writes in [a] and [b].
+    pub(crate) linked: Text,
+    pub(crate) not_linked: Text,
+    pub(crate) link: Text,
+    pub(crate) pairable: Text,
+    pub(crate) pair: Text,
+    pub(crate) paired: Text,
+    pub(crate) unpair: Text,
+    pub(crate) cannot_link: Text,
+    /// How far the nearest one is, in [mm].
+    pub(crate) no_slice_there: Text,
+    pub(crate) about_crossing: Text,
     pub(crate) cannot_show: Text,
     pub(crate) play: Text,
     pub(crate) pause: Text,

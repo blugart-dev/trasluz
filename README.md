@@ -174,6 +174,23 @@ medical device, and the images it shows are not enough for a diagnosis.**
   towards the head from the point that the scanner took as its origin, straight across
   the slice. That point means nothing in the body: it is of use to compare slices of
   the same study.
+- Two series side by side, or one above the other on a narrow screen, with **Compare two
+  series**. Each one has its brightness, its zoom, its measurements, and whose it is and
+  from when next to it. The tools and the keys are those of the one with a border: the
+  last that was touched.
+  - **Two different people are not shown side by side**, nor a series that mixes several,
+    nor two that could not be compared. If it is not certain that both are of the same
+    person, the page says so all the time. It only knows what the files say.
+  - Two series of one study move together if the scanner gives the position of both from
+    the same point and their slices are parallel, give or take 5 degrees. Each slice goes
+    with the nearest one of the other, and the page says if it is not of the same place.
+    **If the patient moved in between, it does not know it.**
+  - In any other case each one moves alone. A person can find the same place in both and
+    pair them by hand: from there they advance the same millimetres, and the page says
+    all the time that it was done by hand. It never works out by itself where one goes
+    over the other, and does not adjust for a patient who breathed, turned or grew.
+  - Between slices in different directions, of the same study and point, a dashed line
+    shows where the one of the other image goes through.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -859,8 +876,9 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   slices, and missing leading/trailing slices are undetectable. Siemens mosaic
   geometry must come from top-level DICOM/CSA fields as above; CSA text
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
-- **Viewer:** one series at a time and in its own plane: no planes in other
-  directions, series side by side or PET over CT. Measurements cannot be moved, nor
+- **Viewer:** series in their own plane: no planes in other directions, nor PET over
+  CT. Two series side by side are never aligned by their content, so those of two dates
+  are only paired by hand; brightness and zoom are of each one. Measurements cannot be moved, nor
   saved when the tab is closed; areas are of one slice, not of a volume. SUV by body
   weight only. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.

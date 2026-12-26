@@ -445,6 +445,10 @@ pub struct PatientReport {
     /// `patient`, `not_stated` or, for series that mix them, `several`.
     pub kind_code: &'static str,
     pub label: String,
+    /// Numbers of those before who may be the same person: nothing is against
+    /// it, and nothing says it. None if there are too many to compare them.
+    #[serde(skip)]
+    pub(crate) may_be: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -26,6 +26,23 @@ pub(crate) struct Album {
     /// In order, and only one in each place.
     pub(crate) gaps: Vec<Gap>,
     pub(crate) overall: Option<Overall>,
+    /// Of each of `slices`, if its file says it.
+    pub(crate) places: Vec<Option<Place>>,
+    /// `FrameOfReferenceUID` of those places. Only to compare them: they say
+    /// which copy it is.
+    pub(crate) references: Vec<String>,
+}
+
+/// Where an image is in the patient, in mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Place {
+    /// Of the first pixel, its outer end and not its middle.
+    pub(crate) corner: [f64; 3],
+    /// From there to the end of the rows, and to that of the columns.
+    pub(crate) across: [f64; 3],
+    pub(crate) down: [f64; 3],
+    /// Which one of the references of its album it is told from.
+    pub(crate) reference: Option<usize>,
 }
 
 /// In what the values are, as far as the files say it without a doubt.

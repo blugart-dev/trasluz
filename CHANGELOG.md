@@ -49,6 +49,11 @@ with `0.`, anything may change from one to the next.
   or SUV if the image has them, and always of that slice only.
 - Next to the number of the image, where the slice is and how thick. A window for the
   mediastinum.
+- Two series side by side in the viewer. They move together if the scanner tells their
+  position from the same point, or from two slices that a person pairs by hand; the page
+  says which of the two it is, and never aligns them by itself. A line shows where the
+  slice of one goes through the other. Two different people are not shown side by side,
+  and when that is not certain the page says so.
 - While measuring, dragging no longer changes the image, also if it cannot be measured.
 
 ## 0.1.0-beta.3

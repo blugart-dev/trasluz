@@ -68,7 +68,7 @@ window.imageLoader = function () {
         // The page may be saying that the viewer is closed.
         if (failures) window.viewerIsAlive();
         failures = 0;
-        for (const panel of panels) panel.arrived(name);
+        for (const panel of [...panels]) panel.arrived(name);
       }
     } catch (error) {
       if (wanted) wanted.panel.lost(wanted.name);
@@ -84,6 +84,9 @@ window.imageLoader = function () {
   return {
     get,
     add: (panel) => { panels.push(panel); },
+    remove(panel) {
+      if (panels.includes(panel)) panels.splice(panels.indexOf(panel), 1);
+    },
     has: (name) => kept.has(name),
     image: (name) => kept.get(name),
     // The most recent ones are the last to go.

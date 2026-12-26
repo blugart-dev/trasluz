@@ -9,6 +9,7 @@ use crate::doctor::{
 };
 
 use super::choices::choices;
+use super::parts::Parts;
 
 /// How good the copy is, and why, before the images.
 fn verdict(report: &DoctorReport, lang: Language) -> String {
@@ -89,85 +90,33 @@ fn notes(report: &DoctorReport, lang: Language) -> String {
     out
 }
 
-/// To play the clips of a series, with the drawings of its button.
-fn cine(lang: Language) -> String {
-    let texts = &lang.texts().viewer;
-    let speeds: String = [0.25, 0.5, 1.0, 2.0]
-        .iter()
-        .map(|times| {
-            let selected = if *times == 1.0 { " selected" } else { "" };
-            let shown = lang.millimetres(*times);
-            format!("<option value=\"{times}\"{selected}>×{shown}</option>")
-        })
-        .collect();
-    let (play, pause, speed) = (esc(texts.play), esc(texts.pause), esc(texts.speed));
-    format!(
-        "<div id=\"cine\" hidden><button type=\"button\" id=\"play\" aria-label=\"{play}\" title=\"{play}\" data-play=\"{play}\" data-pause=\"{pause}\"><svg viewBox=\"0 0 10 10\" aria-hidden=\"true\"><path class=\"start\" d=\"M2 1l7 4-7 4z\"/><path class=\"stop\" d=\"M2 1h2v8h-2zM6 1h2v8h-2z\"/></svg></button><label for=\"speed\">{speed}</label><select id=\"speed\">{speeds}</select><span id=\"pace\"></span></div>"
-    )
-}
-
 /// The page starts with the series of its `#number`, or with the most useful.
 pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
     let texts = lang.texts();
     let viewer = &texts.viewer;
-    let button = |id: &str, text: &str| {
-        format!("<button type=\"button\" id=\"{id}\">{}</button>", esc(text))
-    };
-    let switch =
-        |id: &str, text: &str| button(id, text).replace("id=", "aria-pressed=\"false\" id=");
-    let number_box = |id: &str, text: &str| {
-        format!(
-            "<label for=\"{id}\">{}</label><input type=\"number\" id=\"{id}\" step=\"any\">",
-            esc(text)
-        )
-    };
-    let sides = ["left", "right", "top", "bottom"]
-        .map(|side| format!("<span class=\"side\" id=\"side-{side}\"></span>"))
-        .concat();
-    let arrow = |id: &str, sign: &str, text: &str| {
-        let text = esc(text);
-        format!(
-            "<button type=\"button\" id=\"{id}\" aria-label=\"{text}\" title=\"{text}\">{sign}</button>"
-        )
-    };
-    let slider = |id: &str, text: &str| {
-        format!(
-            "<label for=\"{id}\">{}</label><input type=\"range\" id=\"{id}\" min=\"-100\" max=\"100\" value=\"0\">",
-            esc(text)
-        )
-    };
-    // What is said of measuring, over the image: one at a time.
-    let hints = [
-        ("how-to-measure", viewer.how_to_measure),
-        ("how-to-angle", viewer.how_to_angle),
-        ("second-line", viewer.second_line),
-        ("how-to-area", viewer.how_to_area),
-        ("cannot-measure", viewer.cannot_measure),
-        ("no-areas", viewer.no_areas),
-        ("outside-scale", viewer.outside_scale),
-    ]
-    .map(|(id, text)| {
-        let text = esc(text);
-        format!("<p class=\"hint\" id=\"{id}\" role=\"status\" hidden>{text}</p>")
-    })
-    .join("\n");
-    // The script fills them in with its numbers.
-    let list_texts = [
-        ("values", viewer.area_values),
-        ("area", viewer.area_size),
-        ("pixels", viewer.area_pixels),
-        ("slice", viewer.in_this_slice),
-        ("image", viewer.in_this_image),
-        ("erase", viewer.erase),
+    let first = Parts::new(lang, &choices(report, albums, lang), &notes(report, lang));
+    let second = Parts::second(lang);
+    let sayings = [
+        ("apart", viewer.other_person),
+        ("mixed", viewer.several_people),
+        ("linked", viewer.linked),
+        ("alone", viewer.not_linked),
+        ("link", viewer.link),
+        ("pairable", viewer.pairable),
+        ("pair", viewer.pair),
+        ("paired", viewer.paired),
+        ("unpair", viewer.unpair),
+        ("never", viewer.cannot_link),
+        ("far", viewer.no_slice_there),
     ]
     .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))
     .concat();
-    let window = |low: i32, high: i32, text: &str| {
-        format!(
-            "<button type=\"button\" aria-pressed=\"false\" data-low=\"{low}\" data-high=\"{high}\">{}</button>",
-            esc(text)
-        )
-    };
+    let scripts = [
+        "alive", "cine", "grey", "roi", "measures", "ruler", "loader", "panel", "planes", "link",
+        "viewer",
+    ]
+    .map(|name| format!("<script src=\"{name}.js\" defer></script>\n"))
+    .concat();
     format!(
         "<!doctype html>
 <html lang=\"{lang}\">
@@ -177,67 +126,32 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <title>{title} · Trasluz</title>
 <link rel=\"icon\" href=\"data:,\">
 <link rel=\"stylesheet\" href=\"viewer.css\">
-<script src=\"alive.js\" defer></script>
-<script src=\"cine.js\" defer></script>
-<script src=\"grey.js\" defer></script>
-<script src=\"roi.js\" defer></script>
-<script src=\"measures.js\" defer></script>
-<script src=\"ruler.js\" defer></script>
-<script src=\"loader.js\" defer></script>
-<script src=\"panel.js\" defer></script>
-<script src=\"viewer.js\" defer></script>
-</head>
+{scripts}</head>
 <body>
 <header>
 <p id=\"caveat\"><strong>{not_a_device}.</strong> {not_for_diagnosis}</p>
-<p id=\"links\"><a href=\"report\">{to_report}</a> {close}</p>
+<p id=\"links\"><a href=\"report\">{to_report}</a> <button type=\"button\" id=\"close\">{close}</button></p>
 </header>
 <p id=\"closed\" role=\"status\">{closed}</p>
 <main id=\"frame\">
 {verdict}
-<p id=\"choice\"><label for=\"series\">{series_label}</label> <select id=\"series\">{series}</select></p>
-<div id=\"notes\">{notes}</div>
-<div id=\"screen\">
-<p id=\"whose\" class=\"whose\"></p>
-<p id=\"about\" hidden></p>
-<div id=\"stage\">
-<canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
-<svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
-<div id=\"readings\" aria-hidden=\"true\"></div>
-{sides}
-<p id=\"value\"></p>
-<p id=\"position\" data-thickness=\"{thickness}\"></p>
-<p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
-<p id=\"loading\" role=\"status\">{loading}</p>
-{hints}
-<p id=\"gap\" role=\"status\" hidden></p>
+<div id=\"choices\">{choice}{other_choice}</div>
+<div id=\"notices\">{notes}{other_notes}</div>
+<div id=\"screens\">
+<div id=\"together\" hidden{sayings}>
+<p id=\"doubt\" role=\"status\" hidden>{doubt}</p>
+<p id=\"far\" role=\"status\" hidden></p>
+<p id=\"pairing\" role=\"status\"></p>
+<button type=\"button\" id=\"link\" aria-pressed=\"false\" hidden></button>
 </div>
-<div id=\"slices\">{previous}<span id=\"track\"><span id=\"marks\" aria-hidden=\"true\"></span><input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\"></span>{next}<output id=\"where\" for=\"slice\"></output></div>
-{cine}
+{screen}
+{other_screen}
 </div>
-<div id=\"tools\">
-<button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
-<p id=\"about-overall\" hidden>{about_overall}</p>
-<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
-<div class=\"buttons\">{measure}{angle}{ellipse}{rectangle}</div>
-<div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
-<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{mediastinum}{bones}{brain}{liver}</span>{invert}{reset}</div>
-<div class=\"pair\" id=\"levels\">{width}{level}<span id=\"unit\"></span></div>
-<div class=\"pair\">{brightness}</div>
-<div class=\"pair\">{contrast}</div>
-</div>
+{tools}
+{other_tools}
 <p id=\"reminder\">{not_a_device}</p>
-<div id=\"more\">
-<p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
-<p class=\"help\" id=\"how-to-gaps\" hidden>{how_to_gaps}</p>
-<p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
-<p class=\"help\" id=\"about-suv\" hidden>{about_suv}</p>
-<p class=\"help\" id=\"no-suv\" hidden>{no_suv}</p>
-<p class=\"help\">{about_sides}</p>
-<p class=\"help\">{about_position}</p>
-<p class=\"help\" id=\"about-levels\">{about_levels}</p>
-<p class=\"help\">{how_to_zoom} <span id=\"how-to-turn\">{how_to_turn}</span></p>
-</div>
+{more}
+{other_more}
 </main>
 </body>
 </html>
@@ -246,59 +160,21 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         title = esc(viewer.title),
         not_a_device = esc(texts.limits.not_a_device),
         not_for_diagnosis = esc(viewer.not_for_diagnosis),
-        verdict = verdict(report, lang),
-        series = choices(report, albums, lang),
-        notes = notes(report, lang),
-        cine = cine(lang),
-        overall = esc(viewer.overall),
-        slices = esc(viewer.slices),
-        about_overall = esc(viewer.about_overall),
-        how_to_gaps = esc(viewer.how_to_gaps),
-        how_to_play = esc(viewer.how_to_play),
         to_report = esc(viewer.report),
-        close = button("close", viewer.close),
+        close = esc(viewer.close),
         closed = esc(viewer.closed),
-        series_label = esc(viewer.series),
-        image = esc(viewer.image),
-        cannot_show = esc(viewer.cannot_show),
-        loading = esc(viewer.loading),
-        zoom_out = arrow("zoom-out", "−", viewer.zoom_out),
-        zoom_in = arrow("zoom-in", "+", viewer.zoom_in),
-        whole = button("whole", viewer.whole),
-        full_screen = esc(viewer.full_screen),
-        leave_full_screen = esc(viewer.leave_full_screen),
-        how_to_zoom = esc(viewer.how_to_zoom),
-        how_to_turn = esc(viewer.how_to_turn),
-        previous = arrow("previous", "‹", viewer.previous),
-        next = arrow("next", "›", viewer.next),
-        brightness = slider("brightness", viewer.brightness),
-        contrast = slider("contrast", viewer.contrast),
-        soft_tissue = window(-160, 240, viewer.soft_tissue),
-        lungs = window(-1350, 150, viewer.lungs),
-        mediastinum = window(-125, 225, viewer.mediastinum),
-        bones = window(-500, 1300, viewer.bones),
-        // As they are read about.
-        brain = window(0, 80, viewer.brain),
-        liver = window(-45, 105, viewer.liver),
-        invert = switch("invert", viewer.invert),
-        reset = button("reset", viewer.reset),
-        width = number_box("width", viewer.width),
-        level = number_box("level", viewer.level),
-        sides = sides,
-        about_sides = esc(viewer.about_sides),
-        about_levels = esc(viewer.about_levels),
-        about_suv = esc(viewer.about_suv),
-        no_suv = esc(viewer.no_suv),
-        about_position = esc(viewer.about_position),
-        thickness = esc(viewer.thickness),
-        hints = hints,
-        measure = switch("measure", viewer.measure),
-        angle = switch("angle", viewer.angle),
-        ellipse = switch("ellipse", viewer.ellipse),
-        rectangle = switch("rectangle", viewer.rectangle),
-        erase = button("erase", viewer.erase_all),
-        list_texts = list_texts,
-        how_to_move = esc(viewer.how_to_move),
+        verdict = verdict(report, lang),
+        doubt = esc(viewer.maybe_other_person),
+        choice = first.choice,
+        other_choice = second.choice,
+        notes = first.notes,
+        other_notes = second.notes,
+        screen = first.screen,
+        other_screen = second.screen,
+        tools = first.tools,
+        other_tools = second.tools,
+        more = first.more,
+        other_more = second.more,
     )
 }
 
@@ -317,7 +193,8 @@ mod tests {
             include_str!("grey.js"),
             include_str!("ruler.js"),
             include_str!("measures.js"),
-            include_str!("roi.js")
+            include_str!("roi.js"),
+            include_str!("link.js")
         );
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();

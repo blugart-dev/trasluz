@@ -147,7 +147,7 @@ into focused modules.
     parallel, `files.rs` classifies what is not DICOM, `failures.rs` what does
     not open, `lost.rs` finds parts of images that the copy lost,
     `media_checks.rs` checks the ZIP and the `DICOMDIR`, `numbers.rs` looks for
-    missing image numbers, `identity.rs`
+    missing image numbers, `places.rs` where each image is in the patient, `identity.rs`
     compares patients, `patients.rs` says which of them each series is of,
     `stacks.rs` makes sets of the images of a series and
     `series.rs` describes them. `gaps.rs` finds where images are missing, and
@@ -162,9 +162,13 @@ into focused modules.
   the address, `images.rs` reads one image at a time and prepares it,
   `sides.rs` finds towards where the patient is and where a slice is,
   `overall.rs` makes the two pictures of a whole PET, and
-  `page.rs` writes the page, and `choices.rs` its list of series. The scripts and
+  `page.rs` writes the page, `parts.rs` what it has for one image, and `choices.rs` its
+  list of series. The second image has the same parts with `-b` at the end of their
+  names, and `parts.rs` makes the style be for both. The scripts and
   `viewer.css` are inside the program. `viewer.js` is the page, `panel.js` one image
-  with its series, zoom and pointer, and `loader.js` gets the images. Of a panel are
+  with its series, zoom and pointer, and `loader.js` gets the images. With two,
+  `link.js` says if they may be together and how they move, and `planes.js` has where
+  the images are (`p/<series>`, from `places.rs`) and its mathematics. Of a panel are
   `grey.js` (the window), `ruler.js` (the tools to measure, and the value under the
   pointer) and `cine.js` (which plays clips). `measures.js` keeps the measurements and
   writes what they say, and `roi.js` has their mathematics. `alive.js` tells the

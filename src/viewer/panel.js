@@ -2,8 +2,11 @@
 // to go through them, the zoom, and the tools. The page may have two.
 //
 // Its elements have their name in the page with `suffix`. `loader` gets the
-// images, `measures` has the measurements of each one, and `page` is told when
-// another series is chosen.
+// images, `measures` has the measurements of each one, and `page` is what it needs
+// of the rest: it is told when another series is `chosen`, when the panel is `used`
+// or has `moved` by hand, and when another image is `seen`; `bars` says why this
+// series must not be shown here, if so, and `crossing` where the other image goes
+// through this one.
 window.imagePanel = function (given) {
   "use strict";
   const { suffix, loader, measures, page } = given;
@@ -27,6 +30,7 @@ window.imagePanel = function (given) {
   // Of the images of a group, one of each series: [number of the series, whose
   // it is, whether it has the windows of a CT, what it is and from when].
   let parts = [];
+  let barred = null;      // why this series is not shown, if so
 
   // A button without effect says so, and keeps the focus: some browsers send the
   // keys of a disabled one nowhere.
@@ -60,14 +64,15 @@ window.imagePanel = function (given) {
     return null;
   }
 
-  loader.add({
+  const wants = {
     next,
     asks: (name) => asked.add(name),
     lost: (name) => asked.delete(name),
     arrived(name) {
       if (count && current === null && name === key(at)) show();
     },
-  });
+  };
+  loader.add(wants);
 
   // --- Drawing. ---
 
@@ -147,6 +152,22 @@ window.imagePanel = function (given) {
     enable("zoom-in", zoom < largest());
     ruler.draw();
     ruler.tell();
+    cross();
+  }
+
+  // Where the image of the other panel goes through this one.
+  function cross() {
+    const ends = shown && page.crossing(self), lines = $("crossing");
+    let path = "";
+    if (ends) {
+      const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
+      const [x1, x2] = [ends[0], ends[2]].map((part) => box.left - around.left + part * box.width);
+      const [y1, y2] = [ends[1], ends[3]].map((part) => box.top - around.top + part * box.height);
+      path = `M${x1} ${y1}L${x2} ${y2}`;
+    }
+    for (const part of lines.children) part.setAttribute("d", path);
+    lines.classList.toggle("drawn", Boolean(ends));
+    $("about-crossing").hidden = !ends;
   }
 
   // --- Zoom. ---
@@ -223,6 +244,7 @@ window.imagePanel = function (given) {
       draw();
     }
     ruler.tell();
+    page.seen();
   }
 
   // --- Moving. ---
@@ -251,6 +273,7 @@ window.imagePanel = function (given) {
   function go(to) {
     player.stop();
     see(Math.max(0, Math.min(count - 1, to)));
+    page.moved(self);
   }
 
   function see(to) {
@@ -286,6 +309,7 @@ window.imagePanel = function (given) {
       ruler.clear();
       ruler.tell();
       tellPosition();
+      page.seen();
     }
     loader.get();
   }
@@ -340,27 +364,32 @@ window.imagePanel = function (given) {
     const option = series.selectedOptions[0];
     if (!option) return;
     asked.clear();
-    count = Number(option.dataset.count);
+    // Without images there is nothing to go to, to draw or to ask for.
+    barred = page.bars(self);
+    count = barred ? 0 : Number(option.dataset.count);
     gaps = list(option.dataset.gaps);
     views = list(option.dataset.views);
     parts = list(option.dataset.parts);
-    const moves = player.choose(list(option.dataset.clips));
+    const moves = player.choose(barred ? [] : list(option.dataset.clips));
     markGaps();
     offerOverall();
     const alike = "alike" in option.dataset;
     slider.max = count;
     for (const id of ["slices", "how-to-move", "how-to-turn"]) $(id).hidden = count < 2;
     current = null;
-    page.chosen();
     const before = wanted >= 0 ? wanted : remembered();
     // Halfway through the body there is more to see than at its ends. What
     // moves begins at its beginning.
     const first = before >= 0 ? before : alike && !moves ? Math.floor(count / 2) : 0;
     // Nobody has gone past anything to get here.
-    at = Math.min(first, count - 1);
+    at = Math.max(0, Math.min(first, count - 1));
     step = 1;
     begin();
+    $("refused").hidden = !barred;
+    $("refused").textContent = barred || "";
+    if (barred) $("loading").hidden = true;
     see(at);
+    page.chosen(self);
   }
 
   // Before the first image of a series is seen: whose it is, what is said of
@@ -411,7 +440,10 @@ window.imagePanel = function (given) {
     choose();
   });
 
-  series.addEventListener("change", () => choose());
+  series.addEventListener("change", () => {
+    page.used(self);
+    choose();
+  });
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
   for (const one of [series, $("brightness"), $("contrast"), $("speed")]) {
@@ -429,7 +461,7 @@ window.imagePanel = function (given) {
 
   // What has its own use for the keys, and what may not fit where it is.
   const own = ["select", ...["brightness", "contrast", "width", "level"].map((id) => "#" + id + suffix)].join(", ");
-  const texts = ["#verdict", "#notes" + suffix, "#more" + suffix].join(", ");
+  const texts = ["#verdict", "#notices", "#notes" + suffix, "#more" + suffix].join(", ");
 
   function press(event) {
     if (event.target.matches(own)) return;
@@ -513,6 +545,7 @@ window.imagePanel = function (given) {
   stage.addEventListener("pointerdown", (event) => {
     const middle = event.button === 1, right = event.button === 2;
     if (event.button !== 0 && !middle && !right) return;
+    page.used(self);
     stage.setPointerCapture(event.pointerId);
     fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (fingers.size === 2) {
@@ -594,9 +627,31 @@ window.imagePanel = function (given) {
 
   new ResizeObserver(fit).observe(stage);
 
-  return {
-    choose, fit, press,
+  const self = {
+    suffix, choose, fit, press, cross,
     get series() { return series.value; },
+    get option() { return series.selectedOptions[0]; },
+    get options() { return series.options; },
+    get at() { return at; },
+    get barred() { return Boolean(barred); },
+    // That of the image on the screen, if it is the one that is wanted.
+    get name() { return shown && current; },
+    // To where the other image is.
+    follow(to) {
+      if (!count) return;
+      player.stop();
+      see(to);
+    },
+    // The other image is another one: whether this may be next to it.
+    review() {
+      if (page.bars(self) !== barred) choose();
+    },
+    // Out of sight it asks for nothing.
+    sleep() {
+      player.stop();
+      loader.remove(wants);
+    },
+    wake() { loader.add(wants); },
     // Of all the series that can be chosen, the one of this number: a link to
     // an image of a group leads to it. False if there is none.
     open(wanted) {
@@ -614,4 +669,5 @@ window.imagePanel = function (given) {
     // Another panel may have the same image.
     measured() { ruler.draw(); },
   };
+  return self;
 };

@@ -6,10 +6,11 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde_json::{Value, json};
 
 use crate::dicom::{DicomImage, Reading, Region, digest_of, read_frames, whole_file};
-use crate::doctor::{Album, MediaInput, Unit, slices_to_try, window_of};
+use crate::doctor::{Album, Checked, MediaInput, Unit, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
 use super::overall::pictures;
+use super::places::Places;
 use super::sides::{position, sides};
 
 /// Larger sides than this are reduced: no screen shows more, and some
@@ -28,18 +29,42 @@ static SENDING: Gate = Gate::new(2 * MAX_PICTURE);
 pub(super) struct Images {
     media: MediaInput,
     albums: Vec<Album>,
+    places: Places,
     /// Those of the series whose images are alike, once one is asked for.
     windows: Vec<OnceLock<Option<(f64, f64)>>>,
     /// The whole body of each series, once it is asked for.
     overalls: Vec<OnceLock<[Vec<u8>; 2]>>,
     /// Its lock also keeps images from being read all at once.
-    last: Mutex<Option<Last>>,
+    last: Mutex<Last>,
 }
 
-/// The last file that was read: it may have many images.
-struct Last {
-    file: usize,
-    bytes: Vec<u8>,
+/// The last file that was read, as it may have many images, and the one before:
+/// two series may be side by side.
+#[derive(Default)]
+struct Last(Vec<(usize, Vec<u8>)>);
+
+impl Last {
+    /// Larger than this, a file is kept alone.
+    const MOST: usize = 128 << 20;
+
+    fn has(&mut self, file: usize) -> bool {
+        // The last one goes at the end.
+        self.0.sort_by_key(|(kept, _)| *kept == file);
+        self.0.last().is_some_and(|(kept, _)| *kept == file)
+    }
+
+    /// Makes room for another one, before it is read.
+    fn forget(&mut self) {
+        self.0.drain(..self.0.len().saturating_sub(1));
+        self.0.retain(|(_, bytes)| bytes.len() <= Self::MOST);
+    }
+
+    fn keep(&mut self, file: usize, bytes: Vec<u8>) {
+        if bytes.len() > Self::MOST {
+            self.0.clear();
+        }
+        self.0.push((file, bytes));
+    }
 }
 
 /// What a route asks for, of a series from 0.
@@ -63,19 +88,27 @@ fn number(text: &str) -> Option<usize> {
 }
 
 impl Images {
-    pub(super) fn new(media: MediaInput, albums: Vec<Album>) -> Self {
+    pub(super) fn new(checked: Checked, places: Places) -> Self {
+        let Checked { media, albums, .. } = checked;
         Self {
             media,
+            places,
             windows: albums.iter().map(|_| OnceLock::new()).collect(),
             overalls: albums.iter().map(|_| OnceLock::new()).collect(),
             albums,
-            last: Mutex::new(None),
+            last: Mutex::default(),
         }
     }
 
     /// Waits until there is room for one more.
     pub(super) fn room() -> Permit<'static> {
         SENDING.enter(MAX_PICTURE, usize::MAX)
+    }
+
+    /// Where the images of `p/<series>` are in the body.
+    pub(super) fn planes(&self, route: &str) -> Option<Vec<u8>> {
+        let series = number(route.strip_prefix("p/")?)?.checked_sub(1)?;
+        Some(self.places.of(series, self.albums.get(series)?))
     }
 
     /// What `i/<series>/<image>` is, or `i/<series>-all/<image>`: there the
@@ -113,7 +146,7 @@ impl Images {
 
     /// Reads all the slices, only once. If one cannot be read, or is not the
     /// one that was checked, there is no picture.
-    fn overall(&self, series: usize, last: &mut Option<Last>) -> Option<&[Vec<u8>; 2]> {
+    fn overall(&self, series: usize, last: &mut Last) -> Option<&[Vec<u8>; 2]> {
         let made = &self.overalls[series];
         if made.get().is_none() {
             let album = &self.albums[series];
@@ -129,7 +162,7 @@ impl Images {
     /// The same for all the images of a series that are alike, so that the
     /// brightness does not jump: the middle of those of some of them, as one
     /// may ask for something odd.
-    fn window(&self, series: usize, last: &mut Option<Last>) -> Option<(f64, f64)> {
+    fn window(&self, series: usize, last: &mut Last) -> Option<(f64, f64)> {
         let album = &self.albums[series];
         if !album.alike || album.slices.len() < 2 && !album.is_pet {
             return None;
@@ -161,7 +194,7 @@ impl Images {
 
     /// Of a PET without SUV, nearly the same. The mean of a body is about 1; of
     /// a head alone it is more, and there is nothing much lighter than it.
-    fn pet_window(&self, album: &Album, last: &mut Option<Last>) -> Option<(f64, f64)> {
+    fn pet_window(&self, album: &Album, last: &mut Last) -> Option<(f64, f64)> {
         let mut values = Vec::new();
         for slice in slices_to_try(album.slices.len()) {
             let some = self.read(last, album, slice, |image, frame, samples| {
@@ -191,15 +224,14 @@ impl Images {
     /// checked.
     fn read<T>(
         &self,
-        last: &mut Option<Last>,
+        last: &mut Last,
         album: &Album,
         slice: usize,
         work: impl Fn(&DicomImage, usize, &[u16]) -> T,
     ) -> Option<T> {
         let (file, frame) = album.slices[slice];
-        if last.as_ref().is_none_or(|last| last.file != file) {
-            // Before, so that there are never two.
-            *last = None;
+        if !last.has(file) {
+            last.forget();
             let bytes = self.media.read_dicom(&self.media.files[file]).ok()?;
             // With another disc in the drive, it may be of another person.
             if album.digests.get(&file) != Some(&digest_of(&bytes)) {
@@ -207,9 +239,9 @@ impl Images {
             }
             // Otherwise the last of many frames would take much longer.
             let bytes = whole_file(&bytes).unwrap_or(bytes);
-            *last = Some(Last { file, bytes });
+            last.keep(file, bytes);
         }
-        let bytes = &last.as_ref()?.bytes;
+        let (_, bytes) = last.0.last()?;
         Reading::ALL.into_iter().find_map(|reading| {
             let mut made = None;
             let read = read_frames(bytes, &[frame], reading, |image, frame, samples| {
