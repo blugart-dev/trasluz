@@ -142,6 +142,7 @@ impl Viewer {
             return Ok(());
         }
         stream.set_write_timeout(Some(TAKING))?;
+        guest.is_heard();
         let head = match read_head(stream, state)? {
             Some(head) => head,
             None => return Ok(()),
