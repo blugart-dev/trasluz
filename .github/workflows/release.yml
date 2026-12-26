@@ -1,0 +1,121 @@
+# A tag `v*` builds the programs and leaves them in a draft that nobody else
+# sees. Publishing it is done by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The tag is the version, and the changes are written
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG and Cargo.toml says $version"
+            exit 1
+          fi
+          grep -Fxq "## $version" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md says nothing of $version"
+            exit 1
+          }
+
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          # With the C library inside: it is not in every Windows.
+          - os: windows-latest
+            name: windows-x64
+            rustflags: -C target-feature=+crt-static
+          - os: macos-latest
+            name: macos-arm64
+            rustflags: ""
+          # Not the latest: programs need a system at least as new as this one.
+          - os: ubuntu-22.04
+            name: linux-x64
+            rustflags: ""
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      NAME: ${{ matrix.name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - name: Pack
+        run: |
+          base="trasluz-${TAG#v}-$NAME"
+          mkdir -p "dist/$base"
+          case "$NAME" in
+            windows-*) mv target/release/trasluz.exe "dist/$base.exe" ;;
+            *)
+              mv target/release/trasluz "dist/$base/"
+              cp LICENSE-MIT LICENSE-APACHE "dist/$base/"
+              ;;
+          esac
+          cd dist
+          case "$NAME" in
+            windows-*) "./$base.exe" help ;;
+            macos-*) zip -r "$base.zip" "$base" && "./$base/trasluz" help ;;
+            linux-*) tar -czf "$base.tar.gz" "$base" && "./$base/trasluz" help ;;
+          esac
+          rm -r "$base"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    # Only this job can write, and it runs nothing of the dependencies.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Sums and notes
+        run: |
+          cd dist
+          files=(trasluz-*)
+          test "${#files[@]}" -eq 3
+          for file in "${files[@]}"; do
+            sha256sum "$file" > "$file.sha256"
+          done
+          cat ./*.sha256
+          awk -v title="## ${TAG#v}" '$0 == title { on = 1; next } /^## / { on = 0 } on' \
+            ../CHANGELOG.md > ../notes.md
+          grep -q . ../notes.md
+      - name: Draft of a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" dist/* --draft --prerelease --verify-tag \
+            --title "Trasluz ${TAG#v}" --notes-file notes.md

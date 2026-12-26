@@ -21,6 +21,40 @@ No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
 and `serde_json`. Tests generate synthetic DICOM bytes at run time; no clinical
 or patient data is included.
 
+## Download and use it
+
+For anyone with a disc, a folder or a ZIP of medical images. There is nothing to
+install.
+
+1. Download the file for your computer from the
+   [releases](https://github.com/blugart-dev/voxel-core/releases) page:
+   `windows-x64.exe`, `macos-arm64.zip` (Macs with an Apple chip) or
+   `linux-x64.tar.gz`. On a Mac or on Linux, open it to get the program.
+2. **Windows:** drop the disc, folder or ZIP on the icon of the program.
+   **Mac:** double-click the program, drop the folder on the window that opens,
+   and press Enter. **Linux:** in a terminal, `./trasluz` and the folder.
+3. The images open in your browser, with a report on whether the copy is good.
+   Nothing leaves your computer.
+
+**Your computer will warn you.** The program is not signed, as that costs money
+every year, so Windows and macOS cannot tell who made it. Only go on if you
+downloaded it from the page above:
+
+- **Windows** says "Windows protected your PC": choose *More info* and then *Run
+  anyway*. With Smart App Control on, Windows does not let it open.
+- **macOS** says it cannot check the program: close the message, open *System
+  Settings → Privacy & Security*, and choose *Open Anyway* near the end.
+- To make sure that the download is the right one, compare it with its `.sha256`
+  file: `certutil -hashfile FILE SHA256` on Windows, `shasum -a 256 FILE` on the
+  others.
+
+**It is not a medical device.** It does not say anything about your health, and
+the images it shows are not enough for a diagnosis: ask your doctor.
+
+It speaks the language of your computer if it is one of six: English, Spanish,
+French, German, Portuguese or Italian. The last four are in **beta**: no native
+speaker has reviewed them, and they may have mistakes.
+
 ## Build and test
 
 Offline, using the dependencies already fetched:
