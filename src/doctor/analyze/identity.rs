@@ -11,6 +11,10 @@ use crate::doctor::Language;
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Person {
     name: Option<String>,
+    /// The same name in characters, when `name` is in letters.
+    characters: Option<String>,
+    /// Whether the name only fills the place of one: "Anonymous".
+    nameless: bool,
     id: Option<String>,
     birth_date: Option<String>,
 }
@@ -54,10 +58,66 @@ fn is_combining_accent(ch: char) -> bool {
     ('\u{300}'..='\u{36F}').contains(&ch)
 }
 
+/// Words that programs and hospitals write when they take a name out.
+const FILLING: [&str; 36] = [
+    "ANON",
+    "ANONIMA",
+    "ANONIMIZADA",
+    "ANONIMIZADO",
+    "ANONIMIZZATA",
+    "ANONIMIZZATO",
+    "ANONIMO",
+    "ANONYM",
+    "ANONYME",
+    "ANONYMISE",
+    "ANONYMISED",
+    "ANONYMISIERT",
+    "ANONYMIZED",
+    "ANONYMOUS",
+    "DEIDENTIFIED",
+    "DESCONHECIDA",
+    "DESCONHECIDO",
+    "DESCONOCIDA",
+    "DESCONOCIDO",
+    "INCONNU",
+    "INCONNUE",
+    "NONAME",
+    "NONE",
+    "NULL",
+    "PACIENTE",
+    "PATIENT",
+    "PATIENTID",
+    "PATIENTNAME",
+    "PAZIENTE",
+    "REDACTED",
+    "REMOVED",
+    "SCONOSCIUTA",
+    "SCONOSCIUTO",
+    "UNBEKANNT",
+    "UNKNOWN",
+    "UNNAMED",
+];
+
+/// Whether a normal name or number says nothing of anyone.
+fn is_filling(text: &str) -> bool {
+    // The words are in order.
+    matches!(text, "DE IDENTIFIED" | "NAME NO")
+        || text.chars().all(|ch| matches!(ch, 'X' | '0' | ' '))
+        || text.split(' ').all(|word| FILLING.contains(&word))
+}
+
+/// The name in letters and in characters, if it has both.
+fn normal_names(text: &str) -> (Option<String>, Option<String>) {
+    // The groups are alphabetic=ideographic=phonetic; any may be empty.
+    let mut groups = text.split('=').map(normal_name);
+    match groups.next().flatten() {
+        Some(name) => (Some(name), groups.next().flatten()),
+        None => (groups.flatten().next(), None),
+    }
+}
+
 fn normal_name(text: &str) -> Option<String> {
-    // Only the first of the alphabetic=ideographic=phonetic groups.
-    let first = text.split('=').next().unwrap_or("");
-    let folded: String = first
+    let folded: String = text
         .chars()
         .filter(|ch| !is_combining_accent(*ch))
         .flat_map(char::to_uppercase)
@@ -76,9 +136,25 @@ fn normal_code(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+/// A patient number, unless it is one that everybody has.
+fn normal_id(text: &str) -> Option<String> {
+    normal_code(text).filter(|_| !normal_name(text).is_some_and(|text| is_filling(&text)))
+}
+
+/// A birth date, unless it is one that programs write to say nothing.
+fn normal_date(text: &str) -> Option<String> {
+    normal_code(text).filter(|date| {
+        let digits: String = date.chars().filter(char::is_ascii_digit).collect();
+        !matches!(digits.as_str(), "00010101" | "18000101" | "19000101")
+            && !digits.chars().all(|digit| digit == '0')
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
     Latin,
+    /// How a Japanese name sounds.
+    Kana,
     Other,
     /// Written in a character set that Trasluz does not know.
     Unknown,
@@ -89,6 +165,11 @@ fn script(name: &str) -> Script {
         Script::Unknown
     } else if name.chars().all(|ch| ch < '\u{250}') {
         Script::Latin
+    } else if name
+        .chars()
+        .all(|ch| matches!(ch, ' ' | '\u{3040}'..='\u{30FF}' | '\u{FF66}'..='\u{FF9F}'))
+    {
+        Script::Kana
     } else {
         Script::Other
     }
@@ -97,9 +178,23 @@ fn script(name: &str) -> Script {
 /// Whether one name has all the words of the other, as when a hospital
 /// leaves out the second surname.
 fn extends(a: &str, b: &str) -> bool {
-    let words = |name: &str| -> BTreeSet<String> { name.split(' ').map(String::from).collect() };
+    fn words(name: &str) -> BTreeSet<&str> {
+        name.split(' ').collect()
+    }
     let (a, b) = (words(a), words(b));
     a.is_subset(&b) || b.is_subset(&a)
+}
+
+/// How two names compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Likeness {
+    Same,
+    /// "Wang" and its Chinese form cannot be told equal or different, nor two
+    /// names in characters that are written with the same letters.
+    Incomparable,
+    /// One has all the words of the other.
+    Longer,
+    Other,
 }
 
 fn differ(a: &Option<String>, b: &Option<String>) -> Option<bool> {
@@ -108,10 +203,17 @@ fn differ(a: &Option<String>, b: &Option<String>) -> Option<bool> {
 
 impl Person {
     pub(super) fn new(name: Option<&str>, id: Option<&str>, birth_date: Option<&str>) -> Self {
+        let (mut name, mut characters) = name.map(normal_names).unwrap_or_default();
+        let filled = name.as_deref().is_some_and(is_filling);
+        if filled {
+            name = characters.take();
+        }
         Self {
-            name: name.and_then(normal_name),
-            id: id.and_then(normal_code),
-            birth_date: birth_date.and_then(normal_code),
+            nameless: filled && name.is_none(),
+            name,
+            characters,
+            id: id.and_then(normal_id),
+            birth_date: birth_date.and_then(normal_date),
         }
     }
 
@@ -123,31 +225,51 @@ impl Person {
             .count()
     }
 
-    /// Whether something is said of both, and is the same.
+    /// Whether there is something that few others have: many people were born
+    /// on the same day.
+    pub(super) fn is_someone(&self) -> bool {
+        self.name.is_some() || self.id.is_some()
+    }
+
+    /// Whether the name or the number is said of both, and is the same.
     pub(super) fn shares(&self, other: &Self) -> bool {
-        let equal = |a: &Option<String>, b: &Option<String>| differ(a, b) == Some(false);
-        equal(&self.name, &other.name)
-            || equal(&self.id, &other.id)
-            || equal(&self.birth_date, &other.birth_date)
+        self.names(other) == Some(Likeness::Same) || differ(&self.id, &other.id) == Some(false)
+    }
+
+    /// How the names compare, if both are known.
+    fn names(&self, other: &Self) -> Option<Likeness> {
+        let (a, b) = (self.name.as_ref()?, other.name.as_ref()?);
+        let characters = differ(&self.characters, &other.characters);
+        Some(if a == b {
+            match characters {
+                Some(true) => Likeness::Incomparable,
+                _ => Likeness::Same,
+            }
+        } else if self.characters.as_ref() == Some(b) || other.characters.as_ref() == Some(a) {
+            Likeness::Same
+        } else if characters == Some(false) || script(a) != script(b) {
+            Likeness::Incomparable
+        } else if extends(a, b) {
+            Likeness::Longer
+        } else {
+            Likeness::Other
+        })
     }
 
     pub(super) fn compare(&self, other: &Self) -> Match {
-        let name = differ(&self.name, &other.name);
+        let names = self.names(other);
         let id = differ(&self.id, &other.id);
         let birth = differ(&self.birth_date, &other.birth_date);
-        if let (Some(a), Some(b), Some(true)) = (&self.name, &other.name, name) {
-            // "Wang" and its Chinese form cannot be told equal or different.
-            let incomparable = script(a) != script(b);
-            if incomparable || extends(a, b) {
-                // It may be one person, unless something else says otherwise.
-                return match (id, birth) {
-                    (Some(false), Some(false)) if incomparable => Match::Same,
-                    (Some(false), _) => Match::Unclear,
-                    (_, Some(true)) => Match::Different,
-                    _ => Match::Unclear,
-                };
-            }
+        if let Some(names @ (Likeness::Incomparable | Likeness::Longer)) = names {
+            // It may be one person, unless something else says otherwise.
+            return match (id, birth) {
+                (Some(false), Some(false)) if names == Likeness::Incomparable => Match::Same,
+                (Some(false), _) => Match::Unclear,
+                (_, Some(true)) => Match::Different,
+                _ => Match::Unclear,
+            };
         }
+        let name = names.map(|names| names == Likeness::Other);
         let differing = [name, id, birth]
             .iter()
             .filter(|field| **field == Some(true))
@@ -158,9 +280,11 @@ impl Person {
             .count();
         match (differing, agreeing) {
             (0, _) => Match::Same,
-            // Each hospital has its own patient numbers.
-            (1, 2) if id == Some(true) => Match::Same,
+            // Who takes the names out may also give new numbers.
+            (1, 0) if self.nameless && other.nameless => Match::Unclear,
             (1, 0) | (2.., _) => Match::Different,
+            // Also when only the number differs. Each hospital has its own,
+            // but it may be all that tells two people apart.
             _ => Match::Unclear,
         }
     }
@@ -220,7 +344,10 @@ impl Identities {
                 > 1
         };
         [
-            ("patient_name", several(|person| &person.name)),
+            (
+                "patient_name",
+                several(|person| &person.name) || several(|person| &person.characters),
+            ),
             ("patient_id", several(|person| &person.id)),
             ("patient_birth_date", several(|person| &person.birth_date)),
             ("accession_number", self.accession_numbers.len() > 1),
@@ -282,7 +409,7 @@ mod tests {
         for (name, id, birth_date, expected) in [
             ("GARCIA LOPEZ^ANA^^", "123", "19800101", Match::Same),
             ("Ana García López", " 123 ", "", Match::Same),
-            ("García López^Ana", "HOSP-9", "19800101", Match::Same),
+            ("García López^Ana", "HOSP-9", "19800101", Match::Unclear),
             ("Garci\u{301}a Lo\u{301}pez^Ana", "123", "", Match::Same),
             ("García^Ana", "123", "19800101", Match::Unclear),
             ("García^Ana", "", "", Match::Unclear),
@@ -298,6 +425,74 @@ mod tests {
             let other = person(name, id, birth_date);
             assert_eq!(base.compare(&other), expected, "{name:?} {id:?}");
             assert_eq!(other.compare(&base), expected, "{name:?} {id:?}");
+        }
+    }
+
+    #[test]
+    fn what_fills_a_place_says_nothing() {
+        for (name, id, birth_date) in [
+            ("Anonymous", "", ""),
+            ("ANONYMOUS^PATIENT", "0000", "19000101"),
+            ("No^Name", "anon", "00000000"),
+            ("De-identified", "XXXX", "1900.01.01"),
+            ("Anónimo", "Anonymous", ""),
+        ] {
+            assert_eq!(person(name, id, birth_date).known(), 0, "{name:?}");
+        }
+        // These do say something.
+        for name in ["Patient^Lucy", "ANON-17", "Name3", "X^Malcolm"] {
+            assert_eq!(person(name, "", "").known(), 1, "{name:?}");
+        }
+        assert_eq!(person("", "A-0", "19700101").known(), 2);
+
+        let base = person("Anonymous", "P1", "19500505");
+        for (name, id, birth_date, expected) in [
+            ("ANON", "P1", "19000101", Match::Same),
+            ("Anonymous", "P2", "", Match::Unclear),
+            ("Anonymous", "P2", "19500505", Match::Unclear),
+            ("Anonymous", "", "19600606", Match::Unclear),
+            ("Anonymous", "P2", "19600606", Match::Different),
+            ("García^Ana", "P1", "", Match::Same),
+            ("García^Ana", "P2", "", Match::Different),
+        ] {
+            let other = person(name, id, birth_date);
+            assert_eq!(base.compare(&other), expected, "{name:?} {id:?}");
+            assert_eq!(other.compare(&base), expected, "{name:?} {id:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_may_be_in_letters_and_in_characters() {
+        let both = person("Wang^Xiao=王^小", "", "");
+        for (name, expected, shares) in [
+            ("Wang^Xiao=王^小", Match::Same, true),
+            ("Wang^Xiao", Match::Same, true),
+            ("=王^小", Match::Same, true),
+            ("王^小", Match::Same, true),
+            ("Wang^Xiao=王^晓", Match::Unclear, false),
+            ("Wong^Siu=王^小", Match::Unclear, false),
+            ("=王^晓", Match::Unclear, false),
+            ("Li^Da=李^大", Match::Different, false),
+        ] {
+            let other = person(name, "", "");
+            for (a, b) in [(&both, &other), (&other, &both)] {
+                assert_eq!(a.compare(b), expected, "{name:?}");
+                assert_eq!(a.shares(b), shares, "{name:?}");
+            }
+        }
+        for (a, b, expected) in [
+            // How it is written and how it sounds, and two that sound different.
+            ("=王^小", "==おう^しょう", Match::Unclear),
+            ("==おう^しょう", "==すずき^はな", Match::Different),
+            // A name behind one that says nothing.
+            ("Anonymous=王^小", "=王^小", Match::Same),
+            ("Anonymous=王^小", "=李^大", Match::Different),
+        ] {
+            assert_eq!(
+                person(a, "", "").compare(&person(b, "", "")),
+                expected,
+                "{a}"
+            );
         }
     }
 }

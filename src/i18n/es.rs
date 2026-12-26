@@ -19,6 +19,12 @@ pub(super) static CATALOG: Catalog = Catalog {
         files: plural!("{n} archivo", "{n} archivos"),
         // "e" before the sound "i".
         and: |next| if next.starts_with('i') { "e" } else { "y" },
+        or: |next| match next {
+            // "u" before the sound "o": "7 u 8".
+            "11" => "u",
+            _ if next.starts_with(['o', 'ó', '8']) => "u",
+            _ => "o",
+        },
         labelled: say!(label, text; "{label}: {text}"),
         other_series: "otras",
         other_numbers: "otros",
@@ -29,6 +35,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         patient: say!(n; "Paciente {n}"),
         patient_inside: say!(n; "paciente {n}"),
         maybe_same_patient: say!(n, other; "Paciente {n} (puede ser la misma persona que el paciente {other})"),
+        maybe_another: say!(n; "Paciente {n} (puede ser la misma persona que otro)"),
         patient_not_stated: "Paciente no indicado",
         several_patients: "Imágenes de más de un paciente",
         series_number: say!(n; "Serie {n}"),
@@ -284,7 +291,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         numbered_in_steps: say!(step; "Las imágenes están numeradas de {step} en {step}: puede que falten las de en medio, o que la máquina las numerara así."),
         numbered_in_steps_contiguous: say!(step; "Las imágenes están numeradas de {step} en {step}, pero no quedan huecos entre los cortes; suele ser normal."),
         across_studies: "Esta serie está repartida entre dos estudios; algunos programas la mostrarán a trozos.",
-        identity_unclear: say!(fields; "Los datos del paciente no coinciden en todas las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras; compruébelo."),
+        identity_unclear: say!(fields; "Los datos del paciente no coinciden en todas las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras, o dos personas; compruébelo."),
+        identity_unknown: "Algunas imágenes no dicen lo bastante del paciente para saber si todas son de la misma persona; compruébelo.",
         several_patients: say!(fields; "Hay imágenes de más de un paciente (cambia: {fields})."),
         patient_name: "nombre",
         patient_id: "número de paciente",

@@ -1,16 +1,45 @@
 //! Whose each series is, as a number: the images of two people must not be
 //! taken for those of one. Names never leave [`Person`].
+//!
+//! A study is of one person, so its doubts are settled inside it. Between
+//! studies only those who are surely the same are put together, and a doubt is
+//! told.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::identity::{MAX_COMPARED, Match, Person};
 use crate::doctor::{Language, PatientReport};
 
+/// A doubt about more people than this does not name them.
+const MAX_NAMED: usize = 3;
+
 /// What the files of a series say about whose it is.
 pub(super) struct Claim<'a> {
     pub(super) study: Option<&'a str>,
     pub(super) first_file: usize,
     pub(super) people: &'a BTreeSet<Person>,
+}
+
+/// Where a series is: its study or, if the files do not say it, itself.
+type Home<'a> = (Option<&'a str>, usize);
+
+impl<'a> Claim<'a> {
+    fn home(&self) -> Home<'a> {
+        match self.study {
+            Some(study) => (Some(study), 0),
+            None => (None, self.first_file),
+        }
+    }
+}
+
+/// The patients of a copy.
+pub(super) struct Told {
+    /// Empty without anything to tell apart.
+    pub(super) patients: Vec<PatientReport>,
+    /// The number of the one of each claim.
+    pub(super) of_claims: Vec<Option<usize>>,
+    /// Whether two of them may be the same person, or nobody says who one is.
+    pub(super) doubt: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,128 +50,231 @@ enum Owner {
     Several,
 }
 
+/// How two go together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// Surely one person.
+    Sure,
+    /// Nothing is against it, but nothing says it either.
+    Possible,
+    /// Two people, or it is not clear.
+    Apart,
+}
+
+/// Puts together those who are surely the same, and says the group of each.
+/// Who may be either of two who are apart is left alone.
+fn join_the_same(count: usize, link: impl Fn(usize, usize) -> Link) -> Vec<usize> {
+    let row = |a| (0..count).map(|b| link(a, b)).collect();
+    let links: Vec<Vec<Link>> = (0..count).map(row).collect();
+    let any_apart = |some: &[usize]| {
+        some.iter()
+            .any(|&a| some.iter().any(|&b| links[a][b] == Link::Apart))
+    };
+    let near = |a: usize| (0..count).filter(move |&b| b != a);
+    let near: Vec<Vec<usize>> = (0..count)
+        .map(|a| near(a).filter(|&b| links[a][b] == Link::Sure).collect())
+        .collect();
+    let mut seen: Vec<bool> = near.iter().map(|near| any_apart(near)).collect();
+    let mut group: Vec<usize> = (0..count).collect();
+    for first in 0..count {
+        if std::mem::replace(&mut seen[first], true) {
+            continue;
+        }
+        let mut set = vec![first];
+        let mut at = 0;
+        while let Some(&one) = set.get(at) {
+            for &other in &near[one] {
+                if !std::mem::replace(&mut seen[other], true) {
+                    set.push(other);
+                }
+            }
+            at += 1;
+        }
+        // The two ends of a long chain may still be apart.
+        if !any_apart(&set) {
+            for one in set {
+                group[one] = first;
+            }
+        }
+    }
+    group
+}
+
+/// The people of one study, in sets of those who are one there. Each of
+/// `series` has the people of a series.
+fn within(people: &[&Person], series: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
+    let everyone: BTreeSet<usize> = series.iter().flatten().copied().collect();
+    let all: Vec<usize> = everyone.iter().copied().collect();
+    if all.len() > MAX_COMPARED {
+        return all.into_iter().map(|one| vec![one]).collect();
+    }
+    let row = |a: &usize| {
+        let compare = |b: &usize| people[*a].compare(people[*b]);
+        all.iter().map(compare).collect()
+    };
+    let pairs: Vec<Vec<Match>> = all.iter().map(row).collect();
+    let mut group = join_the_same(all.len(), |a, b| match pairs[a][b] {
+        Match::Same if people[all[a]].shares(people[all[b]]) => Link::Sure,
+        // A name alone and a number alone do not contradict each other, but
+        // nothing says that they go together.
+        Match::Same => Link::Possible,
+        Match::Unclear | Match::Different => Link::Apart,
+    });
+    // A series and a study are of one person, unless someone in them is surely
+    // another.
+    for together in series.iter().chain([&everyone]) {
+        let touched: BTreeSet<usize> = (0..all.len())
+            .filter(|&at| together.contains(&all[at]))
+            .map(|at| group[at])
+            .collect();
+        let Some(first) = touched.first().filter(|_| touched.len() > 1) else {
+            continue;
+        };
+        let members: Vec<usize> = (0..all.len())
+            .filter(|&at| touched.contains(&group[at]))
+            .collect();
+        let differ = |&a: &usize| members.iter().any(|&b| pairs[a][b] == Match::Different);
+        if !members.iter().any(differ) {
+            for at in &members {
+                group[*at] = *first;
+            }
+        }
+    }
+    let mut sets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (one, group) in all.into_iter().zip(group) {
+        sets.entry(group).or_default().push(one);
+    }
+    sets.into_values().collect()
+}
+
 /// The people of a copy, in sets of those who are the same one.
 struct Sets<'a> {
     people: Vec<&'a Person>,
     place: BTreeMap<&'a Person, usize>,
-    /// The set of each of them.
+    /// Those who are one person in some study.
+    units: Vec<Vec<usize>>,
+    /// The unit of each person in each study.
+    unit_of: BTreeMap<(Home<'a>, usize), usize>,
+    /// The set of each unit.
     set: Vec<usize>,
-    /// How each pair compares; empty if there are too many to compare.
+    /// How each pair of people compares; empty if there are too many.
     pairs: Vec<Vec<Match>>,
 }
 
 impl<'a> Sets<'a> {
     fn new(claims: &[&Claim<'a>]) -> Self {
-        let mut place = BTreeMap::new();
-        let mut people: Vec<&Person> = Vec::new();
-        for person in claims.iter().flat_map(|claim| claim.people) {
-            if person.known() > 0 && !place.contains_key(person) {
-                place.insert(person, people.len());
-                people.push(person);
+        let mut sets = Self {
+            people: Vec::new(),
+            place: BTreeMap::new(),
+            units: Vec::new(),
+            unit_of: BTreeMap::new(),
+            set: Vec::new(),
+            pairs: Vec::new(),
+        };
+        // In the order of the files, to number them in the same one.
+        let mut homes: Vec<(Home<'a>, Vec<BTreeSet<usize>>)> = Vec::new();
+        let mut home_at: BTreeMap<Home<'a>, usize> = BTreeMap::new();
+        for claim in claims {
+            let known = claim.people.iter().filter(|person| person.known() > 0);
+            let people = known.map(|person| sets.number(person)).collect();
+            let at = *home_at.entry(claim.home()).or_insert_with(|| {
+                homes.push((claim.home(), Vec::new()));
+                homes.len() - 1
+            });
+            homes[at].1.push(people);
+        }
+        let mut same_unit: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+        for (home, series) in &homes {
+            for unit in within(&sets.people, series) {
+                let new = sets.units.len();
+                // Who is told in the same way is the same, unless only the day
+                // of birth is told.
+                let at = match unit.iter().any(|&one| sets.people[one].is_someone()) {
+                    true => *same_unit.entry(unit.clone()).or_insert(new),
+                    false => new,
+                };
+                for &one in &unit {
+                    sets.unit_of.insert((*home, one), at);
+                }
+                if at == new {
+                    sets.units.push(unit);
+                }
             }
         }
-        let mut sets = Self {
-            set: (0..people.len()).collect(),
-            pairs: Vec::new(),
-            people,
-            place,
-        };
-        if sets.people.len() <= MAX_COMPARED {
+        sets.set = (0..sets.units.len()).collect();
+        if sets.people.len().max(sets.units.len()) <= MAX_COMPARED {
             let row = |a: &&Person| sets.people.iter().map(|b| a.compare(b)).collect();
             sets.pairs = sets.people.iter().map(row).collect();
-            sets.join_the_same();
-            for claim in claims {
-                sets.join_doubtful(&sets.of(claim));
-            }
-            // A study is of one person, unless something says otherwise.
-            for together in studies(claims, &sets).values() {
-                sets.join_doubtful(together);
-            }
+            sets.set = sets.join_between_studies();
         }
         sets
     }
 
-    /// Who says less joins who says more, if there is only one they can be.
-    fn join_the_same(&mut self) {
-        let mut order: Vec<usize> = (0..self.people.len()).collect();
-        order.sort_by_key(|&at| usize::MAX - self.people[at].known());
-        let mut found: Vec<Vec<usize>> = Vec::new();
-        for at in order {
-            let fits = |set: &&mut Vec<usize>| {
-                set.iter().all(|&other| self.pairs[at][other] == Match::Same)
-                    // A name alone and a number alone do not contradict each
-                    // other, but nothing says that they go together.
-                    && set.iter().any(|&other| self.people[at].shares(self.people[other]))
-            };
-            let mut places = found.iter_mut().filter(fits);
-            match (places.next(), places.next()) {
-                (Some(only), None) => only.push(at),
-                _ => found.push(vec![at]),
+    fn number(&mut self, person: &'a Person) -> usize {
+        *self.place.entry(person).or_insert_with(|| {
+            self.people.push(person);
+            self.people.len() - 1
+        })
+    }
+
+    fn join_between_studies(&self) -> Vec<usize> {
+        // Pairs that some study says to be one person.
+        let mut settled = vec![vec![false; self.people.len()]; self.people.len()];
+        for unit in &self.units {
+            for &a in unit {
+                for &b in unit {
+                    settled[a][b] = true;
+                }
             }
         }
-        for (number, set) in found.iter().enumerate() {
-            for &at in set {
-                self.set[at] = number;
+        join_the_same(self.units.len(), |u, v| {
+            let mut sure = false;
+            for &a in &self.units[u] {
+                for &b in &self.units[v] {
+                    match self.pairs[a][b] {
+                        Match::Same => sure |= self.people[a].shares(self.people[b]),
+                        _ if settled[a][b] => {}
+                        _ => return Link::Apart,
+                    }
+                }
             }
-        }
+            if sure { Link::Sure } else { Link::Possible }
+        })
     }
 
-    /// Joins these sets, unless someone in them is surely another person.
-    fn join_doubtful(&mut self, sets: &BTreeSet<usize>) {
-        let Some(first) = sets.first().filter(|_| sets.len() > 1) else {
-            return;
-        };
-        let members = self.members(|set| sets.contains(&set));
-        if !self.any_different(&members, &members) {
-            for at in members {
-                self.set[at] = *first;
-            }
-        }
-    }
-
-    fn members(&self, wanted: impl Fn(usize) -> bool) -> Vec<usize> {
-        (0..self.set.len())
-            .filter(|&at| wanted(self.set[at]))
-            .collect()
-    }
-
-    fn any_different(&self, some: &[usize], others: &[usize]) -> bool {
-        some.iter()
-            .any(|&a| others.iter().any(|&b| self.pairs[a][b] == Match::Different))
-    }
-
-    /// The people of a series; none if its files do not say it.
-    fn of(&self, claim: &Claim<'_>) -> BTreeSet<usize> {
+    /// The sets of a series; none if its files do not say whose it is.
+    fn of(&self, claim: &Claim<'a>) -> BTreeSet<usize> {
         claim
             .people
             .iter()
             .filter_map(|person| self.place.get(person))
-            .map(|&at| self.set[at])
+            .map(|&one| self.set[self.unit_of[&(claim.home(), one)]])
             .collect()
     }
-}
 
-/// The people of each study with a name of its own.
-fn studies<'a>(claims: &[&Claim<'a>], sets: &Sets<'_>) -> BTreeMap<&'a str, BTreeSet<usize>> {
-    let mut found: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
-    for claim in claims {
-        if let Some(study) = claim.study {
-            found.entry(study).or_default().extend(sets.of(claim));
-        }
+    /// Whether nobody of one set is surely another person than one of the other.
+    fn may_be_one(&self, a: usize, b: usize) -> bool {
+        let members = |set: usize| {
+            let units = self.units.iter().zip(&self.set);
+            units
+                .filter(move |(_, own)| **own == set)
+                .flat_map(|(unit, _)| unit)
+        };
+        members(a).all(|&a| members(b).all(|&b| self.pairs[a][b] != Match::Different))
     }
-    found
 }
 
-/// The patients of a copy, and the number of the one of each claim. Without
-/// anything to tell apart, there are none.
-pub(super) fn tell_apart(
-    claims: &[Claim<'_>],
-    lang: Language,
-) -> (Vec<PatientReport>, Vec<Option<usize>>) {
+/// The patients of a copy, and whose each claim is.
+pub(super) fn tell_apart(claims: &[Claim<'_>], lang: Language) -> Told {
     let mut in_order: Vec<&Claim<'_>> = claims.iter().collect();
     in_order.sort_by_key(|claim| claim.first_file);
     let sets = Sets::new(&in_order);
-    let studies = studies(&in_order, &sets);
+    let mut studies: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for claim in claims {
+        if let Some(study) = claim.study {
+            studies.entry(study).or_default().extend(sets.of(claim));
+        }
+    }
     let owner = |claim: &Claim<'_>| {
         let mut people = sets.of(claim);
         // The others of its study say whose it is.
@@ -164,8 +296,18 @@ pub(super) fn tell_apart(
         .map(|claim| owner(claim))
         .filter(|owner| seen.insert(*owner))
         .collect();
-    if owners.len() < 2 && owners != [Owner::Several] {
-        return (Vec::new(), vec![None; claims.len()]);
+    let nothing_to_tell = match owners.as_slice() {
+        [] | [Owner::One(_)] => true,
+        // Two studies that do not say whose they are may be of two people.
+        [Owner::NotStated] => claims.iter().all(|claim| claim.study == claims[0].study),
+        _ => false,
+    };
+    if nothing_to_tell {
+        return Told {
+            patients: Vec::new(),
+            of_claims: vec![None; claims.len()],
+            doubt: false,
+        };
     }
     // People go first.
     owners.sort_by_key(|owner| match owner {
@@ -174,50 +316,68 @@ pub(super) fn tell_apart(
         Owner::Several => 2,
     });
     let words = &lang.texts().words;
-    let reports = owners
-        .iter()
-        .enumerate()
-        .map(|(index, owner)| {
-            let number = index + 1;
-            let (kind_code, label) = match owner {
-                Owner::One(set) => {
-                    let label = match who_may_be(&sets, &owners[..index], *set) {
-                        Some(other) => (words.maybe_same_patient)(
-                            &number.to_string(),
-                            &(other + 1).to_string(),
-                        ),
-                        None => (words.patient)(&number.to_string()),
-                    };
-                    ("patient", label)
-                }
-                Owner::NotStated => ("not_stated", words.patient_not_stated.to_string()),
-                Owner::Several => ("several", words.several_patients.to_string()),
-            };
-            PatientReport {
-                number,
-                kind_code,
-                label,
+    let mut doubt = false;
+    let mut patients = Vec::new();
+    for (index, owner) in owners.iter().enumerate() {
+        let number = index + 1;
+        let (kind_code, label) = match owner {
+            Owner::One(set) => {
+                let label = match who_may_be(&sets, &owners[..index], *set) {
+                    None => (words.patient)(&number.to_string()),
+                    Some(others) => {
+                        doubt = true;
+                        maybe(lang, number, &others)
+                    }
+                };
+                ("patient", label)
             }
-        })
-        .collect();
+            Owner::NotStated => {
+                doubt = true;
+                ("not_stated", words.patient_not_stated.to_string())
+            }
+            Owner::Several => ("several", words.several_patients.to_string()),
+        };
+        patients.push(PatientReport {
+            number,
+            kind_code,
+            label,
+        });
+    }
     let numbers: BTreeMap<Owner, usize> = owners.iter().copied().zip(1..).collect();
     let of_claims = claims
         .iter()
         .map(|claim| numbers.get(&owner(claim)).copied())
         .collect();
-    (reports, of_claims)
+    Told {
+        patients,
+        of_claims,
+        doubt,
+    }
 }
 
-/// The first of the others that may be the same person.
-fn who_may_be(sets: &Sets<'_>, others: &[Owner], set: usize) -> Option<usize> {
-    if sets.pairs.is_empty() {
-        return None;
+/// The name of a patient who may be one of others.
+fn maybe(lang: Language, number: usize, others: &[usize]) -> String {
+    let words = &lang.texts().words;
+    let number = number.to_string();
+    if others.is_empty() || others.len() > MAX_NAMED {
+        return (words.maybe_another)(&number);
     }
-    let own = sets.members(|one| one == set);
-    others.iter().position(|other| {
-        matches!(other, Owner::One(other)
-            if !sets.any_different(&own, &sets.members(|one| one == *other)))
-    })
+    let others: Vec<String> = others.iter().map(usize::to_string).collect();
+    (words.maybe_same_patient)(&number, &lang.either(&others))
+}
+
+/// The numbers of those before who may be the same person, if any: nobody in
+/// particular when there are too many people to compare them.
+fn who_may_be(sets: &Sets<'_>, before: &[Owner], set: usize) -> Option<Vec<usize>> {
+    if sets.pairs.is_empty() {
+        return Some(Vec::new());
+    }
+    let numbered = before.iter().zip(1..);
+    let others: Vec<usize> = numbered
+        .filter(|(other, _)| matches!(other, Owner::One(other) if sets.may_be_one(set, *other)))
+        .map(|(_, number)| number)
+        .collect();
+    (!others.is_empty()).then_some(others)
 }
 
 #[cfg(test)]
@@ -247,10 +407,12 @@ mod tests {
                 people,
             })
             .collect();
-        let (reports, numbers) = tell_apart(&claims, Language::En);
-        let labels = reports.into_iter().map(|report| report.label).collect();
-        let numbers = numbers.into_iter().map(|one| one.unwrap_or(0)).collect();
-        (labels, numbers)
+        let told = tell_apart(&claims, Language::En);
+        let labels: Vec<String> = told.patients.into_iter().map(|one| one.label).collect();
+        let doubtful = |label: &String| label.contains("may be") || label.contains("not stated");
+        assert_eq!(told.doubt, labels.iter().any(doubtful), "{labels:?}");
+        let numbers = told.of_claims.into_iter();
+        (labels, numbers.map(|one| one.unwrap_or(0)).collect())
     }
 
     const ANA: (&str, &str, &str) = ("García López^Ana", "1", "19800101");
@@ -260,7 +422,7 @@ mod tests {
     fn one_person_written_in_many_ways_is_one() {
         for other in [
             ("GARCIA LOPEZ^ANA", "1", ""),
-            ("GARCIA LOPEZ^ANA", "HOSP-9", "19800101"),
+            ("GARCIA LOPEZ^ANA", "", "19800101"),
             ("", "1", ""),
         ] {
             let (labels, numbers) = told_apart(&[("a", &[ANA]), ("b", &[other])]);
@@ -279,38 +441,90 @@ mod tests {
 
     #[test]
     fn a_doubt_joins_only_what_is_of_one_study() {
-        let shorter = ("García^Ana", "", "");
-        let (labels, numbers) = told_apart(&[("a", &[ANA]), ("b", &[shorter])]);
+        for doubtful in [
+            ("García^Ana", "", ""),
+            // Another hospital, or another person.
+            ("García López^Ana", "HOSP-9", "19800101"),
+        ] {
+            let (labels, numbers) = told_apart(&[("a", &[ANA]), ("b", &[doubtful])]);
+            assert_eq!(
+                labels,
+                [
+                    "Patient 1",
+                    "Patient 2 (may be the same person as patient 1)"
+                ]
+            );
+            assert_eq!(numbers, [1, 2]);
+            let (labels, _) = told_apart(&[("a", &[ANA]), ("a", &[doubtful])]);
+            assert!(labels.is_empty(), "{labels:?}");
+            // Studies without a name are not one study.
+            let (labels, _) = told_apart(&[("", &[ANA]), ("", &[doubtful])]);
+            assert_eq!(labels.len(), 2);
+        }
+    }
+
+    /// Nor is it hers if it may be of two people, whatever the order and
+    /// however much else is known.
+    #[test]
+    fn who_may_be_two_people_is_neither() {
+        for third in [("García^Ana", "", ""), ("García^Ana", "", "19800101")] {
+            let series: [Series<'_>; 3] = [
+                ("a", &[("García^Ana", "1", "")]),
+                ("b", &[("García^Ana", "2", "")]),
+                ("c", &[third]),
+            ];
+            for order in [[0, 1, 2], [0, 2, 1], [2, 1, 0]] {
+                let (labels, numbers) = told_apart(&order.map(|at| series[at]));
+                assert_eq!(numbers, [1, 2, 3], "{labels:?}");
+                assert_eq!(
+                    labels[2],
+                    "Patient 3 (may be the same person as patient 1 or 2)"
+                );
+            }
+        }
+        // Too many to name.
+        let studies = ["1", "2", "3", "4", ""].map(|number| (number, [("García^Ana", number, "")]));
+        let (labels, _) = told_apart(&studies.each_ref().map(|(study, one)| (*study, &one[..])));
         assert_eq!(
-            labels,
-            [
-                "Patient 1",
-                "Patient 2 (may be the same person as patient 1)"
-            ]
+            labels[4],
+            "Patient 5 (may be the same person as another one)"
         );
-        assert_eq!(numbers, [1, 2]);
-        let (labels, _) = told_apart(&[("a", &[ANA]), ("a", &[shorter])]);
-        assert!(labels.is_empty(), "{labels:?}");
-        // Studies without a name are not one study.
-        let (labels, _) = told_apart(&[("", &[ANA]), ("", &[shorter])]);
-        assert_eq!(labels.len(), 2);
-        // Nor is it hers if it may be of two people.
+    }
+
+    /// What one study says does not join the people of two.
+    #[test]
+    fn a_doubt_is_not_settled_through_a_third_one() {
+        let short = ("García^Ana", "", "");
+        let other = ("García^Ana", "2", "");
         let (labels, numbers) = told_apart(&[
-            ("a", &[("García^Ana", "1", "")]),
-            ("b", &[("García^Ana", "2", "")]),
-            ("c", &[("García^Ana", "", "")]),
+            ("a", &[ANA]),
+            ("a", &[short]),
+            ("b", &[other]),
+            ("a", &[ANA]),
         ]);
-        assert_eq!(numbers, [1, 2, 3], "{labels:?}");
+        assert_eq!(numbers, [1, 1, 2, 1]);
+        assert_eq!(labels[1], "Patient 2 (may be the same person as patient 1)");
+        // Nor if both have a series like that.
+        let (_, numbers) = told_apart(&[("a", &[ANA, short]), ("b", &[other, short])]);
+        assert_eq!(numbers, [1, 2]);
+        // But who is in the study is known in others too.
+        let (labels, _) = told_apart(&[("a", &[ANA, short]), ("b", &[ANA]), ("c", &[short])]);
+        assert!(labels.is_empty(), "{labels:?}");
     }
 
     /// A number without a name and a name without a number say nothing of each
-    /// other.
+    /// other, and many people were born on one day.
     #[test]
     fn nothing_in_common_is_not_the_same() {
-        let (labels, numbers) =
-            told_apart(&[("a", &[("García^Ana", "", "")]), ("b", &[("", "7", "")])]);
-        assert_eq!(numbers, [1, 2]);
-        assert!(labels[1].contains("may be the same"), "{labels:?}");
+        for (one, other) in [
+            (("García^Ana", "", ""), ("", "7", "")),
+            (("García^Ana", "", "19800101"), ("", "7", "19800101")),
+            (("", "", "19800101"), ("", "", "19800101")),
+        ] {
+            let (labels, numbers) = told_apart(&[("a", &[one]), ("b", &[other])]);
+            assert_eq!(numbers, [1, 2]);
+            assert!(labels[1].contains("may be the same"), "{labels:?}");
+        }
     }
 
     #[test]
@@ -335,8 +549,14 @@ mod tests {
         let (labels, numbers) = told_apart(&[("a", &[ANA, LUIS])]);
         assert_eq!(labels, ["Images of more than one patient"]);
         assert_eq!(numbers, [1]);
-        // And nothing when nobody is named.
-        assert!(told_apart(&[("a", &[nobody]), ("b", &[])]).0.is_empty());
+        // When nobody is named, two studies may be of two people.
+        for other in [&[][..], &[nobody], &[("Anonymous", "", "19000101")]] {
+            let (labels, numbers) = told_apart(&[("a", &[nobody]), ("b", other)]);
+            assert_eq!(labels, ["Patient not stated"]);
+            assert_eq!(numbers, [1, 1]);
+            assert!(told_apart(&[("a", &[nobody]), ("a", other)]).0.is_empty());
+        }
+        assert!(told_apart(&[]).0.is_empty());
     }
 
     /// More than can be compared one by one.
@@ -345,11 +565,25 @@ mod tests {
         let names: Vec<String> = (0..5000).map(|n| format!("P{n}")).collect();
         let people: Vec<[(&str, &str, &str); 1]> =
             names.iter().map(|name| [(name.as_str(), "", "")]).collect();
-        let series: Vec<Series<'_>> = people.iter().map(|one| ("a", &one[..])).collect();
         let start = std::time::Instant::now();
-        let (labels, numbers) = told_apart(&series);
-        assert_eq!(labels.len(), 5000);
-        assert_eq!(numbers[4999], 5000);
+        for in_one_study in [true, false] {
+            let study = |at: usize| {
+                if in_one_study {
+                    "a"
+                } else {
+                    names[at].as_str()
+                }
+            };
+            let mut series: Vec<Series<'_>> = (0..people.len())
+                .map(|at| (study(at), &people[at][..]))
+                .collect();
+            series.push(series[0]);
+            let (labels, numbers) = told_apart(&series);
+            assert_eq!(labels.len(), 5000);
+            assert_eq!(numbers[4999..], [5000, 1]);
+            // Nobody has compared them.
+            assert!(labels[4999].contains("as another one"), "{}", labels[4999]);
+        }
         assert!(start.elapsed().as_secs() < 20);
     }
 }

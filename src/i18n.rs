@@ -185,12 +185,22 @@ impl Language {
 
     /// "a, b and c".
     pub(crate) fn join(self, items: &[String]) -> String {
+        Self::list(items, self.texts().words.and)
+    }
+
+    /// "1, 2 or 3".
+    pub(crate) fn either(self, items: &[String]) -> String {
+        Self::list(items, self.texts().words.or)
+    }
+
+    /// A list with a word before the last item, which may depend on it.
+    fn list(items: &[String], word: fn(&str) -> &'static str) -> String {
         match items {
             [] => String::new(),
             [only] => only.clone(),
             [start @ .., last] => {
-                let and = (self.texts().words.and)(&last.to_lowercase());
-                format!("{} {and} {last}", start.join(", "))
+                let word = word(&last.to_lowercase());
+                format!("{} {word} {last}", start.join(", "))
             }
         }
     }
@@ -269,6 +279,19 @@ mod tests {
             (Language::It, "Ecografia", "a, b ed Ecografia"),
         ] {
             assert_eq!(lang.join(&list(last)), expected);
+        }
+        for (lang, last, expected) in [
+            (Language::En, "3", "a, b or 3"),
+            (Language::Es, "3", "a, b o 3"),
+            (Language::Es, "8", "a, b u 8"),
+            (Language::Es, "11", "a, b u 11"),
+            (Language::Es, "110", "a, b o 110"),
+            (Language::Fr, "3", "a, b ou 3"),
+            (Language::De, "3", "a, b oder 3"),
+            (Language::Pt, "3", "a, b ou 3"),
+            (Language::It, "3", "a, b o 3"),
+        ] {
+            assert_eq!(lang.either(&list(last)), expected);
         }
     }
 

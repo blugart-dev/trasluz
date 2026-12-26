@@ -364,17 +364,27 @@ fn names_with_accents_count_like_any_other() {
     let (luis, eva) = (&b"PE\xD1A^LUIS"[..], &b"PE\xD1A^EVA"[..]);
     let munoz = &b"MU\xD1OZ^EVA"[..];
     for (a, b, expected) in [
-        // One person in two hospitals.
-        ((garcia, "1", born, latin), (garcia, "2", born, latin), None),
+        // One person written in two ways, or in two hospitals: only the number
+        // differs, and it may be all that tells two people apart.
+        (
+            (garcia, "1", born, latin),
+            (garcia_utf8, "1", born, utf8),
+            None,
+        ),
+        (
+            (garcia, "1", born, latin),
+            (garcia, "2", born, latin),
+            Some("notice identity_unclear"),
+        ),
         (
             (garcia, "1", born, latin),
             (garcia_utf8, "2", born, utf8),
-            None,
+            Some("notice identity_unclear"),
         ),
         (
             (garcia, "1", born, None),
             (b"GARCIA^ANA", "2", born, None),
-            None,
+            Some("notice identity_unclear"),
         ),
         (
             (garcia, "1", "", latin),

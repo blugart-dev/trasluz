@@ -241,12 +241,17 @@ fn identity_issue(identities: &Identities, lang: Language) -> Option<Issue> {
 /// Number of the patient of each series of a study, by its UID.
 type Whose<'a> = BTreeMap<&'a str, Option<usize>>;
 
-/// The studies in the order in which they are shown: those of the same patient
-/// together.
-fn by_patient(
-    studies: &Studies,
-    lang: Language,
-) -> (Vec<PatientReport>, Vec<(&Option<String>, Whose<'_>)>) {
+/// Who the patients are.
+struct Patients<'a> {
+    reports: Vec<PatientReport>,
+    /// The studies in the order in which they are shown: those of the same
+    /// patient together.
+    ordered: Vec<(&'a Option<String>, Whose<'a>)>,
+    /// Whether it is not known if some of them are the same person.
+    doubt: bool,
+}
+
+fn by_patient(studies: &Studies, lang: Language) -> Patients<'_> {
     let mut claims = Vec::new();
     for (uid, draft) in studies {
         claims.extend(draft.series.values().map(|series| Claim {
@@ -255,8 +260,8 @@ fn by_patient(
             people: &series.people,
         }));
     }
-    let (patients, numbers) = tell_apart(&claims, lang);
-    let mut numbers = numbers.into_iter();
+    let told = tell_apart(&claims, lang);
+    let mut numbers = told.of_claims.into_iter();
     let mut ordered: Vec<_> = studies
         .iter()
         .map(|(uid, draft)| {
@@ -268,7 +273,11 @@ fn by_patient(
         let patient = whose.values().flatten().min().copied();
         (patient.unwrap_or(usize::MAX), studies[*uid].first_file)
     });
-    (patients, ordered)
+    Patients {
+        reports: told.patients,
+        ordered,
+        doubt: told.doubt,
+    }
 }
 
 fn build_study(
@@ -463,6 +472,7 @@ fn copy_issues(
     studies: &Studies,
     unknown: &[FailedRecord],
     objects: usize,
+    doubt: bool,
     lang: Language,
     privacy: &Privacy,
 ) -> Vec<Issue> {
@@ -479,6 +489,14 @@ fn copy_issues(
         .unwrap_or(Match::Same);
     if everyone.worst() > already {
         issues.extend(identity_issue(&everyone, lang));
+    } else if doubt {
+        // Nothing differs, or not more than in some study, but it is not
+        // enough to say that they are one person.
+        issues.push(Issue::new(
+            "identity_unclear",
+            Severity::Notice,
+            lang.texts().findings.identity_unknown.to_string(),
+        ));
     }
     if objects > 0 {
         issues.push(Issue::counted(
@@ -563,8 +581,16 @@ pub(crate) fn analyze_media(
 
     progress.note(lang.texts().console.preparing);
     let (studies, unknown) = group(images, failed, &object_records);
+    let patients = by_patient(&studies, lang);
     let mut issues = media_issues.clone();
-    issues.extend(copy_issues(&studies, &unknown, objects, lang, &privacy));
+    issues.extend(copy_issues(
+        &studies,
+        &unknown,
+        objects,
+        patients.doubt,
+        lang,
+        &privacy,
+    ));
     let mut seen = BTreeSet::new();
     let shared: BTreeSet<&str> = studies
         .values()
@@ -577,10 +603,9 @@ pub(crate) fn analyze_media(
         privacy: &privacy,
         media,
     };
-    let (patients, ordered) = by_patient(&studies, lang);
     let mut reports = Vec::new();
     let mut images = Vec::new();
-    for (uid, whose) in &ordered {
+    for (uid, whose) in &patients.ordered {
         let draft = &studies[*uid];
         let (report, of_study) = build_study(&context, uid.as_deref(), draft, &shared, whose);
         reports.push(report);
@@ -676,7 +701,7 @@ pub(crate) fn analyze_media(
         },
         non_dicom: other_files.entries,
         issues,
-        patients,
+        patients: patients.reports,
         recommended_for_3d_series: recommended.clone(),
         recommended_series: recommended,
         what_to_do,

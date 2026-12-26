@@ -60,6 +60,8 @@ pub(crate) struct Words {
     pub(crate) files: Plural,
     /// "and", which may depend on the word after it, given in lower case.
     pub(crate) and: fn(&str) -> &'static str,
+    /// "or", in the same way.
+    pub(crate) or: fn(&str) -> &'static str,
     pub(crate) labelled: With2,
     /// Ends a list of kinds of series, and one of numbers.
     pub(crate) other_series: Text,
@@ -73,8 +75,10 @@ pub(crate) struct Words {
     /// in the middle of a sentence.
     pub(crate) patient: With1,
     pub(crate) patient_inside: With1,
-    /// The patient and another one with a smaller number.
+    /// The patient and others with smaller numbers: "1" or "1 or 2".
     pub(crate) maybe_same_patient: With2,
+    /// The same without saying who the others are.
+    pub(crate) maybe_another: With1,
     pub(crate) patient_not_stated: Text,
     pub(crate) several_patients: Text,
     pub(crate) series_number: With1,
@@ -310,6 +314,8 @@ pub(crate) struct Findings {
 
     /// With the fields that differ.
     pub(crate) identity_unclear: With1,
+    /// When nothing differs because too little is said.
+    pub(crate) identity_unknown: Text,
     pub(crate) several_patients: With1,
     pub(crate) patient_name: Text,
     pub(crate) patient_id: Text,
