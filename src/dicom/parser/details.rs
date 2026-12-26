@@ -515,9 +515,7 @@ mod tests {
         let broken = [
             element(TAG_STUDY_DATE, b"DA", &[0xFF, 0xFE]),
             element(TAG_PATIENT_WEIGHT, b"DS", b"heavy "),
-            element(TAG_ULTRASOUND_REGIONS, b"OB", b"")
-                .as_slice()
-                .to_vec(),
+            element(TAG_ULTRASOUND_REGIONS, b"OB", b"").to_vec(),
         ];
         // `OB` has a long header.
         let long = [&broken[2][..6], &[0, 0, 4, 0, 0, 0, 1, 2, 3, 4]].concat();
