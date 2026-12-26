@@ -3,14 +3,23 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## Not released yet
+## 0.1.0-beta.2
 
-- The images of two people cannot be confused: series are grouped by patient and
-  study ("Patient 1", "Patient 2", never a name), in the report and next to each
-  image. The JSON of `doctor` has `patients`, and `patient` in each series, when
-  there are several.
+- Whose each image is: series are grouped by patient and study ("Patient 1",
+  "Patient 2", never a name), in the report and next to each image. The JSON of
+  `doctor` has `patients`, and `patient` in each series, when there are or may be
+  several.
+- When it is not clear whether the images are of one person or of two, Trasluz
+  says so instead of taking them for one: anonymised copies with two numbers, the
+  same name and birth date with two numbers, only the birth date in common, or
+  studies that do not say whose they are. Someone with a number in each hospital
+  will see this notice too. It goes by what the files say: two people with the same
+  name and nothing that differs still look like one.
+- That doubt is always in sight, in the console and the viewer, also when something
+  else is worse. Images of more than one person are the first reason given.
+- Names written only in Chinese, Japanese or Korean characters are compared.
 - The viewer says at the top what is wrong and not only that something is. It has
-  zoom, moving by dragging, and full screen, and distances are exact at any zoom.
+  zoom, moving by dragging, and full screen, and a distance is the same at any zoom.
 - In the viewer, the image and all its controls fit the window of a laptop or a
   tablet, and the distance is written next to the line that measures it.
 - An enlarged image moves with Shift and the arrows. A click no longer replaces a
@@ -29,6 +38,8 @@ with `0.`, anything may change from one to the next.
 - On a busy computer, the viewer no longer sends its own page away before having
   listened to it, when another program fills it with connections.
 - The advice for 3D no longer names a mark that no series has.
+- No command lets the texts of a copy give orders to the console, such as clearing
+  it or turning a text around.
 
 ## 0.1.0-beta.1
 
