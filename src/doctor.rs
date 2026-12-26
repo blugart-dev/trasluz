@@ -21,8 +21,10 @@ mod thumbnail;
 mod zip;
 
 pub use crate::i18n::Language;
-pub(crate) use media::copy_root;
+pub(crate) use html::{esc, tone};
+pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
+pub(crate) use thumbnail::window_of;
 
 #[derive(Debug, Clone)]
 pub struct DoctorOptions {
@@ -457,15 +459,50 @@ pub struct DoctorReport {
     pub disclaimers: Disclaimers,
 }
 
-pub fn diagnose_path(path: &Path, options: &DoctorOptions) -> Result<DoctorReport, Error> {
+/// The images of a series that open, in order.
+#[derive(Debug)]
+pub(crate) struct Album {
+    /// File and frame.
+    pub(crate) slices: Vec<(usize, usize)>,
+    /// Whether the same brightness and contrast are right for all.
+    pub(crate) alike: bool,
+    /// Whether the files say how large things are inside the patient.
+    pub(crate) measurable: bool,
+    pub(crate) ct: bool,
+}
+
+/// A copy after its check.
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub(crate) media: MediaInput,
+    pub(crate) report: DoctorReport,
+    /// Of `series-1`, `series-2`…
+    pub(crate) albums: Vec<Album>,
+}
+
+pub(crate) fn check_path(path: &Path, options: &DoctorOptions) -> Result<Checked, Error> {
     let progress = Progress::new(options.progress);
     progress.note(options.lang.texts().console.looking);
     let media = media::open_media(path)?;
-    Ok(analyze::analyze_media(&media, options, path, &progress))
+    let (report, albums) = analyze::analyze_media(&media, options, path, &progress);
+    Ok(Checked {
+        media,
+        report,
+        albums,
+    })
+}
+
+pub fn diagnose_path(path: &Path, options: &DoctorOptions) -> Result<DoctorReport, Error> {
+    check_path(path, options).map(|checked| checked.report)
 }
 
 pub fn render_html_report(report: &DoctorReport) -> String {
-    html::render_html(report)
+    html::render_html(report, false)
+}
+
+/// The report as a page of the viewer, with links to the images.
+pub(crate) fn render_live_report(report: &DoctorReport) -> String {
+    html::render_html(report, true)
 }
 
 pub fn to_json(report: &DoctorReport) -> Result<String, Error> {

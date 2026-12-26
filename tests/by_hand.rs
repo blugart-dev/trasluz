@@ -1,11 +1,11 @@
 //! Use without a terminal: something dropped on the program, or a double
-//! click. The browser is never opened here.
+//! click. The browser is never opened here: at most, this plays its part.
 
 mod common;
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 
 use common::doctor::*;
 use common::*;
@@ -180,4 +180,75 @@ fn dropping_the_index_of_a_disc_does_not_write_on_it_either() {
     let (_, said) = run(&media, &[index.to_str().unwrap()], "");
     assert_eq!(files_under(media.path()), before, "{said}");
     remove_temporary_report(&said);
+}
+
+/// Starts the program as if the browser were opened by hand, and returns what
+/// it says until it gives an address, or until it ends.
+fn start(home: &TempDir, args: &[&str]) -> (Child, BufReader<ChildStderr>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_trasluz"))
+        .args(["--lang=es"])
+        .args(args)
+        .env("TRASLUZ_NO_BROWSER", "address")
+        .env("LOCALAPPDATA", home.path())
+        .env("XDG_DATA_HOME", home.path())
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    while stderr.read_line(&mut said).unwrap() > 0 {
+        if said.lines().last().unwrap().contains("http://") {
+            break;
+        }
+    }
+    (child, stderr, said)
+}
+
+#[test]
+fn something_dropped_opens_its_images_until_they_are_closed() {
+    let (media, home) = (TempDir::new("hand-view"), TempDir::new("hand-view-home"));
+    study(&media);
+    let before = files_under(media.path());
+    let folder = media.path().join("mi estudio");
+    let (mut child, mut stderr, said) = start(&home, &[folder.to_str().unwrap()]);
+    assert!(said.contains("Informe guardado en:"), "{said}");
+    assert!(said.contains("No cierre esta ventana"), "{said}");
+    let address = said.lines().last().unwrap().trim();
+    let (port, token) = viewer::parts(address);
+    let page = viewer::get(port, &token, "").text();
+    assert!(page.contains("No es un dispositivo médico"), "{page}");
+    assert_eq!(viewer::get(port, &token, "i/1/2").status, 200);
+    assert!(child.try_wait().unwrap().is_none(), "it waits");
+    assert_eq!(viewer::get(port, &token, "close").status, 204);
+    assert!(child.wait().unwrap().success());
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert_eq!(files_under(home.path()).len(), 1, "{rest}");
+    assert_eq!(files_under(media.path()), before);
+}
+
+/// The command is for scripts too, and a copy without images has nothing to
+/// show: only the report.
+#[test]
+fn images_are_not_opened_when_there_are_none_or_nobody_asked() {
+    let (media, home) = (TempDir::new("hand-none"), TempDir::new("hand-none-home"));
+    study(&media);
+    let folder = media.path().join("mi estudio");
+    let folder = folder.to_str().unwrap();
+    let (mut child, _, said) = start(&home, &["doctor", folder]);
+    assert!(child.wait().unwrap().success());
+    assert!(!said.contains("http"), "{said}");
+
+    for slice in 0..3 {
+        let path = media.path().join(format!("mi estudio/IM{slice}"));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() - 9]).unwrap();
+    }
+    let (mut child, _, said) = start(&home, &[folder]);
+    assert!(child.wait().unwrap().success());
+    assert!(!said.contains("http"), "{said}");
+    assert_eq!(files_under(home.path()).len(), 2);
 }

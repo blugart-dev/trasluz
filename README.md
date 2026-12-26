@@ -36,8 +36,9 @@ The binary is `target/debug/trasluz` after `cargo build --offline`.
 ## Check a disc, folder or ZIP without a terminal
 
 Drop it on the icon of `trasluz.exe`. The program opens every image, saves a
-report and opens it in the browser. A double click on the icon explains this
-and waits for something to be dropped on the window.
+report and shows the images in the browser, with the report one click away. If
+no image opens, or there is nothing in them, it opens the report. A double click
+on the icon explains this and waits for something to be dropped on the window.
 
 - The report goes to the user's own folder, never to the disc or folder being
   checked: `%LOCALAPPDATA%\trasluz` on Windows,
@@ -45,10 +46,37 @@ and waits for something to be dropped on the window.
   `~/.local/share/trasluz` on Linux, in a folder named in the language of the
   report (`reports`, `informes`, `rapports`…). It contains images of the patient.
 - Nothing is changed in the copy and nothing is sent over the internet.
-- The window stays open until Enter is pressed, so errors can be read.
+- The window stays open while the images are being looked at, or until Enter
+  is pressed, so errors can be read.
 - Texts are in the language of the system, if it is one of [those there
   are](#languages), or else in English.
-- `TRASLUZ_NO_BROWSER=1` saves the report without opening it.
+- `TRASLUZ_NO_BROWSER=1` only saves the report. `TRASLUZ_NO_BROWSER=address`
+  shows the images too, but leaves it to you to open the address it writes.
+
+### The images
+
+The page shows every image that opens, series by series: with the wheel, the
+arrow keys, the slider, or a finger. It changes brightness and contrast, with
+ready-made ones for CT (soft tissue, lungs, bones). **It is not a medical
+device, and the images it shows are not enough for a diagnosis.**
+
+- Measuring in millimetres is only offered for slices of CT, MR, PET and
+  nuclear medicine that say where they are in the patient. Not for radiographs,
+  mammograms, ultrasound, angiography, scout views, derived images or slices
+  that do not fit together: their scale is missing, or is not the one inside
+  the body. It is an approximate distance between two points of one image.
+- It is a small web server inside the program that only this computer can
+  reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
+  each time, and requests with another `Host` are refused, so other web pages
+  cannot read the images. It loads nothing from the internet and writes
+  nothing.
+- Whoever has the address can see the images while they are open. It stays in
+  the history of the browser, but is of no use later. Browser extensions that
+  may read any page can read this one, and other programs of the same user can
+  see the address when the browser is opened.
+- It ends with its button, about three minutes after the page is closed, or
+  after half an hour without touching it. Closing the window ends it at once.
+- Images larger than 4096 pixels on a side are shown reduced, by whole pixels.
 
 ## Languages
 

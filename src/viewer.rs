@@ -1,0 +1,268 @@
+//! The viewer: a page with every image of a copy, for the browser of this
+//! computer. Not a medical device, and not enough for a diagnosis.
+//!
+//! It is a small web server that only this computer can reach, at an address
+//! with a secret that changes every time. It writes nothing on disk and ends
+//! when the person closes it or stops looking.
+
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::doctor::{Checked, DoctorOptions, Language, check_path, render_live_report};
+use crate::error::Error;
+
+mod http;
+mod images;
+mod page;
+mod token;
+
+use http::{Answer, Refusal};
+use images::Images;
+
+/// Without news of the page for this long, nobody is looking. Browsers slow
+/// hidden pages down to one message a minute.
+const IDLE: Duration = Duration::from_secs(180);
+/// How often it looks whether to end.
+const TICK: Duration = Duration::from_millis(200);
+/// Time to say what is wanted.
+const ASKING: Duration = Duration::from_secs(5);
+/// Time without taking any of the answer.
+const TAKING: Duration = Duration::from_secs(5);
+/// Browsers open six at most.
+const MAX_CONNECTIONS: usize = 32;
+
+/// A copy, checked and ready to be seen.
+#[derive(Debug)]
+pub struct Viewer {
+    listener: TcpListener,
+    /// The only `Host` of its requests: the browser gives another one to a
+    /// page that has made its own name point here.
+    host: String,
+    address: String,
+    token: String,
+    idle_ticks: u32,
+    images: Images,
+    page: String,
+    report: String,
+}
+
+/// What its threads share while it is open.
+#[derive(Default)]
+struct State {
+    stopping: AtomicBool,
+    /// Ticks since the page last asked for something. The time that the
+    /// computer is asleep has none.
+    quiet: AtomicU32,
+    connections: AtomicUsize,
+}
+
+impl Viewer {
+    /// Checks the copy as `trasluz doctor` does.
+    pub fn open(path: &Path, options: &DoctorOptions) -> Result<Self, Error> {
+        Self::of(check_path(path, options)?, options.lang)
+    }
+
+    pub(crate) fn of(checked: Checked, lang: Language) -> Result<Self, Error> {
+        let token = token::new()?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let host = listener.local_addr()?.to_string();
+        Ok(Self {
+            address: format!("http://{host}/{token}/"),
+            listener,
+            host,
+            token,
+            idle_ticks: 0,
+            page: page::html(&checked.report, &checked.albums, lang),
+            report: render_live_report(&checked.report),
+            images: Images::new(checked.media, checked.albums),
+        }
+        .idle_after(IDLE))
+    }
+
+    /// For the browser. Whoever has it can see the images.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Ends after this long without news of the page.
+    pub fn idle_after(mut self, idle: Duration) -> Self {
+        let ticks = idle.as_millis().div_ceil(TICK.as_millis());
+        self.idle_ticks = u32::try_from(ticks).unwrap_or(u32::MAX);
+        self
+    }
+
+    /// Answers until the person closes it or stops looking.
+    pub fn serve(self) {
+        let state = State::default();
+        std::thread::scope(|scope| {
+            let watch = std::thread::Builder::new().spawn_scoped(scope, || self.watch(&state));
+            if watch.is_err() {
+                // It could never end.
+                return;
+            }
+            while !state.stopping.load(Ordering::SeqCst) {
+                let Ok((stream, _)) = self.listener.accept() else {
+                    // Too many open files, or one that has already gone.
+                    std::thread::sleep(TICK);
+                    continue;
+                };
+                if state.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    continue;
+                }
+                state.connections.fetch_add(1, Ordering::SeqCst);
+                let (viewer, state) = (&self, &state);
+                let attend = move || {
+                    // Whoever asked may have gone; the rest go on.
+                    let _ = viewer.attend(stream, state);
+                    state.connections.fetch_sub(1, Ordering::SeqCst);
+                };
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, attend)
+                    .is_err()
+                {
+                    state.connections.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        });
+    }
+
+    /// Waits until it has to end, and wakes up who waits for connections.
+    fn watch(&self, state: &State) {
+        while !state.stopping.load(Ordering::SeqCst) {
+            std::thread::sleep(TICK);
+            if state.quiet.fetch_add(1, Ordering::SeqCst) >= self.idle_ticks {
+                state.stopping.store(true, Ordering::SeqCst);
+            }
+        }
+        if let Ok(address) = self.listener.local_addr() {
+            let _ = TcpStream::connect(address);
+        }
+    }
+
+    fn attend(&self, mut stream: TcpStream, state: &State) -> io::Result<()> {
+        let own = matches!(stream.peer_addr()?, SocketAddr::V4(peer) if peer.ip().is_loopback());
+        if !own {
+            return Ok(());
+        }
+        stream.set_write_timeout(Some(TAKING))?;
+        let head = match read_head(&mut stream, state)? {
+            Some(head) => head,
+            None => return Ok(()),
+        };
+        let answer = head
+            .and_then(|head| http::route(&head, &self.host, &self.token))
+            .and_then(|route| {
+                state.quiet.store(0, Ordering::SeqCst);
+                self.answer(&route, &mut stream, state)
+            });
+        match answer {
+            Ok(sent) => sent,
+            Err(refusal) => {
+                Answer::refusal(refusal).send(&mut stream)?;
+                drain(&mut stream)
+            }
+        }
+    }
+
+    /// Sends what is at `route`.
+    fn answer(
+        &self,
+        route: &str,
+        stream: &mut TcpStream,
+        state: &State,
+    ) -> Result<io::Result<()>, Refusal> {
+        let answer = match route {
+            "" => Answer::page(self.page.as_bytes()),
+            "report" => Answer::report(self.report.as_bytes()),
+            "viewer.js" => Answer::script(include_bytes!("viewer/viewer.js")),
+            "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
+            "viewer.css" => Answer::style(include_bytes!("viewer/viewer.css")),
+            "alive" => Answer::nothing(),
+            "close" => {
+                state.stopping.store(true, Ordering::SeqCst);
+                Answer::nothing()
+            }
+            _ => {
+                let (album, slice) = self.images.find(route).ok_or(Refusal::NotFound)?;
+                // Held until it has been sent.
+                let _permit = Images::room();
+                if state.stopping.load(Ordering::SeqCst) {
+                    return Ok(Ok(()));
+                }
+                let picture = self.images.picture(album, slice);
+                let picture = picture.ok_or(Refusal::Unreadable)?;
+                return Ok(Answer::data(&picture).send(stream));
+            }
+        };
+        Ok(answer.send(stream))
+    }
+}
+
+/// The head of a request, or why it is not read. Nothing if nobody spoke, was
+/// too slow, or it is time to end.
+fn read_head(
+    stream: &mut TcpStream,
+    state: &State,
+) -> io::Result<Option<Result<Vec<u8>, Refusal>>> {
+    stream.set_read_timeout(Some(TICK))?;
+    let start = Instant::now();
+    let mut head = Vec::new();
+    let mut piece = [0u8; 4096];
+    loop {
+        match stream.read(&mut piece) {
+            Ok(0) if head.is_empty() => return Ok(None),
+            Ok(0) => return Ok(Some(Err(Refusal::Malformed))),
+            Ok(size) => {
+                // The end may be split between two pieces.
+                let from = head.len().saturating_sub(3);
+                head.extend_from_slice(&piece[..size]);
+                let end = head[from..].windows(4).position(|four| four == b"\r\n\r\n");
+                if let Some(end) = end {
+                    head.truncate(from + end);
+                    return Ok(Some(Ok(head)));
+                }
+                if head.len() > http::MAX_HEAD {
+                    return Ok(Some(Err(Refusal::TooLong)));
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+        if state.stopping.load(Ordering::SeqCst) || start.elapsed() > ASKING {
+            return Ok(None);
+        }
+    }
+}
+
+/// Reads a little of what was left: closing with something unread makes some
+/// systems throw away the answer.
+fn drain(stream: &mut TcpStream) -> io::Result<()> {
+    stream.shutdown(Shutdown::Write)?;
+    let mut piece = [0u8; 4096];
+    for _ in 0..16 {
+        if stream.read(&mut piece)? == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+impl Answer<'_> {
+    fn send(self, stream: &mut TcpStream) -> io::Result<()> {
+        stream.write_all(self.head().as_bytes())?;
+        // Windows takes a piece of any size at once and keeps it, even if nobody
+        // reads it: in small ones, it waits.
+        for piece in self.body().chunks(64 * 1024) {
+            stream.write_all(piece)?;
+        }
+        stream.flush()
+    }
+}

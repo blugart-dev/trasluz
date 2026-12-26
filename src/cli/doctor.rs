@@ -6,12 +6,14 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::doctor::{
-    DoctorOptions, DoctorReport, InputProblem, Language, copy_root, diagnose_path, explain_error,
-    render_html_report, to_json,
+    Checked, DoctorOptions, DoctorReport, InputProblem, Language, Status, check_path, copy_root,
+    explain_error, render_html_report, to_json,
 };
 use crate::error::Error;
+use crate::viewer::Viewer;
 
 use super::messages::{heading, said, take_language};
 use super::options::{option_value, parse_flag, shows_free_text, split_option};
@@ -149,18 +151,17 @@ fn cannot_save(lang: Language) -> Error {
     said(InputProblem::CannotSaveReport.message(lang).to_string())
 }
 
-fn check(input: &Path, options: &Options) -> Result<(DoctorReport, PathBuf), Error> {
+fn check(input: &Path, options: &Options) -> Result<(Checked, PathBuf), Error> {
     let lang = options.lang;
     let mut doctor = DoctorOptions::new(lang, options.show_free_text);
     doctor.progress = true;
-    let report =
-        diagnose_path(input, &doctor).map_err(|error| said(explain_error(&error, lang)))?;
-    let html = render_html_report(&report);
+    let checked = check_path(input, &doctor).map_err(|error| said(explain_error(&error, lang)))?;
+    let html = render_html_report(&checked.report);
     let path = match &options.out {
         Some(path) => write_to(path, &html).map(|()| path.clone()),
         None => save_report(input, lang, &html),
     };
-    Ok((report, path.map_err(|_| cannot_save(lang))?))
+    Ok((checked, path.map_err(|_| cannot_save(lang))?))
 }
 
 /// Messages for a person go to stderr; stdout is for data.
@@ -192,7 +193,7 @@ pub(super) fn command(args: &[OsString], lang: Language) -> Result<(), Error> {
         return Err(said(lang.texts().cli.what_to_check.to_string()));
     };
     let options = parse_options(rest, lang)?;
-    let (report, path) = check(&clean_path(input), &options)?;
+    let (Checked { report, .. }, path) = check(&clean_path(input), &options)?;
     let json = to_json(&report)?;
     if let Some(json_path) = &options.json_out {
         write_to(json_path, &format!("{json}\n")).map_err(|_| cannot_save(options.lang))?;
@@ -244,10 +245,28 @@ pub(super) fn is_by_hand(args: &[OsString]) -> bool {
     })
 }
 
-fn open_in_browser(path: &Path) -> bool {
-    if std::env::var_os("TRASLUZ_NO_BROWSER").is_some_and(|value| !value.is_empty()) {
-        return true;
+/// What to do with what is ready to be seen, from `TRASLUZ_NO_BROWSER`.
+#[derive(PartialEq, Eq)]
+enum Show {
+    InBrowser,
+    /// Give the images, and leave opening their address to someone else.
+    Address,
+    /// Only save the report.
+    Nothing,
+}
+
+impl Show {
+    fn wanted() -> Self {
+        match std::env::var_os("TRASLUZ_NO_BROWSER") {
+            Some(value) if value == "address" => Self::Address,
+            Some(value) if !value.is_empty() => Self::Nothing,
+            _ => Self::InBrowser,
+        }
     }
+}
+
+/// Opens a file or an address.
+fn open_in_browser(what: &OsStr) -> bool {
     // Full paths, so that nothing next to the study is run instead.
     let opener = if cfg!(windows) {
         std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("explorer.exe"))
@@ -258,7 +277,7 @@ fn open_in_browser(path: &Path) -> bool {
     };
     opener.is_some_and(|opener| {
         Command::new(opener)
-            .arg(path)
+            .arg(what)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -267,11 +286,37 @@ fn open_in_browser(path: &Path) -> bool {
     })
 }
 
+/// Whether the person has closed the images: then the window has said all it
+/// had to say.
+static IMAGES_CLOSED: AtomicBool = AtomicBool::new(false);
+
 fn check_and_open(input: &Path, options: &Options) -> Result<(), Error> {
-    let (report, path) = check(input, options)?;
-    tell_result(options.lang, &report, &path);
-    if !open_in_browser(&path) {
-        tell(options.lang.texts().console.cannot_open);
+    let (checked, path) = check(input, options)?;
+    tell_result(options.lang, &checked.report, &path);
+    let show = Show::wanted();
+    if show == Show::Nothing {
+        return Ok(());
+    }
+    let texts = &options.lang.texts().console;
+    let report = &checked.report;
+    // In a blank image there is nothing to see.
+    let has_images = report.summary.open_image_count > 0 && report.verdict_code != Status::Unusable;
+    if has_images && let Ok(viewer) = Viewer::of(checked, options.lang) {
+        let address = viewer.address();
+        tell(&format!(
+            "\n{}\n\n{}\n  {address}",
+            texts.viewing, texts.address
+        ));
+        if show == Show::InBrowser {
+            // If it fails, the address has just been said.
+            open_in_browser(OsStr::new(address));
+        }
+        viewer.serve();
+        IMAGES_CLOSED.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+    if show == Show::InBrowser && !open_in_browser(path.as_os_str()) {
+        tell(texts.cannot_open);
     }
     Ok(())
 }
@@ -332,7 +377,11 @@ pub(super) fn by_hand(args: &[OsString], lang: Language) -> Result<(), Error> {
 /// with it: wait until they have been read.
 pub fn wait_before_closing(args: &[OsString]) {
     let (lang, args, _) = take_language(args);
-    if !is_by_hand(&args) || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if IMAGES_CLOSED.load(Ordering::Relaxed)
+        || !is_by_hand(&args)
+        || !io::stdin().is_terminal()
+        || !io::stderr().is_terminal()
+    {
         return;
     }
     tell(&format!("\n{}", lang.texts().console.press_to_close));

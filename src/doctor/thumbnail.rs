@@ -130,19 +130,20 @@ fn window(plane: &[f64], low: f64, high: f64, inverted: bool) -> Vec<u8> {
         .collect()
 }
 
-fn grey_pixels(image: &DicomImage, frame: usize, plane: &[f64]) -> Option<Vec<u8>> {
+/// The lowest and highest value to tell apart: those the file asks for, or
+/// those of the image if they show nothing.
+fn grey_window(image: &DicomImage, frame: usize, plane: &[f64]) -> Option<(f64, f64)> {
+    let shows = |&(low, high): &(f64, f64)| {
+        high > low && contrast(&window(plane, low, high, false)) >= MIN_CONTRAST
+    };
     let metadata = image.frame_metadata.get(frame);
     let asked = metadata.and_then(|frame| Some((frame.window_center?, frame.window_width?)));
-    if let Some((center, width)) = asked
-        && center.is_finite()
-        && width.is_finite()
-        && width >= 1.0
-    {
-        let (low, high) = (center - width / 2.0, center + width / 2.0);
-        let pixels = window(plane, low, high, image.monochrome1);
-        if contrast(&pixels) >= MIN_CONTRAST {
-            return Some(pixels);
-        }
+    let asked = asked
+        .filter(|(center, width)| center.is_finite() && width.is_finite() && *width >= 1.0)
+        .map(|(center, width)| (center - width / 2.0, center + width / 2.0))
+        .filter(shows);
+    if asked.is_some() {
+        return asked;
     }
     let mut sorted: Vec<f64> = plane.iter().copied().filter(|v| v.is_finite()).collect();
     if sorted.is_empty() {
@@ -151,17 +152,29 @@ fn grey_pixels(image: &DicomImage, frame: usize, plane: &[f64]) -> Option<Vec<u8
     sorted.sort_unstable_by(f64::total_cmp);
     let trimmed = (percentile(&sorted, 0.01), percentile(&sorted, 0.99));
     let full = (sorted[0], sorted[sorted.len() - 1]);
-    [trimmed, full]
-        .into_iter()
-        .filter(|(low, high)| high > low)
-        .map(|(low, high)| window(plane, low, high, image.monochrome1))
-        .find(|pixels| contrast(pixels) >= MIN_CONTRAST)
+    [trimmed, full].into_iter().find(shows)
+}
+
+/// The same for the viewer, which shows an image even if it is all equal.
+pub(crate) fn window_of(image: &DicomImage, frame: usize, samples: &[u16]) -> (f64, f64) {
+    let shrunk = shrink(image, frame, samples, 240);
+    match shrunk.as_ref().map(|shrunk| shrunk.planes.as_slice()) {
+        Some([grey]) => grey_window(image, frame, grey).unwrap_or_else(|| {
+            let value = grey.iter().copied().find(|value| value.is_finite());
+            let value = value.unwrap_or(0.0);
+            (value - 0.5, value + 0.5)
+        }),
+        _ => (0.0, 255.0),
+    }
 }
 
 fn render(image: &DicomImage, frame: usize, samples: &[u16], max_side: usize) -> Option<Vec<u8>> {
     let shrunk = shrink(image, frame, samples, max_side)?;
     let pixels = match shrunk.planes.as_slice() {
-        [grey] => grey_pixels(image, frame, grey)?,
+        [grey] => {
+            let (low, high) = grey_window(image, frame, grey)?;
+            window(grey, low, high, image.monochrome1)
+        }
         planes => {
             let pixels: Vec<u8> = (0..shrunk.width * shrunk.height)
                 .flat_map(|pixel| planes.iter().map(move |plane| plane[pixel].round() as u8))

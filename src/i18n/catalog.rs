@@ -33,6 +33,7 @@ pub(crate) struct Catalog {
     pub(crate) study: StudyTexts,
     pub(crate) advice: Advice,
     pub(crate) viewing: Viewing,
+    pub(crate) viewer: ViewerTexts,
     pub(crate) limits: Limits,
     pub(crate) page: PageTexts,
     pub(crate) inputs: Inputs,
@@ -384,6 +385,33 @@ pub(crate) struct Viewing {
     pub(crate) three_d_several: Text,
 }
 
+/// The page with all the images.
+pub(crate) struct ViewerTexts {
+    pub(crate) title: Text,
+    /// Follows "not a medical device".
+    pub(crate) not_for_diagnosis: Text,
+    pub(crate) report: Text,
+    pub(crate) see_images: Text,
+    pub(crate) close: Text,
+    pub(crate) closed: Text,
+    pub(crate) series: Text,
+    pub(crate) image: Text,
+    pub(crate) previous: Text,
+    pub(crate) next: Text,
+    pub(crate) how_to_move: Text,
+    pub(crate) brightness: Text,
+    pub(crate) contrast: Text,
+    /// Brightness and contrast, back as they were.
+    pub(crate) reset: Text,
+    pub(crate) soft_tissue: Text,
+    pub(crate) lungs: Text,
+    pub(crate) bones: Text,
+    pub(crate) measure: Text,
+    pub(crate) how_to_measure: Text,
+    pub(crate) cannot_measure: Text,
+    pub(crate) cannot_show: Text,
+}
+
 /// What the report does not say.
 pub(crate) struct Limits {
     /// "Not a medical device", without a full stop.
@@ -457,6 +485,9 @@ pub(crate) struct Console {
     pub(crate) saved_in: Text,
     pub(crate) keep_private: Text,
     pub(crate) cannot_open: Text,
+    /// Said while the images are shown, and before their address.
+    pub(crate) viewing: Text,
+    pub(crate) address: Text,
     /// Shown by a double click, under the tagline.
     pub(crate) intro: Text,
     pub(crate) another: Text,

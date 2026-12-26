@@ -11,4 +11,5 @@ pub mod i18n;
 mod limits;
 pub mod mcp;
 pub mod render;
+pub mod viewer;
 pub mod volume;

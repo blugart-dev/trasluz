@@ -6,8 +6,8 @@ use std::path::Path;
 use super::media::{InputKind, MediaInput};
 use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
 use super::{
-    DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry, Privacy,
-    Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
+    Album, DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry,
+    Privacy, Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
 };
 
 mod compression;
@@ -239,7 +239,7 @@ fn build_study(
     uid: Option<&str>,
     draft: &StudyDraft,
     shared: &BTreeSet<&str>,
-) -> (StudyReport, Vec<Slices>) {
+) -> (StudyReport, Vec<(Slices, Album)>) {
     let (lang, privacy) = (context.lang, context.privacy);
     let mut built = Vec::new();
     let only_secondary = !draft.series.values().any(SeriesDraft::is_original_stack);
@@ -268,9 +268,9 @@ fn build_study(
         built.extend(parts);
     }
     built.sort_by_key(|part| (part.role, three_d_rank(&part.report)));
-    let (series, candidates): (Vec<SeriesReport>, Vec<_>) = built
+    let (series, images): (Vec<SeriesReport>, Vec<_>) = built
         .into_iter()
-        .map(|part| (part.report, part.preview))
+        .map(|part| (part.report, (part.preview, part.album)))
         .unzip();
 
     let mut issues: Vec<Issue> = identity_issue(&draft.identities, lang)
@@ -344,7 +344,7 @@ fn build_study(
             .collect(),
         series,
     };
-    (report, candidates)
+    (report, images)
 }
 
 /// Numbers everything and marks the series to use in 3D. Returns their ids,
@@ -449,7 +449,7 @@ pub(crate) fn analyze_media(
     options: &DoctorOptions,
     path: &Path,
     progress: &Progress,
-) -> DoctorReport {
+) -> (DoctorReport, Vec<Album>) {
     let lang = options.lang;
     let privacy = Privacy::new(options);
 
@@ -531,12 +531,13 @@ pub(crate) fn analyze_media(
     let mut ordered: Vec<_> = studies.iter().collect();
     ordered.sort_by_key(|(_, draft)| draft.first_file);
     let mut reports = Vec::new();
-    let mut candidates = Vec::new();
+    let mut images = Vec::new();
     for (uid, draft) in ordered {
-        let (report, preview) = build_study(&context, uid.as_deref(), draft, &shared);
+        let (report, of_study) = build_study(&context, uid.as_deref(), draft, &shared);
         reports.push(report);
-        candidates.extend(preview);
+        images.extend(of_study);
     }
+    let (candidates, albums): (Vec<Slices>, Vec<Album>) = images.into_iter().unzip();
     let recommended = number_and_recommend(&mut reports);
     add_previews(media, &mut reports, &candidates);
 
@@ -580,7 +581,7 @@ pub(crate) fn analyze_media(
     };
     let disclaimers = disclaimers(lang, privacy.show_free_text);
     let index_count = |of: fn(&super::DicomDirReport) -> usize| index.report.as_ref().map_or(0, of);
-    DoctorReport {
+    let report = DoctorReport {
         tool: "trasluz-doctor".to_string(),
         schema_version: 2,
         uids_replaced: !privacy.show_uids,
@@ -634,5 +635,6 @@ pub(crate) fn analyze_media(
         thumbnails_warning: disclaimers.thumbnails.clone(),
         disclaimers,
         studies: reports,
-    }
+    };
+    (report, albums)
 }

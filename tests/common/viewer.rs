@@ -1,0 +1,198 @@
+//! A browser as small as it can be, to talk to the viewer.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use trasluz::doctor::{DoctorOptions, Language};
+use trasluz::viewer::Viewer;
+
+pub struct Answer {
+    /// 0 if the connection was closed without a word.
+    pub status: u16,
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+impl Answer {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.body.clone()).expect("text in UTF-8")
+    }
+}
+
+/// Sends these bytes and reads until the other side closes.
+pub fn send(port: u16, request: &[u8]) -> Answer {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the viewer listens");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let _ = stream.write_all(request);
+    let mut got = Vec::new();
+    // It may close before it has read everything.
+    let _ = stream.read_to_end(&mut got);
+    let end = got.windows(4).position(|four| four == b"\r\n\r\n");
+    let Some(end) = end else {
+        assert!(got.is_empty(), "half an answer");
+        return Answer {
+            status: 0,
+            head: String::new(),
+            body: Vec::new(),
+        };
+    };
+    let head = String::from_utf8(got[..end].to_vec()).unwrap();
+    let body = got[end + 4..].to_vec();
+    let status = head[9..12].parse().unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "));
+    assert_eq!(length.is_none(), status == 204, "{head}");
+    let length = length.map_or(0, |length| length.parse().unwrap());
+    assert_eq!(body.len(), length);
+    Answer { status, head, body }
+}
+
+/// An open viewer. It is closed when this is forgotten.
+pub struct Open {
+    pub address: String,
+    pub port: u16,
+    pub token: String,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// The port and the secret of `http://127.0.0.1:port/secret/`.
+pub fn parts(address: &str) -> (u16, String) {
+    let rest = address.strip_prefix("http://127.0.0.1:").expect(address);
+    let (port, rest) = rest.split_once('/').unwrap();
+    let token = rest.strip_suffix('/').unwrap();
+    (port.parse().unwrap(), token.to_string())
+}
+
+pub fn get(port: u16, token: &str, route: &str) -> Answer {
+    let request = format!("GET /{token}/{route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    send(port, request.as_bytes())
+}
+
+impl Open {
+    pub fn new(path: &Path, lang: Language) -> Self {
+        Self::serving(Viewer::open(path, &DoctorOptions::new(lang, false)).unwrap())
+    }
+
+    pub fn serving(viewer: Viewer) -> Self {
+        let address = viewer.address().to_string();
+        let (port, token) = parts(&address);
+        Self {
+            address,
+            port,
+            token,
+            thread: Some(std::thread::spawn(move || viewer.serve())),
+        }
+    }
+
+    pub fn get(&self, route: &str) -> Answer {
+        get(self.port, &self.token, route)
+    }
+
+    pub fn page(&self) -> String {
+        let answer = self.get("");
+        assert_eq!(answer.status, 200);
+        answer.text()
+    }
+
+    /// Number and attributes of each series that can be chosen.
+    pub fn series(&self) -> Vec<(usize, String)> {
+        self.page()
+            .split("<option value=\"")
+            .skip(1)
+            .map(|option| {
+                let (value, rest) = option.split_once('"').unwrap();
+                let (attributes, _) = rest.split_once("</option>").unwrap();
+                (value.parse().unwrap(), attributes.to_string())
+            })
+            .collect()
+    }
+
+    pub fn picture(&self, series: usize, at: usize) -> Picture {
+        let answer = self.get(&format!("i/{series}/{at}"));
+        assert_eq!(answer.status, 200, "{series}/{at}");
+        Picture::new(&answer.body)
+    }
+
+    pub fn wait(mut self) {
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take()
+            && !std::thread::panicking()
+        {
+            self.get("close");
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// How many images a series says to have.
+pub fn count(attributes: &str) -> usize {
+    let (_, rest) = attributes.split_once("data-count=\"").unwrap();
+    rest.split_once('"').unwrap().0.parse().unwrap()
+}
+
+/// What the page gets of an image.
+#[derive(Debug)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub color: bool,
+    pub signed: bool,
+    pub slope: f64,
+    pub intercept: f64,
+    pub inverted: bool,
+    pub low: f64,
+    pub high: f64,
+    pub row_mm: f64,
+    pub col_mm: f64,
+    pub measurable: bool,
+    pub samples: Vec<u16>,
+}
+
+impl Picture {
+    fn new(body: &[u8]) -> Self {
+        let (head, pixels) = body.split_at(96);
+        let numbers: Vec<f64> = head
+            .chunks(8)
+            .map(|eight| f64::from_le_bytes(eight.try_into().unwrap()))
+            .collect();
+        let color = numbers[2] == 3.0;
+        let samples: Vec<u16> = if color {
+            pixels.iter().map(|byte| u16::from(*byte)).collect()
+        } else {
+            pixels
+                .chunks(2)
+                .map(|two| u16::from_le_bytes([two[0], two[1]]))
+                .collect()
+        };
+        let picture = Self {
+            width: numbers[0] as usize,
+            height: numbers[1] as usize,
+            color,
+            signed: numbers[3] == 1.0,
+            slope: numbers[4],
+            intercept: numbers[5],
+            inverted: numbers[6] == 1.0,
+            low: numbers[7],
+            high: numbers[8],
+            row_mm: numbers[9],
+            col_mm: numbers[10],
+            measurable: numbers[11] == 1.0,
+            samples,
+        };
+        let channels = if color { 3 } else { 1 };
+        let expected = picture.width * picture.height * channels;
+        assert_eq!(picture.samples.len(), expected);
+        picture
+    }
+}

@@ -1,0 +1,103 @@
+/* Dark around the image: with light around it, dark details are not seen. */
+:root {
+  color-scheme: dark;
+  --bg: #12161b;
+  --card: #1f2730;
+  --text: #e8edf1;
+  --muted: #a9b4be;
+  --line: #4a5a68;
+  --button: #2b63a8;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: anywhere;
+}
+p { margin: 0; }
+a { color: #8fc1ff; }
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: var(--card);
+  font-size: .9rem;
+}
+#links { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+#links span { font-weight: 600; }
+.bad { color: #ff8a8a; }
+.notice { color: #e5b95c; }
+main { max-width: 1100px; margin: 0 auto; padding: 8px; }
+#choice { display: flex; gap: 8px; align-items: center; }
+select { flex: 1; min-width: 0; }
+select, button {
+  font: inherit;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-height: 40px;
+  padding: 4px 12px;
+}
+button { cursor: pointer; }
+button:hover { background: #2a3540; }
+button[aria-pressed="true"] { background: var(--button); border-color: #8fc1ff; }
+:focus-visible { outline: 3px solid #8fc1ff; outline-offset: 2px; }
+input[type="range"] { flex: 1; min-width: 0; height: 32px; }
+
+#stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 62vh;
+  height: 62dvh;
+  min-height: 220px;
+  margin: 8px 0;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: ns-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  /* One finger goes through the images; two make them larger. */
+  touch-action: pinch-zoom;
+}
+#stage.measuring { cursor: crosshair; }
+#picture { flex: none; }
+#picture.absent { visibility: hidden; }
+/* Another one is on its way; the usual wait is not seen. */
+#picture.late { opacity: .35; transition: opacity .1s .25s; }
+#ruler { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
+#ruler.drawn { visibility: visible; }
+#ruler line { stroke: #ffe14d; stroke-width: 2; stroke-linecap: round; }
+#ruler .under { stroke: #000; stroke-width: 5; }
+#unreadable { position: absolute; padding: 16px; text-align: center; }
+
+#slices { display: flex; gap: 8px; align-items: center; }
+#slices button { font-size: 1.5rem; line-height: 1; min-width: 48px; }
+#where { min-width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
+#tools { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0; }
+.pair { display: flex; flex: 1 1 220px; gap: 8px; align-items: center; }
+.buttons, #windows { display: flex; flex-wrap: wrap; gap: 8px; }
+#distance { min-height: 1.6em; font-size: 1.2rem; font-weight: 600; color: #ffe14d; }
+.help { color: var(--muted); font-size: .9rem; margin-top: 4px; }
+
+#closed { display: none; max-width: 40em; margin: 15vh auto; padding: 16px; font-size: 1.2rem; }
+.closed #closed { display: block; }
+.closed main, .closed #links { display: none; }
+
+@media (max-width: 520px) {
+  header { font-size: .8rem; }
+  #stage { height: 52vh; height: 52dvh; }
+}
+/* A phone on its side: the image first, and the rest further down. */
+@media (max-height: 480px) {
+  #stage { height: 78vh; height: 78dvh; }
+}

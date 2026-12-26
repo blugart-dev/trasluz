@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::dicom::{DicomImage, Irregularity};
 use crate::doctor::media::MediaInput;
 use crate::doctor::thumbnail::slices_to_try;
-use crate::doctor::{Issue, Language, Privacy, SeriesReport, Severity, Status};
+use crate::doctor::{Album, Issue, Language, Privacy, SeriesReport, Severity, Status};
 use crate::i18n::Plural;
 
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
@@ -156,6 +156,7 @@ pub(super) struct BuiltSeries {
     pub(super) role: Role,
     pub(super) report: SeriesReport,
     pub(super) preview: Vec<(usize, usize)>,
+    pub(super) album: Album,
 }
 
 /// Pairs of image numbers whose slices follow each other in a stack: the
@@ -458,12 +459,8 @@ fn build_report(
         lost.len(),
         &texts.findings.lost_data,
     ));
-    issues.extend(blank_issue(
-        lang,
-        stack.role,
-        stack.has_positions(),
-        &blank_slices,
-    ));
+    let has_positions = stack.has_positions();
+    issues.extend(blank_issue(lang, stack.role, has_positions, &blank_slices));
     issues.extend(nonstandard_issue(lang, draft, &files));
     issues.extend(stack.issues);
     let role = match readable {
@@ -578,16 +575,29 @@ fn build_report(
             .collect(),
         thumbnail_data_uri: None,
     };
+    let slices: Vec<(usize, usize)> = open
+        .iter()
+        .map(|&slice| {
+            let (at, frame) = stack.slices[slice];
+            (draft.parsed[at].file_index, frame)
+        })
+        .collect();
+    let scanner = matches!(draft.modality.as_str(), "CT" | "MR" | "PT" | "NM");
     BuiltSeries {
         role,
         report,
         preview: slices_to_try(readable)
             .into_iter()
-            .map(|slice| {
-                let (at, frame) = stack.slices[open[slice]];
-                (draft.parsed[at].file_index, frame)
-            })
+            .map(|slice| slices[slice])
             .collect(),
+        album: Album {
+            slices,
+            alike: has_positions || files.len() == 1,
+            measurable: has_positions
+                && scanner
+                && matches!(stack.role, Role::Volume | Role::Single),
+            ct: draft.modality == "CT",
+        },
     }
 }
 

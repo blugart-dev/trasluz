@@ -31,6 +31,7 @@ p{margin:6px 0}ul{margin:6px 0;padding-left:1.3rem}li{margin:4px 0}
 .level{color:var(--tone);font-size:1.35rem;font-weight:700;line-height:1.3;margin:0}
 .verdict{font-size:1.1rem;margin:4px 0 0}
 .limits{font-size:.9rem;opacity:.8;margin:10px 0 0}
+.closed .images{display:none}
 .muted{color:var(--muted);font-size:.9rem}
 .series-card{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
 .series-card .text{flex:1;min-width:0}
@@ -50,7 +51,7 @@ code{font-size:.88em}footer{color:var(--muted);font-size:.85rem;margin:16px 4px}
 
 const SCRIPT: &str = "(function(){var b=document.getElementById('copy-request'),t=document.getElementById('request-text'),s=document.getElementById('copy-status');if(!b||!t)return;function say(ok){s.textContent=b.getAttribute(ok?'data-copied':'data-failed')}function old(){t.focus();t.select();var ok=false;try{ok=document.execCommand('copy')}catch(e){}say(ok)}b.addEventListener('click',function(){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t.value).then(function(){say(true)},old)}else{old()}})})();";
 
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -66,7 +67,7 @@ fn esc(text: &str) -> String {
 }
 
 /// CSS class and symbol; never colour alone.
-fn tone(status: Status) -> (&'static str, &'static str) {
+pub(crate) fn tone(status: Status) -> (&'static str, &'static str) {
     match status {
         Status::Ok => ("ok", "✔"),
         Status::Notice | Status::Unchecked => ("notice", "!"),
@@ -85,6 +86,8 @@ fn severity_tone(severity: Severity) -> (&'static str, &'static str) {
 
 struct Page {
     lang: Language,
+    /// Whether the viewer is behind, to see every image.
+    live: bool,
     out: String,
 }
 
@@ -165,13 +168,24 @@ impl Page {
         self.raw("</section>\n");
     }
 
+    /// To all the images of a series, or to the first ones without a number.
+    fn images_link(&mut self, series: &str) {
+        if self.live {
+            self.raw("<p class=\"images\">");
+            let text = self.texts().viewer.see_images;
+            self.element(&format!("a href=\"./#{series}\""), text);
+            self.raw("</p>");
+        }
+    }
+
     fn how_to_view(&mut self, report: &DoctorReport) {
         if report.how_to_view.is_empty() {
             return;
         }
         self.raw("<section class=\"card\">");
         self.element("h2", self.texts().page.how_to_see);
-        for advice in &report.how_to_view {
+        // The first says that this is only a sample.
+        for advice in report.how_to_view.iter().skip(usize::from(self.live)) {
             self.element("p", advice);
         }
         self.raw("</section>\n");
@@ -211,6 +225,9 @@ impl Page {
             self.element("p class=\"muted\"", description);
         }
         self.element("p", &series.usable_reason);
+        if series.readable_image_count > 0 {
+            self.images_link(series.series_id.trim_start_matches("series-"));
+        }
         if !series.issues.is_empty() {
             self.findings(
                 series
@@ -399,16 +416,26 @@ impl Page {
     }
 }
 
-pub(crate) fn render_html(report: &DoctorReport) -> String {
+/// `live` when the viewer gives it instead of a file.
+pub(crate) fn render_html(report: &DoctorReport, live: bool) -> String {
     let lang = Language::parse(&report.language).unwrap_or(Language::En);
     let texts = lang.texts();
     let mut page = Page {
         lang,
+        live,
         out: String::new(),
+    };
+    let (scripts, alive) = if live {
+        (
+            "'self' 'unsafe-inline'; connect-src 'self'",
+            "<script src=\"alive.js\" defer></script>\n",
+        )
+    } else {
+        ("'unsafe-inline'", "")
     };
     let _ = write!(
         page.out,
-        "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">\n<title>{} · Trasluz</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n",
+        "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src {scripts}\">\n{alive}<title>{} · Trasluz</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n",
         lang.code(),
         esc(texts.page.title)
     );
@@ -433,6 +460,9 @@ pub(crate) fn render_html(report: &DoctorReport) -> String {
     page.element("p class=\"verdict\"", &report.verdict);
     if report.summary.open_image_count > 0 && report.verdict_code != Status::Unusable {
         page.element("p class=\"limits\"", &report.disclaimers.integrity);
+    }
+    if report.summary.open_image_count > 0 {
+        page.images_link("");
     }
     page.raw("</section>\n");
     page.findings_section(report, Severity::Defect, texts.page.what_is_wrong);

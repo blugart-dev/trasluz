@@ -621,6 +621,47 @@ by topic rather than by chronology.
     server's privacy mode, runs the same library check, and returns the JSON
     report plus `html_report` as text content.
 
+## Viewer
+
+- After a drop, the images; `trasluz doctor` still writes only the report. The
+  same report is a page of the viewer with links to each series. The page of the
+  images repeats the verdict of the copy if it is not good.
+- A page in the browser and not a window of its own: no dependencies, and the
+  same on the three systems. It is served and not written in a file because a
+  study does not fit in one, and because nothing may be left on the disc.
+- Listens on `127.0.0.1` only, on a port that the system chooses. So a phone
+  cannot reach it: opening it to the network would send images of a patient
+  unencrypted. The page does fit a small screen and works with touch.
+- Three doors for a request, in this order: a well-formed `GET` head, a `Host`
+  that is exactly the address (another web page can make its own name point to
+  `127.0.0.1`, but not change this), and a secret of 128 bits from the random
+  numbers of the system (`BCryptGenRandom` or `/dev/urandom`), compared in
+  constant time. Without random numbers there is no viewer, only the report.
+- Answers say not to be stored, framed, guessed, or read from other origins.
+  The policy of the page allows nothing from outside and no script inside the
+  page. The one of the report is that of its file, which has its script inside.
+- `127.0.0.1` shares cookies between ports: the heads of requests may be as
+  long as 32 KiB because of those of other programs. The viewer has none.
+- One connection, one request, one thread, 32 at most. Images are read and
+  decoded one at a time, and at most two wait to be sent. Answers are written
+  in pieces of 64 KiB: Windows takes a larger one whole into its own memory.
+- The program ends when the page says so or stops talking: it says something
+  every 20 seconds, hidden pages once a minute, and three minutes without news
+  are the end. Time asleep does not count. Only requests with the secret keep
+  it open. There is no message when a page closes, as going to the report
+  looks the same.
+- What is sent is the stored values with their scale, and the page applies the
+  window: brightness and contrast change without asking again.
+- Measuring needs the slices to have a position and to form a stack, or to be
+  only one, and to be of a scanner that reconstructs planes in the patient.
+  `PixelSpacing` in a radiograph may be that of the detector, larger than
+  the body by an unknown amount. When in doubt, it cannot be measured.
+- The same window for all the slices of a stack, taken from the first one that
+  is shown: if each had its own, the brightness would jump. One each for loose
+  images.
+- While an image is on its way, the previous one is dimmed: it is not the one
+  of the number.
+
 ## MCP server
 
 - The MCP server is read-only, stdio-based, newline-delimited JSON-RPC 2.0,
@@ -702,14 +743,16 @@ by topic rather than by chronology.
   to avoid per-frame copies on large enhanced objects.
 - `tools/oracle/doctor_perf.py` measures the doctor on a synthetic study, and
   `tools/oracle/inflate_bombs.py` the memory of every command with small files
-  that expand to a lot. `tests/memory.rs` and `tests/memory_many.rs` count it
-  in the tests.
+  that expand to a lot. `tests/memory.rs`, `tests/memory_many.rs` and
+  `tests/memory_viewer.rs` count it in the tests.
 - Rendering, scanning, and MCP caches enforce explicit dimension, file-size,
   memory, and cache limits to keep hostile or large inputs bounded.
 
 ## Known limitations
 
 - Not a medical device; no clinical validation or coverage-guided fuzzing.
+- The viewer reduces images over 4096 pixels per side, shows no annotations or
+  shutters, and measures only with a pointer, not with the keyboard.
 - No DICOM networking or transfer syntaxes beyond those listed above. The
   doctor reads a DICOMDIR index only to audit referenced/missing/unreferenced
   media files; selected-series commands and MCP tools do not use DICOMDIR for

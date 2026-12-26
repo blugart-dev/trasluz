@@ -142,6 +142,12 @@ into focused modules.
     `series.rs` describes them.
   - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
     `html.rs`: the page.
+- `src/viewer.rs` is the page with all the images: its server, its threads and
+  when it ends. `http.rs` reads requests and writes answers, `token.rs` makes
+  the secret of the address, `images.rs` reads one image at a time and prepares
+  it, and `page.rs` writes the page. `viewer.js`, `viewer.css` and `alive.js`
+  are inside the program. The doctor gives it an `Album` per series: the images
+  that open, in order, and whether they can be measured.
 - `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;
   `src/mcp/session.rs` additionally resolves confined folder or `.zip` input
   paths for it.
