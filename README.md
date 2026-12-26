@@ -82,7 +82,7 @@ Writes compact JSON (one line, trailing newline):
     (`DICOMDIR`, structured reports, etc.), invalid palette LUTs, unsupported
  transfer syntaxes, invalid JPEG/JPEG-LS/JPEG Lossless/JPEG 2000 streams, unsupported
     photometric interpretations, Modality LUT Sequence, oversized files,
-    deflate bombs exceeding the memory budget, and subdirectories (scanning is
+    deflated files over the limits, and subdirectories (scanning is
     flat).
   - Series-level entries `{"uid":"...","reason":"..."}` cover parsed series
     refused during assembly (irregular offsets that do not fit one gantry-tilt
@@ -447,8 +447,9 @@ no authentication/TLS. It has no write tool.
   elements and 256 sequences per item, 16 nested sequence items, 256
   dimension indices, and configurable
   decoded-memory budget (default 2 GiB via `VOXEL_DECODE_MEMORY_MB` and
-  aliases, also `parse_dicom_with_memory_limit`). Deflate inflation output and
-  color RGB channel budgets are bounded by the same memory budget. Compact
+  aliases, also `parse_dicom_with_memory_limit`). Color
+  RGB channels are bounded by the same memory budget. Deflated files are read
+  in pieces: whatever they expand to, only the image takes memory. Compact
   16-bit raw slice storage and frame-selective decoding avoid decoding
   unneeded frames.
 - JPEG Lossless supports SOF3 with one component, or three of the same size
@@ -481,7 +482,7 @@ no authentication/TLS. It has no write tool.
 - **Transfer syntaxes:** Explicit VR Little Endian, Implicit VR Little Endian,
   Explicit VR Big Endian (`.2`), Encapsulated Uncompressed Explicit VR Little
   Endian (`.98`), Deflated Explicit VR Little Endian (`.99`, local RFC 1951
-  inflater with bounded output), RLE Lossless, JPEG Baseline (`.50`), JPEG
+  inflater that works in pieces), RLE Lossless, JPEG Baseline (`.50`), JPEG
   Extended Sequential (`.51`), JPEG-LS Lossless (`.80`), JPEG-LS Near-Lossless
   (`.81`), JPEG Lossless Process 14 (`.57`), JPEG Lossless SV1 (`.70`), and
   JPEG 2000 lossless (`.90`) / JPEG 2000 (`.91`). Any other syntax is rejected
@@ -574,7 +575,7 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   doctor does not read password-protected or split ZIP files, or methods other
   than stored and DEFLATE.
   There are no network services, cross-patient grouping, private-tag
-  dictionaries, deflated datasets, or dictionary-based interpretation of
+  dictionaries, or dictionary-based interpretation of
   defined-length implicit VR sequences (skipped opaquely, sufficient for needed
   tags). Structured reports, colour captures, and other non-image objects are
   skipped and reported. Files over 512 MiB are skipped before payload read;
@@ -607,7 +608,8 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   deep nesting, oversized declarations, malformed RLE/JPEG/JPEG-LS/JPEG 2000, hostile
   functional groups, and memory limits, and `tools/oracle` mutates JPEG 2000
   streams and colour RLE/JPEG/JPEG-LS cines, but there is no coverage-guided fuzzing, formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
-  Memory limits are caps, not streaming. Default MCP mode avoids file-content
+  Memory limits are caps on what the images need; only compressed data that
+  no image needs is streamed. Default MCP mode avoids file-content
   and file-system strings by allow-list (not by text rewriting): invalid UIDs
   and modality values are replaced by stable per-run hash tokens, folder ids
   are salted per run, and cached folder ids are re-confined on every use. The

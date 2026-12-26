@@ -1,7 +1,6 @@
-use crate::dicom::deflate::{inflate_raw, lock_inflate};
-
 use super::charset::CharacterSet;
 use super::primitives::*;
+use super::reduce::{Keep, readable_part};
 use super::sequences::skip_value_after_header;
 use super::tags::*;
 use super::types::TransferSyntax;
@@ -30,6 +29,7 @@ fn decode_image_type(value: &[u8]) -> Vec<String> {
             text.split('\\')
                 .map(str::trim)
                 .filter(|part| !part.is_empty())
+                .take(MAX_TEXT_VALUES)
                 .map(ToOwned::to_owned)
                 .collect()
         })
@@ -69,7 +69,9 @@ fn scan_dataset(
         if value_end > bound {
             return;
         }
+        // An identifier or a name that long cannot be one.
         let value = &data[pos..value_end];
+        let value = if len > LONGEST_NAME { &[] } else { value };
         let text = |value| Some(character_set.decode(value)).filter(|text| !text.is_empty());
         match header.tag {
             TAG_SPECIFIC_CHARACTER_SET => character_set = CharacterSet::from_value(value),
@@ -119,11 +121,8 @@ pub(crate) fn scan_dicom_summary(data: &[u8]) -> Option<DicomSummary> {
         let Ok(budget) = configured_decode_memory_budget() else {
             return Some(summary);
         };
-        let _lease = lock_inflate();
-        let Ok(inflated) = inflate_raw(&data[pos..], budget) else {
-            return Some(summary);
-        };
-        scan_dataset(&inflated, 0, false, ByteOrder::Little, &mut summary);
+        let elements = readable_part(&data[pos..], budget, Keep::Image);
+        scan_dataset(&elements, 0, false, ByteOrder::Little, &mut summary);
         return Some(summary);
     }
     scan_dataset(data, pos, implicit, order, &mut summary);

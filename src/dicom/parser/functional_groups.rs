@@ -12,6 +12,9 @@ pub(super) fn apply_fg_element(
     header: &Header,
     value: &[u8],
 ) -> Result<(), Error> {
+    if largest_value(header.tag).is_none() {
+        return Ok(());
+    }
     match header.tag {
         TAG_PIXEL_SPACING => {
             expect_vr(header, &[*b"DS"])?;
@@ -320,6 +323,9 @@ pub(super) fn parse_dimension_index_item(
         }
         let len = checked_item_len(header.length, "dimension index element")?;
         let value = read_bytes(data, pos, len, ctx.bound)?;
+        if !is_dimension_element(header.tag) {
+            continue;
+        }
         match header.tag {
             TAG_DIMENSION_DESCRIPTION_LABEL => {
                 match expect_vr(&header, &[*b"LO"])

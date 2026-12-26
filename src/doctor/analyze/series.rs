@@ -14,7 +14,7 @@ use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
-use super::scan::{Frames, PreviewSource, frame_memory};
+use super::scan::Frames;
 
 /// Slice positions are written with few decimals and some scanners jitter by
 /// a few hundredths of a millimetre. Gaps this close to the nominal one, as a
@@ -168,11 +168,12 @@ pub(super) struct SeriesContext<'a> {
     pub(super) media: &'a MediaInput,
 }
 
-/// A report plus the images its preview may be taken from.
+/// A report plus the slices worth trying for its preview, best first, as file
+/// and frame.
 pub(super) struct BuiltSeries {
     pub(super) role: Role,
     pub(super) report: SeriesReport,
-    pub(super) preview: PreviewSource,
+    pub(super) preview: Vec<(usize, usize)>,
 }
 
 fn classify_role(draft: &SeriesDraft, color: bool, slices: usize, only_secondary: bool) -> Role {
@@ -1082,20 +1083,13 @@ fn build_report(
     BuiltSeries {
         role,
         report,
-        preview: PreviewSource {
-            slices: slices_to_try(readable)
-                .into_iter()
-                .map(|slice| {
-                    let (at, frame) = stack.slices[open[slice]];
-                    (draft.parsed[at].file_index, frame)
-                })
-                .collect(),
-            memory: files
-                .iter()
-                .map(|&at| frame_memory(&draft.parsed[at].image))
-                .max()
-                .unwrap_or(0),
-        },
+        preview: slices_to_try(readable)
+            .into_iter()
+            .map(|slice| {
+                let (at, frame) = stack.slices[open[slice]];
+                (draft.parsed[at].file_index, frame)
+            })
+            .collect(),
     }
 }
 

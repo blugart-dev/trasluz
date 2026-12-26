@@ -1,7 +1,5 @@
 //! Bounded raw DEFLATE (RFC 1951) decompressor for Deflated Explicit VR
-//! Little Endian datasets. No zlib/gzip wrapper is used.
-
-use std::sync::{Mutex, MutexGuard};
+//! Little Endian datasets and ZIP entries. No zlib/gzip wrapper is used.
 
 use crate::error::Error;
 
@@ -24,24 +22,6 @@ const DISTANCE_EXTRA: [u8; 30] = [
 const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
-
-static INFLATE_INFLIGHT: Mutex<()> = Mutex::new(());
-
-/// RAII guard that allows only one inflated dataset to be live at a time.
-/// The guard is held by the parser for as long as the inflated dataset is
-/// alive, so parallel directory/thread loading cannot multiply the inflate
-/// memory budget.
-pub(crate) struct InflateLease {
-    _guard: MutexGuard<'static, ()>,
-}
-
-pub(crate) fn lock_inflate() -> InflateLease {
-    InflateLease {
-        _guard: INFLATE_INFLIGHT
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()),
-    }
-}
 
 fn deflate_error(message: impl Into<String>) -> Error {
     Error::Parse(format!(
@@ -114,16 +94,11 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    fn trailing_bytes(&mut self) -> Vec<u8> {
-        self.align_to_byte();
-        let mut trailing = Vec::new();
-        while self.count >= 8 {
-            trailing.push((self.bits & 0xFF) as u8);
-            self.bits >>= 8;
-            self.count -= 8;
-        }
-        trailing.extend_from_slice(&self.data[self.next_byte..]);
-        trailing
+    /// Drops the rest of the byte being read, and gives back those after it.
+    fn rewind_to_byte(&mut self) {
+        self.next_byte -= (self.count / 8) as usize;
+        self.bits = 0;
+        self.count = 0;
     }
 }
 
@@ -319,80 +294,293 @@ fn dynamic_trees(reader: &mut BitReader<'_>) -> Result<(Huffman, Huffman), Error
     Ok((literal_tree, distance_tree))
 }
 
-fn push_bounded(output: &mut Vec<u8>, byte: u8, limit: usize) -> Result<(), Error> {
-    if output.len() >= limit {
-        return Err(Error::over_limit(format!(
-            "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
-        )));
-    }
-    output.push(byte);
-    Ok(())
+/// The most that a match reaches back.
+const WINDOW: usize = 32 * 1024;
+/// What is inflated at once; less at the start, as often only that is wanted.
+const STEP: usize = 64 * 1024;
+const FIRST_STEP: usize = 512;
+/// Deflate never makes data smaller than about 1/1032 of its size.
+pub(crate) const MAX_RATIO: usize = 1032;
+
+/// Where the next bytes come from.
+enum Block {
+    /// The header of the next block, if there is one.
+    Next,
+    /// Bytes left of a stored block.
+    Stored(usize),
+    Codes(Box<(Huffman, Huffman)>),
 }
 
-fn copy_match(
-    output: &mut Vec<u8>,
-    distance: usize,
-    length: usize,
-    limit: usize,
-    next_check: &mut usize,
-    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
-) -> Result<(), Error> {
-    if distance == 0 || distance > output.len() {
-        return Err(deflate_error("invalid match distance"));
-    }
-    let required = output
-        .len()
-        .checked_add(length)
-        .ok_or_else(|| deflate_error("output size overflow"))?;
-    if required > limit {
-        return Err(Error::over_limit(format!(
-            "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
-        )));
-    }
-    let start = output.len() - distance;
-    if distance >= length {
-        output.extend_from_within(start..start + length);
-    } else {
-        for index in start..start + length {
-            output.push(output[index]);
+/// Called with everything that is inflated, in order.
+type Watch<'a> = Box<dyn FnMut(&[u8]) + 'a>;
+
+/// Reads a raw RFC 1951 DEFLATE stream from start to end, and holds little
+/// more than its window whatever the size of what comes out.
+pub(crate) struct Inflater<'a> {
+    reader: BitReader<'a>,
+    block: Block,
+    last_block: bool,
+    ended: bool,
+    /// Found after the bytes that are still to be read.
+    error: Option<Error>,
+    /// The window, then what has not been read yet.
+    buffer: Vec<u8>,
+    /// Where in `buffer` the reader is.
+    at: usize,
+    position: usize,
+    /// Bytes that may still come out.
+    room: usize,
+    limit: Limit,
+    watch: Option<Watch<'a>>,
+}
+
+/// The most that may come out of a stream.
+#[derive(Clone, Copy)]
+enum Limit {
+    Budget(usize),
+    /// It says to have this size, so with more it is damaged.
+    Size(usize),
+}
+
+impl Limit {
+    fn error(self) -> Error {
+        match self {
+            Self::Budget(limit) => Error::over_limit(format!(
+                "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
+            )),
+            Self::Size(size) => deflate_error(format!("over the {size} bytes that it should have")),
         }
     }
-    if output.len() >= *next_check {
-        progress(output)?;
-        *next_check = output.len().saturating_add(64);
-    }
-    Ok(())
 }
 
-fn push_checked(
-    output: &mut Vec<u8>,
-    byte: u8,
-    limit: usize,
-    next_check: &mut usize,
-    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
-) -> Result<(), Error> {
-    push_bounded(output, byte, limit)?;
-    if output.len() >= *next_check {
-        progress(output)?;
-        *next_check = output.len().saturating_add(64);
+impl<'a> Inflater<'a> {
+    /// Fails once more than `limit` bytes come out.
+    pub(crate) fn new(input: &'a [u8], limit: usize) -> Self {
+        Self {
+            reader: BitReader::new(input),
+            block: Block::Next,
+            last_block: false,
+            ended: false,
+            error: None,
+            buffer: Vec::new(),
+            at: 0,
+            position: 0,
+            room: limit,
+            limit: Limit::Budget(limit),
+            watch: None,
+        }
     }
-    Ok(())
+
+    /// For a stream that says to hold `size` bytes. `watch` is given all.
+    pub(crate) fn watched(input: &'a [u8], size: usize, watch: impl FnMut(&[u8]) + 'a) -> Self {
+        Self {
+            limit: Limit::Size(size),
+            watch: Some(Box::new(watch)),
+            ..Self::new(input, size)
+        }
+    }
+
+    /// Bytes that it says to hold, if it does.
+    pub(crate) fn size(&self) -> Option<usize> {
+        match self.limit {
+            Limit::Budget(_) => None,
+            Limit::Size(size) => Some(size),
+        }
+    }
+
+    /// Bytes read so far.
+    pub(crate) fn position(&self) -> usize {
+        self.position
+    }
+
+    /// The last bytes read, up to a window of them.
+    pub(crate) fn behind(&self) -> &[u8] {
+        &self.buffer[..self.at]
+    }
+
+    /// The next bytes, without reading them: `want` or more, or all that are
+    /// left. `want` must be small, as they are held.
+    pub(crate) fn ahead(&mut self, want: usize) -> Result<&[u8], Error> {
+        if self.buffer.len() - self.at < want && !self.ended {
+            self.inflate(want);
+        }
+        if self.buffer.len() - self.at < want
+            && let Some(error) = self.error.take()
+        {
+            return Err(error);
+        }
+        Ok(&self.buffer[self.at..])
+    }
+
+    /// Reads `count` bytes that `ahead` has given.
+    pub(crate) fn advance(&mut self, count: usize) {
+        self.at += count;
+        self.position += count;
+    }
+
+    /// Gives the next `count` bytes to `sink`, in pieces whose size is a
+    /// multiple of 8 except for the last one. Returns how many there were.
+    pub(crate) fn read(
+        &mut self,
+        count: usize,
+        mut sink: impl FnMut(&[u8]),
+    ) -> Result<usize, Error> {
+        let mut left = count;
+        while left > 0 {
+            let ahead = self.ahead(left.min(8))?;
+            let piece = match ahead.len().min(left) {
+                0 => break,
+                all if all == left || all < 8 => all,
+                some => some / 8 * 8,
+            };
+            sink(&ahead[..piece]);
+            self.advance(piece);
+            left -= piece;
+        }
+        Ok(count - left)
+    }
+
+    pub(crate) fn skip(&mut self, count: usize) -> Result<usize, Error> {
+        self.read(count, |_| {})
+    }
+
+    /// Inflates until there are `want` bytes ahead, or more.
+    fn inflate(&mut self, want: usize) {
+        if self.at > WINDOW + STEP {
+            self.buffer.drain(..self.at - WINDOW);
+            self.at = WINDOW;
+        }
+        let seen = self.buffer.len();
+        let step = self.position.clamp(FIRST_STEP, STEP);
+        let result = self.fill(self.at + want.max(step));
+        if let Some(watch) = &mut self.watch {
+            watch(&self.buffer[seen..]);
+        }
+        if let Err(error) = result {
+            self.error = Some(error);
+            self.ended = true;
+        }
+    }
+
+    /// Goes on until the buffer has `target` bytes or the stream ends.
+    fn fill(&mut self, target: usize) -> Result<(), Error> {
+        while self.buffer.len() < target && !self.ended {
+            let done = match &mut self.block {
+                Block::Next if self.last_block => {
+                    self.reader.rewind_to_byte();
+                    let rest = &self.reader.data[self.reader.next_byte..];
+                    if !matches!(rest, [] | [0]) {
+                        return Err(deflate_error("trailing bytes after final deflate block"));
+                    }
+                    self.ended = true;
+                    false
+                }
+                Block::Next => {
+                    self.next_block()?;
+                    false
+                }
+                Block::Stored(left) => {
+                    let rest = &self.reader.data[self.reader.next_byte..];
+                    let count = (*left).min(rest.len()).min(target - self.buffer.len());
+                    self.buffer.extend_from_slice(&rest[..count]);
+                    self.reader.next_byte += count;
+                    self.room -= count;
+                    *left -= count;
+                    if *left > 0 && count == rest.len() {
+                        return Err(deflate_error("truncated deflate stream"));
+                    }
+                    *left == 0
+                }
+                Block::Codes(trees) => {
+                    let mut output = Output {
+                        bytes: &mut self.buffer,
+                        room: &mut self.room,
+                        limit: self.limit,
+                    };
+                    decode_codes(&mut self.reader, trees, &mut output, target)?
+                }
+            };
+            if done {
+                self.block = Block::Next;
+            }
+        }
+        Ok(())
+    }
+
+    fn next_block(&mut self) -> Result<(), Error> {
+        self.last_block = self.reader.read_bits(1)? == 1;
+        self.block = match self.reader.read_bits(2)? {
+            0 => {
+                self.reader.align_to_byte();
+                let length = self.reader.read_bits(16)?;
+                let complement = self.reader.read_bits(16)?;
+                if length ^ complement != 0xFFFF {
+                    return Err(deflate_error("stored block length complement mismatch"));
+                }
+                if length as usize > self.room {
+                    return Err(self.limit.error());
+                }
+                self.reader.rewind_to_byte();
+                Block::Stored(length as usize)
+            }
+            1 => Block::Codes(Box::new(fixed_trees()?)),
+            2 => Block::Codes(Box::new(dynamic_trees(&mut self.reader)?)),
+            _ => return Err(deflate_error("reserved block type 3")),
+        };
+        Ok(())
+    }
 }
 
-fn decode_huffman_block(
+struct Output<'a> {
+    bytes: &'a mut Vec<u8>,
+    room: &'a mut usize,
+    limit: Limit,
+}
+
+impl Output<'_> {
+    #[inline]
+    fn take_room(&mut self, count: usize) -> Result<(), Error> {
+        *self.room = self
+            .room
+            .checked_sub(count)
+            .ok_or_else(|| self.limit.error())?;
+        Ok(())
+    }
+
+    fn copy_match(&mut self, distance: usize, length: usize) -> Result<(), Error> {
+        let start = self
+            .bytes
+            .len()
+            .checked_sub(distance)
+            .ok_or_else(|| deflate_error("invalid match distance"))?;
+        self.take_room(length)?;
+        // A match may repeat what it has just written.
+        let mut left = length;
+        while left > 0 {
+            let count = left.min(self.bytes.len() - start);
+            self.bytes.extend_from_within(start..start + count);
+            left -= count;
+        }
+        Ok(())
+    }
+}
+
+/// Decodes until the output has `target` bytes. Returns whether the block has
+/// ended.
+fn decode_codes(
     reader: &mut BitReader<'_>,
-    output: &mut Vec<u8>,
-    limit: usize,
-    literal_tree: &Huffman,
-    distance_tree: &Huffman,
-    next_check: &mut usize,
-    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
-) -> Result<(), Error> {
-    loop {
+    (literal_tree, distance_tree): &(Huffman, Huffman),
+    output: &mut Output<'_>,
+    target: usize,
+) -> Result<bool, Error> {
+    while output.bytes.len() < target {
         let symbol = literal_tree.decode(reader)?;
         match symbol {
-            0..=255 => push_checked(output, symbol as u8, limit, next_check, progress)?,
-            256 => return Ok(()),
+            0..=255 => {
+                output.take_room(1)?;
+                output.bytes.push(symbol as u8);
+            }
+            256 => return Ok(true),
             257..=285 => {
                 let length_index = usize::from(symbol - 257);
                 let extra = reader.read_bits(u32::from(LENGTH_EXTRA[length_index]))?;
@@ -404,147 +592,34 @@ fn decode_huffman_block(
                 let distance_index = usize::from(distance_symbol);
                 let extra = reader.read_bits(u32::from(DISTANCE_EXTRA[distance_index]))?;
                 let distance = usize::from(DISTANCE_BASE[distance_index]) + extra as usize;
-                copy_match(output, distance, length, limit, next_check, progress)?;
+                output.copy_match(distance, length)?;
             }
             _ => return Err(deflate_error("reserved literal/length symbol")),
         }
     }
-}
-
-fn stored_block(
-    reader: &mut BitReader<'_>,
-    output: &mut Vec<u8>,
-    limit: usize,
-    next_check: &mut usize,
-    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
-) -> Result<(), Error> {
-    reader.align_to_byte();
-    let length = reader.read_bits(16)? as usize;
-    let complement = reader.read_bits(16)? as u16;
-    if (length as u16) ^ complement != 0xFFFF {
-        return Err(deflate_error("stored block length complement mismatch"));
-    }
-    let required = output
-        .len()
-        .checked_add(length)
-        .ok_or_else(|| deflate_error("output size overflow"))?;
-    if required > limit {
-        return Err(Error::over_limit(format!(
-            "decompressed dataset exceeds the configured memory budget limit of {limit} bytes"
-        )));
-    }
-    for _ in 0..length {
-        let byte = reader.read_bits(8)? as u8;
-        push_checked(output, byte, limit, next_check, progress)?;
-    }
-    Ok(())
+    Ok(false)
 }
 
 /// Inflate a raw RFC 1951 DEFLATE stream, failing before output exceeds
 /// `max_output` bytes.
 pub(crate) fn inflate_raw(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
-    let mut output = Vec::with_capacity(max_output.min(input.len().saturating_mul(4)));
-    inflate_into(
-        input,
-        max_output,
-        &mut output,
-        usize::MAX,
-        &mut |_: &[u8]| Ok(()),
-    )?;
+    let mut output = Vec::with_capacity(max_output.min(input.len().saturating_mul(MAX_RATIO)));
+    let mut inflater = Inflater::new(input, max_output);
+    inflater.read(usize::MAX, |piece| output.extend_from_slice(piece))?;
     Ok(output)
 }
 
 /// At least the first `want` bytes of a raw DEFLATE stream, or everything it
 /// holds if shorter. `input` may be cut anywhere after the bytes needed.
 pub(crate) fn inflate_raw_prefix(input: &[u8], want: usize) -> Result<Vec<u8>, Error> {
-    let mut output = Vec::new();
-    let limit = want.saturating_add(1 << 16);
-    let result = inflate_into(input, limit, &mut output, want, &mut |_: &[u8]| {
-        Err(deflate_error("prefix complete"))
-    });
-    if output.len() < want {
-        result?;
-    }
-    output.truncate(want);
-    Ok(output)
-}
-
-/// Inflate a raw RFC 1951 DEFLATE stream while periodically invoking
-/// `progress` with the output produced so far. If `progress` returns an
-/// error, inflation stops immediately and that error is returned.
-pub(crate) fn inflate_raw_with_progress<F>(
-    input: &[u8],
-    max_output: usize,
-    progress: &mut F,
-) -> Result<Vec<u8>, Error>
-where
-    F: FnMut(&[u8]) -> Result<(), Error>,
-{
-    let mut output = Vec::new();
-    inflate_into(input, max_output, &mut output, 1, progress)?;
-    Ok(output)
-}
-
-/// `progress` is first called once the output holds `next_check` bytes.
-fn inflate_into(
-    input: &[u8],
-    max_output: usize,
-    output: &mut Vec<u8>,
-    mut next_check: usize,
-    progress: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let mut reader = BitReader::new(input);
-    loop {
-        let final_block = reader.read_bits(1)?;
-        let block_type = reader.read_bits(2)?;
-        match block_type {
-            0 => stored_block(&mut reader, output, max_output, &mut next_check, progress)?,
-            1 => {
-                let (literal_tree, distance_tree) = fixed_trees()?;
-                decode_huffman_block(
-                    &mut reader,
-                    output,
-                    max_output,
-                    &literal_tree,
-                    &distance_tree,
-                    &mut next_check,
-                    progress,
-                )?;
-            }
-            2 => {
-                let (literal_tree, distance_tree) = dynamic_trees(&mut reader)?;
-                decode_huffman_block(
-                    &mut reader,
-                    output,
-                    max_output,
-                    &literal_tree,
-                    &distance_tree,
-                    &mut next_check,
-                    progress,
-                )?;
-            }
-            _ => return Err(deflate_error("reserved block type 3")),
-        }
-        if final_block == 1 {
-            break;
-        }
-    }
-    let trailing = reader.trailing_bytes();
-    if !trailing.is_empty() {
-        let allowed_zero_pad = trailing.len() == 1 && trailing[0] == 0;
-        if !allowed_zero_pad {
-            return Err(deflate_error("trailing bytes after final deflate block"));
-        }
-    }
-    Ok(())
+    let mut inflater = Inflater::new(input, want.saturating_add(STEP));
+    let prefix = inflater.ahead(want)?;
+    Ok(prefix[..prefix.len().min(want)].to_vec())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::{inflate_raw, inflate_raw_prefix, inflate_raw_with_progress, lock_inflate};
+    use super::{Inflater, STEP, inflate_raw, inflate_raw_prefix};
 
     struct BitWriter {
         out: Vec<u8>,
@@ -699,49 +774,72 @@ mod tests {
         assert!(inflate_raw(&trailing, 1024).is_err());
     }
 
+    /// Blocks of all kinds, with matches that repeat themselves, in pieces of
+    /// any size.
     #[test]
-    fn progress_callback_can_stop_inflation_early() {
-        let len = 65_000usize;
-        let mut compressed = vec![0x01];
-        compressed.extend_from_slice(&(len as u16).to_le_bytes());
-        compressed.extend_from_slice(&(!(len as u16)).to_le_bytes());
-        compressed.extend_from_slice(&vec![0u8; len]);
-        let mut max_seen = 0usize;
-        let err = inflate_raw_with_progress(&compressed, 200_000, &mut |output| {
-            max_seen = max_seen.max(output.len());
-            if output.len() >= 1024 {
-                Err(crate::error::Error::Parse("stop".to_string()))
-            } else {
-                Ok(())
+    fn reads_in_pieces_what_it_inflates_whole() {
+        let (long_codes, sample) = long_code_sample();
+        let mut stream = Vec::new();
+        let mut expected = Vec::new();
+        for _ in 0..200 {
+            stream.push(0);
+            stream.extend_from_slice(&(sample.len() as u16).to_le_bytes());
+            stream.extend_from_slice(&(!(sample.len() as u16)).to_le_bytes());
+            stream.extend_from_slice(&sample);
+            expected.extend_from_slice(&sample);
+        }
+        let mut writer = BitWriter::new();
+        writer.write_bits(0, 1);
+        writer.write_bits(1, 2);
+        for byte in *b"xy" {
+            writer.write_msb(0x30 + u32::from(byte), 8);
+        }
+        for _ in 0..60_000 {
+            writer.write_msb(8, 7); // length 10
+            writer.write_msb(1, 5); // distance 2
+        }
+        writer.write_msb(0, 7);
+        // An empty stored block, to end at a byte.
+        writer.write_bits(0, 3);
+        stream.extend(writer.out);
+        stream.extend([0, 0, 0xFF, 0xFF]);
+        expected.extend(b"xy".repeat(300_001));
+        stream.extend(long_codes);
+        expected.extend(sample);
+
+        assert_eq!(inflate_raw(&stream, usize::MAX).expect("whole"), expected);
+        assert!(inflate_raw(&stream, expected.len() - 1).is_err());
+        let mut seen = 0;
+        let mut inflater = Inflater::watched(&stream, usize::MAX, |piece| seen += piece.len());
+        let mut at = 0;
+        for size in [1, 7, 8, 513, 70_000, 3, 200_001].into_iter().cycle() {
+            assert_eq!(inflater.position(), at);
+            assert!(expected[..at].ends_with(inflater.behind()));
+            let mut out = Vec::new();
+            let count = inflater.read(size, |piece| out.extend_from_slice(piece));
+            assert_eq!(count.expect("piece"), size.min(expected.len() - at));
+            assert_eq!(out, expected[at..at + out.len()]);
+            at += out.len();
+            if out.len() < size {
+                break;
             }
-        })
-        .expect_err("callback should stop inflation");
-        assert!(err.to_string().contains("stop"));
-        assert!(
-            max_seen < 4096,
-            "inflater kept producing past the callback stop: {max_seen}"
-        );
+            let held = inflater.buffer.capacity();
+            assert!(held <= 8 * STEP, "{held} bytes held");
+        }
+        drop(inflater);
+        assert_eq!((at, seen), (expected.len(), expected.len()));
     }
 
     #[test]
-    fn inflate_lock_bounds_concurrent_inflight_work() {
-        let active = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let mut handles = Vec::new();
-        for _ in 0..4 {
-            let active = Arc::clone(&active);
-            let peak = Arc::clone(&peak);
-            handles.push(std::thread::spawn(move || {
-                let _guard = lock_inflate();
-                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(now, Ordering::SeqCst);
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                active.fetch_sub(1, Ordering::SeqCst);
-            }));
-        }
-        for handle in handles {
-            handle.join().expect("worker");
-        }
-        assert_eq!(peak.load(Ordering::SeqCst), 1);
+    fn an_error_comes_after_the_bytes_before_it() {
+        // Ten bytes and then a block of a type that does not exist.
+        let mut stream = vec![0, 10, 0, 0xF5, 0xFF];
+        stream.extend(0..10);
+        stream.push(7);
+        let mut inflater = Inflater::new(&stream, 1000);
+        assert_eq!(inflater.ahead(4).expect("start")[..4], [0, 1, 2, 3]);
+        assert_eq!(inflater.ahead(10).expect("all").len(), 10);
+        assert!(inflater.ahead(11).is_err());
+        assert!(inflate_raw(&stream, 1000).is_err());
     }
 }

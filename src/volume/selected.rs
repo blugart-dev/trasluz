@@ -6,6 +6,7 @@ use crate::dicom::{
     DicomImage, extract_series_uid, parse_dicom_metadata, parse_dicom_selected_frames,
 };
 use crate::error::Error;
+use crate::limits::{KeptTally, shortened};
 
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
@@ -171,7 +172,11 @@ enum SelectedFileOutcome {
     },
 }
 
-fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOutcome {
+fn scan_selected_file(
+    path: &Path,
+    original_series_uid: &str,
+    kept: &KeptTally,
+) -> SelectedFileOutcome {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -188,7 +193,9 @@ fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOut
     if extract_series_uid(&bytes).as_deref() != Some(original_series_uid) {
         return SelectedFileOutcome::Other;
     }
-    match parse_dicom_metadata(&bytes) {
+    let parsed = parse_dicom_metadata(&bytes)
+        .and_then(|image| kept.admit(&image, bytes.len()).map(|()| image));
+    match parsed {
         Ok(image) if image.series_uid == original_series_uid => SelectedFileOutcome::Parsed {
             path: path.to_path_buf(),
             image: Box::new(image),
@@ -196,11 +203,11 @@ fn scan_selected_file(path: &Path, original_series_uid: &str) -> SelectedFileOut
         Ok(_) => SelectedFileOutcome::Other,
         Err(err @ Error::NotImage(_)) => SelectedFileOutcome::NonImage {
             file_name,
-            reason: err.to_string(),
+            reason: shortened(err.to_string()),
         },
         Err(err) => SelectedFileOutcome::Failed {
             file_name,
-            reason: err.to_string(),
+            reason: shortened(err.to_string()),
         },
     }
 }
@@ -297,8 +304,9 @@ pub(super) fn load_selected_series_metadata_impl(
         }
     }
     paths.sort();
+    let kept = KeptTally::new();
     let outcomes = parallel_map(&paths, |path| {
-        scan_selected_file(path, &original_series_uid)
+        scan_selected_file(path, &original_series_uid, &kept)
     });
     let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();

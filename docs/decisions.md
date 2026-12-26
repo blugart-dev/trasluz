@@ -49,10 +49,23 @@ by topic rather than by chronology.
   order (including 16-bit pixel words). Encapsulated Pixel Data is rejected
   under Big Endian.
 - Deflated Explicit VR Little Endian uses a local RFC 1951 raw DEFLATE
-  inflater (no zlib/gzip header and no compression crate). Inflation output is
-  bounded by the configured decode memory budget before allocation/copying, so
-  deflate bombs fail as parse errors instead of exhausting memory. A single
-  trailing zero pad byte for DICOM even-length padding is accepted.
+  inflater (no zlib/gzip header and no compression crate). A single trailing
+  zero pad byte for DICOM even-length padding is accepted.
+- A deflated data set is never held whole: 1.5 MB can hold 1.5 GB of a private
+  element. It is read once from start to end (`parser/reduce.rs`). Only the
+  elements that the parser uses are kept, the rest is checked and forgotten,
+  and pixels go frame by frame to who asked for them. The output is still
+  limited to the decode budget, which now bounds the time, not the memory.
+  - What is kept is limited: 64 KiB per value (16 MiB for CSA headers and
+    palettes), 4096 elements outside of frames, and 256 MiB with the memory
+    that the parser needs for them. Going over is a limit of voxel, not damage.
+  - Files of many threads share 256 MiB: each reserves 8 MiB, and starts again
+    with the whole if that is not enough, as only files with tens of thousands
+    of frames need more.
+  - Sizes are checked before the pixels are read, so pixels that the image has
+    no place for are never inflated.
+  - Elements that describe the image must come before PixelData, as the
+    standard says. A deflated file with them after it is refused.
 - Encapsulated Uncompressed Explicit VR Little Endian requires encapsulated
   undefined-length Pixel Data. Its Basic Offset Table maps frames to fragments
   (empty BOT supports one fragment per frame; single-frame may span fragments);
@@ -92,6 +105,20 @@ by topic rather than by chronology.
   `VOXEL_DECODE_MEMORY_MB` (with the documented aliases) or the explicit-budget
   parser API. Budget errors are reported as parse errors and become skipped
   entries during directory scans.
+
+- Limits shared by all threads are in `limits.rs`. Threads wait in gates, always
+  in the same order (files of the doctor, inflating, decoding), so they cannot
+  block each other. One item is always let in, even if larger than the limit.
+- Decoding is limited to 768 MiB for all threads and every command, or the
+  budget if lower. It counts the measured working memory and the frame handed
+  over: 14 bytes per sample in JPEG 2000, 10 in the other codecs, 4 without
+  compression.
+- What is kept of every file of a folder (frame descriptions, texts, palettes)
+  can be far larger than a compressed file. If it is over 10 times the size of
+  its file, it counts towards 64 MiB for the whole folder; the files after that
+  are skipped. Real images never come near. Of files that do not open, names
+  and identifiers of over 1 KiB are not kept, and reasons are cut at 1000 bytes.
+- A file has at most 100 different warnings, and a text element 256 values.
 
 ## Pixel formats, frames, and compression
 
@@ -450,13 +477,17 @@ by topic rather than by chronology.
     silence. Limits: 100,000 entries, 512 MiB per file, and 2 GiB or 20 times
     the archive in total. Entries that share bytes are refused. Finding out
     what an entry is never reads more than 64 KiB of it.
+  - Entries of over 16 MiB that shrank more than 16 times are not inflated
+    whole. What the parser needs is copied, as the entry is read, to a small
+    file that is judged in its place. Pixels keep their place in a sector, as
+    lost sectors are found by it, and what is broken is left broken in the same
+    way. The CRC still covers all. In a damaged file, what comes after the
+    damage is not looked at, so the report may not know its study. A deflated
+    file that a ZIP makes so much smaller is refused: nobody deflates twice.
 - Work:
-  - Every file is read once and every frame decoded, on all cores. Two gates
-    bound what all workers hold together: 256 MiB of files and 768 MiB for
-    decoding, or the decode budget if lower. An item larger than that is
-    processed alone. Decoding counts the measured working memory, not only the
-    pixels: 12 bytes per sample in JPEG 2000, 8 in the other codecs, 2 without
-    compression.
+  - Every file is read once and every frame decoded, on all cores. All workers
+    hold together at most 256 MiB of files, or the decode budget if lower,
+    besides the limits of every command. A larger file is processed alone.
   - Images that grow over 100 times when decoded are nearly flat. Those of one
     check are decoded up to 2 GiB; the rest are reported as too large to
     check, a notice. It keeps a tiny file from taking minutes.
@@ -621,7 +652,9 @@ by topic rather than by chronology.
   high-dimension inputs.
 - Metadata strings and split feature values are shared via reference counting
   to avoid per-frame copies on large enhanced objects.
-- `tools/oracle/doctor_perf.py` measures the doctor on a synthetic study.
+- `tools/oracle/doctor_perf.py` measures the doctor on a synthetic study, and
+  `tools/oracle/inflate_bombs.py` the memory of every command with small files
+  that expand to a lot. `tests/memory.rs` counts it in the tests.
 - Rendering, scanning, and MCP caches enforce explicit dimension, file-size,
   memory, and cache limits to keep hostile or large inputs bounded.
 
@@ -636,6 +669,12 @@ by topic rather than by chronology.
   angiography) are read by the doctor, but not by `series`, `slice` or MCP.
 - `slice` and MCP validate every frame of a file before showing one, so a cine
   with a truncated frame is refused whole there.
+- Memory follows what an image says to need, up to the budgets: a small file
+  with one flat image of 512 MiB, or a series of 2 GiB, still takes that.
+  `parse_dicom` returns every frame, so a program that calls it from many
+  threads must limit them itself.
+- Time still follows what a deflated file expands to, up to the budget: some
+  seconds per command for a file with 200 million empty elements.
 - The doctor does not read password-protected or split ZIP files, or methods
   other than stored and DEFLATE. Its previews may show text that is part of the
   image. It cannot prove that a study is complete.

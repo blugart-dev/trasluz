@@ -6,7 +6,7 @@ use crate::error::Error;
 use super::charset::CharacterSet;
 use super::primitives::*;
 use super::tags::*;
-use super::types::{FunctionalGroup, Header, PixelDataRaw, RawFields};
+use super::types::{FunctionalGroup, Header, PixelDataRaw, RawFields, Warnings};
 
 pub(super) fn defined_pixel_bytes<'a>(
     pixel_data: &PixelDataRaw,
@@ -79,7 +79,7 @@ impl RawFields {
             csa_image_info: None,
             csa_series_info: None,
             mosaic_count: None,
-            warnings: Vec::new(),
+            warnings: Warnings::default(),
         }
     }
 
@@ -97,6 +97,26 @@ impl RawFields {
         }
         *slot = Some(value);
         Ok(())
+    }
+
+    /// For pixels of a deflated data set, which are read later.
+    pub(super) fn set_pixel_length(&mut self, header: &Header, len: usize) {
+        self.pixel_data = Some(PixelDataRaw::Defined { offset: 0, len });
+        self.pixel_data_ow = header.vr == Some(*b"OW");
+    }
+
+    /// Bytes that all the frames take without compression, or somewhat more.
+    pub(super) fn most_pixel_bytes(&self) -> Option<usize> {
+        [
+            self.rows?,
+            // Colours at half the size take whole pairs of pixels.
+            self.cols? + 1,
+            self.samples_per_pixel.unwrap_or(1),
+            usize::from(self.bits_allocated?).div_ceil(8),
+            self.number_of_frames.unwrap_or(1),
+        ]
+        .into_iter()
+        .try_fold(1usize, usize::checked_mul)
     }
 }
 
@@ -134,6 +154,9 @@ pub(super) fn parse_defined_element(
     header: &Header,
     value: &[u8],
 ) -> Result<(), Error> {
+    if largest_value(header.tag).is_none() {
+        return Ok(());
+    }
     match header.tag {
         // Always the first of the texts, as tags are in order.
         TAG_SPECIFIC_CHARACTER_SET => fields.character_set = CharacterSet::from_value(value),

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::dicom::parse_dicomdir;
 use crate::doctor::media::{InputKind, MediaInput, MediaProblemKind};
 use crate::doctor::text::sentence;
-use crate::doctor::zip::{MAX_DICOM_FILE_BYTES, ZipEntryProblem};
+use crate::doctor::zip::ZipEntryProblem;
 use crate::doctor::{
     DicomDirReport, Issue, Language, MediaPathEntry, Privacy, Severity, ZipReport,
 };
@@ -101,7 +101,7 @@ pub(super) fn audit_index(
     for file in &indexes {
         let base = folder_of(&file.key);
         let parsed = media
-            .read_full(file, MAX_DICOM_FILE_BYTES)
+            .read_index(file)
             .ok()
             .and_then(|bytes| parse_dicomdir(&bytes).ok());
         let Some(parsed) = parsed else {

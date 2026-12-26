@@ -33,6 +33,8 @@ into focused modules.
     palettes, and memory budgets.
   - `decode.rs` reconstructs grayscale or RGB frames from uncompressed and
     compressed payloads, including selected frames.
+  - `reduce.rs` reads compressed data sets from start to end and keeps only
+    what the parser uses: deflated files, and large entries of a ZIP.
   - `api.rs` implements the public parse/read entry points and best-effort UID
     extraction.
   - `charset.rs` reads names and descriptions in the character set that the
@@ -44,7 +46,9 @@ into focused modules.
     values.
   - `dicomdir.rs` parses the DICOMDIR Directory Record Sequence into referenced
     file IDs for media auditing (patient identity records are ignored).
-- `src/dicom/deflate.rs` implements a bounded raw RFC 1951 DEFLATE inflater.
+- `src/dicom/deflate.rs` implements a raw RFC 1951 DEFLATE inflater that gives
+  its output in pieces and holds little more than a window of it.
+- `src/limits.rs` has the memory limits that all threads share.
 - `src/dicom/uncompressed_encap.rs` assembles frames from Encapsulated
   Uncompressed Explicit VR Little Endian fragments and Basic Offset Tables.
 - `src/dicom/rle.rs` decodes RLE Lossless/PackBits data.
@@ -166,7 +170,8 @@ into focused modules.
   native volume axes; slice positions are preserved rather than compressed.
 - Rendering is deterministic for the same input and dependency versions.
 - Memory, image dimension, file size, recursion depth, and cache usage are
-  bounded.
+  bounded. Memory follows what the images need, not what a compressed file
+  expands to.
 - Tests generate synthetic DICOM bytes and cover parser, geometry, rendering,
   CLI, and MCP behaviour. Detailed technical rules and trade-offs live in
   `docs/decisions.md`.

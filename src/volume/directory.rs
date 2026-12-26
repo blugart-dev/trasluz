@@ -6,6 +6,7 @@ use std::thread;
 
 use crate::dicom::{DicomImage, extract_series_uid, parse_dicom, parse_dicom_metadata};
 use crate::error::Error;
+use crate::limits::{KeptTally, shortened};
 
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
@@ -121,30 +122,29 @@ pub(super) fn read_dicom_file_bounded(path: &Path) -> BoundedFileRead {
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     bytes.extend_from_slice(&prefix[..read]);
     let remaining_limit = MAX_DICOM_FILE_BYTES.saturating_sub(read as u64);
-    let mut extra = Vec::new();
     let mut handle = (&mut file).take(remaining_limit.saturating_add(1));
-    if let Err(err) = handle.read_to_end(&mut extra) {
+    if let Err(err) = handle.read_to_end(&mut bytes) {
         return BoundedFileRead::Io(err.to_string());
     }
-    if extra.len() as u64 > remaining_limit {
-        return BoundedFileRead::TooLarge(read as u64 + extra.len() as u64);
+    if bytes.len() as u64 > MAX_DICOM_FILE_BYTES {
+        return BoundedFileRead::TooLarge(bytes.len() as u64);
     }
-    bytes.extend_from_slice(&extra);
     BoundedFileRead::Bytes(bytes)
 }
 
-pub(super) fn process_directory_file(path: &Path, metadata_only: bool) -> FileOutcome {
+fn process_directory_file(path: &Path, metadata_only: bool, kept: &KeptTally) -> FileOutcome {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
-    process_directory_file_as(path, file_name, metadata_only)
+    process_directory_file_as(path, file_name, metadata_only, kept)
 }
 
-pub(super) fn process_directory_file_as(
+fn process_directory_file_as(
     path: &Path,
     file_name: String,
     metadata_only: bool,
+    kept: &KeptTally,
 ) -> FileOutcome {
     let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let bytes = match read_dicom_file_bounded(path) {
@@ -193,7 +193,8 @@ pub(super) fn process_directory_file_as(
         parse_dicom_metadata(&bytes)
     } else {
         parse_dicom(&bytes)
-    };
+    }
+    .and_then(|image| kept.admit(&image, bytes.len()).map(|()| image));
     match parsed {
         Ok(image) => FileOutcome {
             directory,
@@ -208,7 +209,7 @@ pub(super) fn process_directory_file_as(
         },
         Err(err) => {
             let non_image = matches!(&err, Error::NotImage(_));
-            let reason = err.to_string();
+            let reason = shortened(err.to_string());
             let uid_reason = extract_series_uid(&bytes)
                 .map(|uid| (uid, format!("file '{file_name}': {reason}")));
             let (uid_problem, non_image_problem) = if non_image {
@@ -303,13 +304,14 @@ pub(super) fn collect_directory_files_mode(
     metadata_only: bool,
     recursive: bool,
 ) -> Result<ParsedDirectoryFiles, Error> {
+    let kept = KeptTally::new();
     if recursive {
         let mut paths: Vec<(PathBuf, String)> = Vec::new();
         let mut non_file_skips: Vec<(String, String)> = Vec::new();
         collect_recursive_entries(dir, dir, &mut paths, &mut non_file_skips)?;
         paths.sort_by(|a, b| a.1.cmp(&b.1));
         let outcomes = parallel_map(&paths, |(path, name)| {
-            process_directory_file_as(path, name.clone(), metadata_only)
+            process_directory_file_as(path, name.clone(), metadata_only, &kept)
         });
         return finish_directory_files(outcomes, non_file_skips);
     }
@@ -337,7 +339,9 @@ pub(super) fn collect_directory_files_mode(
         }
     }
     paths.sort();
-    let outcomes = parallel_map(&paths, |path| process_directory_file(path, metadata_only));
+    let outcomes = parallel_map(&paths, |path| {
+        process_directory_file(path, metadata_only, &kept)
+    });
     finish_directory_files(outcomes, non_file_skips)
 }
 

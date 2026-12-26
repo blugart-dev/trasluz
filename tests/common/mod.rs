@@ -26,6 +26,7 @@ pub mod jpeg;
 pub mod jpeg_dct;
 pub mod jpeg_ls;
 pub mod mcp;
+pub mod pack;
 
 pub const TAG_SERIES_UID: Tag = (0x0020, 0x000E);
 pub const TAG_MODALITY: Tag = (0x0008, 0x0060);

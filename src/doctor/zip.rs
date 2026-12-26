@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-use crate::dicom::{inflate_raw, inflate_raw_prefix};
+use crate::dicom::{FileKind, Inflater, inflate_raw, inflate_raw_prefix, reduce_file};
 use crate::error::Error;
 
 use super::problem::InputProblem;
@@ -20,6 +20,10 @@ const MAX_TOTAL_RATIO: u64 = 20;
 /// Compressed bytes read to find out what an entry is.
 const PREFIX_INPUT_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_DICOM_FILE_BYTES: usize = 512 * 1024 * 1024;
+/// Entries that expand to more than this, and to more than so many times
+/// their size, are mostly filling: only what is of use in them is kept.
+const MAX_WHOLE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_WHOLE_RATIO: u64 = 16;
 
 const LOCAL_HEADER: u32 = 0x0403_4b50;
 const CENTRAL_HEADER: u32 = 0x0201_4b50;
@@ -156,7 +160,11 @@ const fn crc_tables() -> [[u32; 256]; 8] {
 static CRC_TABLES: [[u32; 256]; 8] = crc_tables();
 
 fn crc32(data: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
+    !add_to_crc(u32::MAX, data)
+}
+
+/// The inverse of the CRC of all the data so far, starting with all ones.
+fn add_to_crc(mut crc: u32, data: &[u8]) -> u32 {
     let (chunks, rest) = data.as_chunks::<8>();
     for chunk in chunks {
         let mixed = u64::from_le_bytes(*chunk) ^ u64::from(crc);
@@ -168,7 +176,7 @@ fn crc32(data: &[u8]) -> u32 {
     for &byte in rest {
         crc = (crc >> 8) ^ CRC_TABLES[0][((crc ^ u32::from(byte)) & 0xFF) as usize];
     }
-    !crc
+    crc
 }
 
 fn method_name(method: u16) -> String {
@@ -460,6 +468,35 @@ impl ZipSource {
             return Err(ReadError::Damaged);
         }
         Ok(data)
+    }
+
+    /// A DICOM file, or a smaller one that says the same.
+    pub(crate) fn read_dicom(
+        &self,
+        entry: &ZipEntry,
+        kind: FileKind,
+    ) -> Result<Vec<u8>, ReadError> {
+        let size = entry.uncompressed_size;
+        if entry.problem.is_some()
+            || entry.method == 0
+            || size <= MAX_WHOLE_BYTES
+            || size / entry.compressed_size.max(1) <= MAX_WHOLE_RATIO
+        {
+            return self.read_full(entry, MAX_DICOM_FILE_BYTES);
+        }
+        let stored = self.read_raw(entry, entry.compressed_size)?;
+        let (mut crc, mut seen) = (u32::MAX, 0);
+        let source = Inflater::watched(&stored, size as usize, |piece| {
+            crc = add_to_crc(crc, piece);
+            seen += piece.len() as u64;
+        });
+        let (file, mut rest) = reduce_file(source, kind).map_err(|_| ReadError::TooLarge)?;
+        rest.skip(usize::MAX).map_err(|_| ReadError::Damaged)?;
+        drop(rest);
+        if seen != size || !crc != entry.crc32 {
+            return Err(ReadError::Damaged);
+        }
+        Ok(file)
     }
 }
 

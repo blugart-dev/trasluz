@@ -1,6 +1,6 @@
 use super::tags::{
-    ByteOrder, DECODE_MEMORY_ENV_VARS, DEFAULT_DECODE_MEMORY_BUDGET_BYTES, TAG_META_TS_UID, Tag,
-    UNDEFINED_LENGTH,
+    ByteOrder, DECODE_MEMORY_ENV_VARS, DEFAULT_DECODE_MEMORY_BUDGET_BYTES, MAX_TEXT_VALUES,
+    TAG_META_TS_UID, Tag, UNDEFINED_LENGTH,
 };
 use super::types::Header;
 use crate::error::Error;
@@ -217,6 +217,7 @@ pub(super) fn decode_ds_list(
         return Err(parse_error(format!("{name} is empty")));
     }
     let mut values = Vec::with_capacity(expected_len);
+    let mut found = 0;
     for part in trimmed.split('\\') {
         let part = part.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
         let value: f64 = part
@@ -225,12 +226,14 @@ pub(super) fn decode_ds_list(
         if !value.is_finite() {
             return Err(parse_error(format!("{name} contains a non-finite number")));
         }
-        values.push(value);
+        found += 1;
+        if found <= expected_len {
+            values.push(value);
+        }
     }
-    if values.len() != expected_len {
+    if found != expected_len {
         return Err(parse_error(format!(
-            "{name} must contain {expected_len} value(s), found {}",
-            values.len()
+            "{name} must contain {expected_len} value(s), found {found}"
         )));
     }
     Ok(values)
@@ -301,6 +304,11 @@ pub(super) fn decode_multi_text(value: &[u8], name: &str) -> Result<Vec<String>,
         let part = part.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
         if part.is_empty() {
             return Err(parse_error(format!("{name} contains an empty value")));
+        }
+        if values.len() == MAX_TEXT_VALUES {
+            return Err(Error::over_limit(format!(
+                "{name} has more than {MAX_TEXT_VALUES} values"
+            )));
         }
         values.push(part.to_string());
     }

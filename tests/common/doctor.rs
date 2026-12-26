@@ -107,56 +107,67 @@ pub enum ZipMethod {
 }
 
 pub fn zip_bytes(entries: &[(&str, &[u8], ZipMethod)]) -> Vec<u8> {
+    let entries: Vec<PackedEntry> = entries
+        .iter()
+        .map(|(name, data, method)| {
+            let (method, payload) = match method {
+                ZipMethod::Stored => (0, data.to_vec()),
+                ZipMethod::Deflate => (8, deflate_stored(data)),
+                ZipMethod::Raw(code) => (*code, data.to_vec()),
+            };
+            PackedEntry {
+                name: name.to_string(),
+                method,
+                payload,
+                crc: crc32(data),
+                len: data.len(),
+            }
+        })
+        .collect();
+    zip_packed(&entries)
+}
+
+/// What is in a ZIP about one file, already compressed.
+pub struct PackedEntry {
+    pub name: String,
+    pub method: u16,
+    pub payload: Vec<u8>,
+    pub crc: u32,
+    pub len: usize,
+}
+
+pub fn zip_packed(entries: &[PackedEntry]) -> Vec<u8> {
     let mut local = Vec::new();
     let mut central = Vec::new();
-    for (name, data, method) in entries {
-        let name_bytes = name.as_bytes();
-        let (method_id, payload): (u16, Vec<u8>) = match method {
-            ZipMethod::Stored => (0, data.to_vec()),
-            ZipMethod::Deflate => (8, deflate_stored(data)),
-            ZipMethod::Raw(code) => (*code, data.to_vec()),
-        };
-        let offset = local.len() as u32;
-        let crc = crc32(data);
-        local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        local.extend_from_slice(&20u16.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&method_id.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(&crc.to_le_bytes());
-        local.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        local.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        local.extend_from_slice(&0u16.to_le_bytes());
-        local.extend_from_slice(name_bytes);
-        local.extend_from_slice(&payload);
+    for entry in entries {
+        let mut common = Vec::new();
+        common.extend_from_slice(&20u16.to_le_bytes());
+        common.extend_from_slice(&0u16.to_le_bytes());
+        common.extend_from_slice(&entry.method.to_le_bytes());
+        common.extend_from_slice(&[0; 4]);
+        common.extend_from_slice(&entry.crc.to_le_bytes());
+        common.extend_from_slice(&(entry.payload.len() as u32).to_le_bytes());
+        common.extend_from_slice(&(entry.len as u32).to_le_bytes());
+        common.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
+        common.extend_from_slice(&0u16.to_le_bytes());
 
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&method_id.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u32.to_le_bytes());
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(name_bytes);
+        central.extend_from_slice(&common);
+        central.extend_from_slice(&[0; 10]);
+        central.extend_from_slice(&(local.len() as u32).to_le_bytes());
+        central.extend_from_slice(entry.name.as_bytes());
+
+        local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        local.extend_from_slice(&common);
+        local.extend_from_slice(entry.name.as_bytes());
+        local.extend_from_slice(&entry.payload);
     }
     let central_offset = local.len() as u32;
     let central_size = central.len() as u32;
     local.extend_from_slice(&central);
     local.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    local.extend_from_slice(&0u16.to_le_bytes());
-    local.extend_from_slice(&0u16.to_le_bytes());
+    local.extend_from_slice(&[0; 4]);
     local.extend_from_slice(&(entries.len() as u16).to_le_bytes());
     local.extend_from_slice(&(entries.len() as u16).to_le_bytes());
     local.extend_from_slice(&central_size.to_le_bytes());

@@ -4,6 +4,7 @@ use crate::dicom::csa::CsaInfo;
 use crate::dicom::jpeg_frames::JpegProcess;
 use crate::dicom::rle::EncapsulatedFragment;
 use crate::error::Error;
+use crate::limits::shortened;
 
 use super::charset::CharacterSet;
 use super::tags::ByteOrder;
@@ -139,7 +140,7 @@ impl TransferSyntax {
     }
 
     /// Whether the samples have to be decoded; deflated files are not
-    /// counted, as they are inflated whole.
+    /// counted, as what they inflate to are the samples.
     pub(crate) const fn is_compressed(self) -> bool {
         !matches!(
             self,
@@ -230,6 +231,72 @@ pub struct FrameMetadata {
     pub image_type: Arc<[String]>,
 }
 
+impl FrameMetadata {
+    fn texts(&self) -> [Option<&Arc<str>>; 7] {
+        [
+            self.stack_id.as_ref(),
+            self.temporal_position_identifier.as_ref(),
+            self.acquisition_number.as_ref(),
+            self.acquisition_time.as_ref(),
+            self.content_time.as_ref(),
+            self.echo_numbers.as_ref(),
+            self.cardiac_cycle_position.as_ref(),
+        ]
+    }
+
+    /// Its memory, without the texts that it shares with the `previous` one.
+    fn memory_beside(&self, previous: Option<&Self>) -> usize {
+        let is_shared = |text: &Arc<str>| {
+            let others = previous.map(Self::texts).into_iter().flatten().flatten();
+            others.into_iter().any(|other| Arc::ptr_eq(text, other))
+        };
+        let is_shared_list = |list: &Arc<[String]>| {
+            previous.is_some_and(|other| {
+                Arc::ptr_eq(list, &other.frame_type) || Arc::ptr_eq(list, &other.image_type)
+            })
+        };
+        let texts = self.texts().into_iter().flatten();
+        let lists = [&self.frame_type, &self.image_type];
+        let own_texts = texts.filter(|text| !is_shared(text)).map(|text| text.len());
+        let own_lists = lists.into_iter().filter(|list| !is_shared_list(list));
+        size_of::<Self>()
+            + size_of_val(self.dimension_index_values.as_slice())
+            + own_texts.sum::<usize>()
+            + own_lists
+                .flat_map(|list| list.iter())
+                .map(|text| size_of::<String>() + text.len())
+                .sum::<usize>()
+    }
+}
+
+/// Each warning once, and not more than a person could read: a damaged file
+/// may give one for every few bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Warnings(Vec<String>);
+
+impl Warnings {
+    const MAX: usize = 100;
+
+    pub(super) fn push(&mut self, warning: String) {
+        let warning = shortened(warning);
+        if self.0.len() < Self::MAX && !self.0.contains(&warning) {
+            self.0.push(warning);
+        }
+    }
+
+    pub(super) fn add(&mut self, others: &Self) {
+        for warning in &others.0 {
+            if !self.0.contains(warning) {
+                self.push(warning.clone());
+            }
+        }
+    }
+
+    pub(super) fn into_vec(self) -> Vec<String> {
+        self.0
+    }
+}
+
 /// One entry of the Enhanced DICOM DimensionIndexSequence (0020,9222).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DimensionIndexDefinition {
@@ -237,7 +304,7 @@ pub struct DimensionIndexDefinition {
     pub dimension_index_pointer: Option<(u16, u16)>,
     pub functional_group_pointer: Option<(u16, u16)>,
     pub label: Option<String>,
-    pub(crate) warnings: Vec<String>,
+    pub(crate) warnings: Warnings,
 }
 
 /// Parsed DICOM image object with geometry, rescale, and decoded pixel frames.
@@ -292,6 +359,47 @@ pub struct DicomImage {
 impl DicomImage {
     pub fn is_color(&self) -> bool {
         self.photometric_interpretation.is_color()
+    }
+
+    /// Memory of everything but the pixels.
+    pub(crate) fn description_memory(&self) -> usize {
+        let optional = [
+            &self.series_description,
+            &self.study_uid,
+            &self.study_description,
+            &self.body_part,
+            &self.patient_name,
+            &self.patient_id,
+            &self.patient_birth_date,
+            &self.accession_number,
+        ];
+        let palette = self.palette_color_lut.as_ref().map_or(0, |palette| {
+            [&palette.red, &palette.green, &palette.blue]
+                .iter()
+                .map(|channel| size_of_val(channel.values.as_slice()))
+                .sum()
+        });
+        let indices = self.dimension_indices.iter().map(|index| {
+            let texts = [&index.organization_uid, &index.label];
+            size_of::<DimensionIndexDefinition>()
+                + texts.into_iter().flatten().map(String::len).sum::<usize>()
+        });
+        // Frames share the texts that the file gives only once.
+        let mut previous = None;
+        let frames = self.frame_metadata.iter().map(|frame| {
+            let size = frame.memory_beside(previous);
+            previous = Some(frame);
+            size
+        });
+        [&self.series_uid, &self.modality]
+            .into_iter()
+            .chain(optional.into_iter().flatten())
+            .chain(&self.warnings)
+            .chain(&self.image_type)
+            .map(String::len)
+            .chain(indices)
+            .chain(frames)
+            .fold(palette, usize::saturating_add)
     }
 
     /// Bits of each colour channel. Palettes always give 8.
@@ -368,7 +476,7 @@ pub(super) struct RawFields {
     pub(super) csa_image_info: Option<CsaInfo>,
     pub(super) csa_series_info: Option<CsaInfo>,
     pub(super) mosaic_count: Option<usize>,
-    pub(super) warnings: Vec<String>,
+    pub(super) warnings: Warnings,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -401,7 +509,7 @@ pub(super) struct FunctionalGroup {
     pub(super) cardiac_cycle_position: Option<Arc<str>>,
     pub(super) frame_type: Option<Arc<[String]>>,
     pub(super) image_type: Option<Arc<[String]>>,
-    pub(super) warnings: Vec<String>,
+    pub(super) warnings: Warnings,
 }
 
 impl FunctionalGroup {
@@ -518,6 +626,8 @@ pub(super) struct ValidatedImage {
     pub(super) pixel_data: PixelDataRaw,
     pub(super) swap_8bit_ow: bool,
     pub(super) samples_per_frame: usize,
+    /// What the digests of the pixels depend on, besides them.
+    pub(super) digest_params: [u64; 6],
 }
 
 impl ValidatedImage {
@@ -532,6 +642,19 @@ impl ValidatedImage {
         } else {
             Some(pixels)
         }
+    }
+
+    /// Memory to decode one stored frame: its samples as they are and as they
+    /// are given, and what the decoder works with, as measured with images of
+    /// 33 million samples.
+    pub(super) fn decoding_memory(&self) -> usize {
+        let bytes_per_sample = match self.transfer_syntax {
+            TransferSyntax::Jpeg2000 | TransferSyntax::Jpeg2000Lossless => 14,
+            syntax if syntax.is_compressed() => 10,
+            _ => 4,
+        };
+        self.decoded_samples_per_frame
+            .saturating_mul(bytes_per_sample)
     }
 
     pub(super) fn metadata_image(&self) -> DicomImage {

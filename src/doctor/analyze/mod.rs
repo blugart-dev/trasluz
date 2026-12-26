@@ -28,8 +28,11 @@ use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
-use scan::{Content, PreviewSource, previews, scan_files};
+use scan::{Content, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
+
+/// File and frame of the slices that a preview may be taken from.
+type Slices = Vec<(usize, usize)>;
 
 /// ZIP files inside the copy that are opened to see what they hold.
 const MAX_NESTED_ZIPS: usize = 20;
@@ -252,7 +255,7 @@ fn build_study(
     uid: Option<&str>,
     draft: &StudyDraft,
     shared: &BTreeSet<&str>,
-) -> (StudyReport, Vec<PreviewSource>) {
+) -> (StudyReport, Vec<Slices>) {
     let (lang, privacy) = (context.lang, context.privacy);
     let mut built = Vec::new();
     let only_secondary = !draft.series.values().any(SeriesDraft::is_original_stack);
@@ -396,7 +399,7 @@ fn number_and_recommend(studies: &mut [StudyReport]) -> Vec<String> {
         .collect()
 }
 
-fn add_previews(media: &MediaInput, studies: &mut [StudyReport], candidates: &[PreviewSource]) {
+fn add_previews(media: &MediaInput, studies: &mut [StudyReport], candidates: &[Slices]) {
     let max_side = if candidates.len() > MANY_SERIES {
         96
     } else {

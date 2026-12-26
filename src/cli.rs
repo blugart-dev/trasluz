@@ -189,8 +189,11 @@ fn command_mip(dir: &Path, options: &mut Options) -> Result<(), Error> {
     ensure_no_unknown(options)?;
 
     let mut selected = load_selected_series_metadata(dir, &series_uid)?;
-    let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
-    selected.load_native_slices(&all_slices)?;
+    // There is no projection of a series in colour.
+    if !selected.volume.color {
+        let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
+        selected.load_native_slices(&all_slices)?;
+    }
     let image = render_mip(&selected.volume, plane, window)?;
     write_warnings(&selected.volume.warnings)?;
     write_png(&image, Path::new(&out))

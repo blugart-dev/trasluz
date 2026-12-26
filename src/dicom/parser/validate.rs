@@ -5,10 +5,9 @@ use crate::error::Error;
 
 use super::elements::defined_pixel_bytes;
 use super::metadata::{
-    bytes_digest, frame_metadata_from_group, hash_digest_bytes, is_known_non_image_sop_class,
-    is_non_image_object, is_standard_image_sop_class, push_unique_warnings,
-    raw_metadata_heap_bytes, resolve_enhanced_frames, top_level_functional_group,
-    validate_uncompressed_pixel_data,
+    frame_metadata_from_group, hash_digest_bytes, is_known_non_image_sop_class,
+    is_non_image_object, is_standard_image_sop_class, raw_metadata_heap_bytes,
+    resolve_enhanced_frames, top_level_functional_group, validate_uncompressed_pixel_data,
 };
 use super::mosaic::{detect_mosaic, offset_position};
 use super::primitives::parse_error;
@@ -121,13 +120,15 @@ impl Reading {
     ];
 }
 
+/// `data` is the data set, or nothing if its pixels will be read later; then
+/// they have no digests.
 pub(super) fn validate_image_fields(
     transfer_syntax: TransferSyntax,
     fields: RawFields,
     validate_payload_structure: bool,
     geometry: Geometry,
     memory_budget_bytes: usize,
-    data: &[u8],
+    data: Option<&[u8]>,
 ) -> Result<ValidatedImage, Error> {
     if let Some(sop_class) = fields.sop_class_uid.as_deref()
         && is_known_non_image_sop_class(sop_class)
@@ -494,11 +495,13 @@ pub(super) fn validate_image_fields(
             | TransferSyntax::ImplicitVrLittleEndian
             | TransferSyntax::ExplicitVrBigEndian
             | TransferSyntax::DeflatedExplicitVrLittleEndian,
-            PixelDataRaw::Defined { .. },
+            PixelDataRaw::Defined { len, .. },
         ) => {
-            let bytes = defined_pixel_bytes(pixel_data_ref, data)?;
+            if let Some(data) = data {
+                defined_pixel_bytes(pixel_data_ref, data)?;
+            }
             validate_uncompressed_pixel_data(
-                bytes,
+                *len,
                 expected_total_bytes,
                 rows,
                 cols,
@@ -627,96 +630,23 @@ pub(super) fn validate_image_fields(
         u64::from(high_bit),
         u64::from(pixel_representation),
     ];
-    let stored_pixel_digests: Vec<Option<u128>> =
-        match (transfer_syntax, pixel_data_ref, number_of_frames) {
-            (
-                TransferSyntax::ExplicitVrLittleEndian
-                | TransferSyntax::ImplicitVrLittleEndian
-                | TransferSyntax::ExplicitVrBigEndian
-                | TransferSyntax::DeflatedExplicitVrLittleEndian,
-                PixelDataRaw::Defined { .. },
-                frame_count,
-            ) => {
-                let bytes = defined_pixel_bytes(pixel_data_ref, data)?;
-                let frame_bytes = expected_frame_bytes;
-                (0..frame_count)
-                    .map(|frame_index| {
-                        let start = frame_index.checked_mul(frame_bytes)?;
-                        let end = start.checked_add(frame_bytes)?;
-                        let frame_bytes = bytes.get(start..end)?;
-                        Some(bytes_digest(&[frame_bytes], &digest_params))
-                    })
-                    .collect()
+    let pixel_digests = match pixel_data_ref {
+        PixelDataRaw::Encapsulated { fragments, .. } if number_of_frames == 1 => {
+            let mut hash = (
+                0xcbff_2c9f_8422_2325_u64 ^ u64::from(bits_allocated),
+                0x243f_6a88_85a3_08d3_u64 ^ u64::from(bits_stored),
+            );
+            for &param in &digest_params {
+                hash_digest_bytes(&mut hash, &param.to_le_bytes());
             }
-            (transfer_syntax, PixelDataRaw::Encapsulated { fragments, .. }, frame_count) => {
-                if frame_count == 1 {
-                    let mut hash = (
-                        0xcbff_2c9f_8422_2325_u64 ^ u64::from(bits_allocated),
-                        0x243f_6a88_85a3_08d3_u64 ^ u64::from(bits_stored),
-                    );
-                    for &param in &digest_params {
-                        hash_digest_bytes(&mut hash, &param.to_le_bytes());
-                    }
-                    hash_digest_bytes(&mut hash, transfer_syntax.uid().as_bytes());
-                    for fragment in fragments {
-                        hash_digest_bytes(&mut hash, &fragment.data);
-                    }
-                    vec![Some((u128::from(hash.0) << 64) | u128::from(hash.1))]
-                } else {
-                    vec![None; frame_count]
-                }
+            hash_digest_bytes(&mut hash, transfer_syntax.uid().as_bytes());
+            for fragment in fragments {
+                hash_digest_bytes(&mut hash, &fragment.data);
             }
-            _ => vec![None; number_of_frames],
-        };
-    let pixel_digests = if let Some(spec) = &mosaic {
-        match (transfer_syntax, pixel_data_ref) {
-            (
-                TransferSyntax::ExplicitVrLittleEndian
-                | TransferSyntax::ImplicitVrLittleEndian
-                | TransferSyntax::ExplicitVrBigEndian
-                | TransferSyntax::DeflatedExplicitVrLittleEndian,
-                PixelDataRaw::Defined { .. },
-            ) => {
-                let bytes = defined_pixel_bytes(pixel_data_ref, data)?;
-                let bytes_per_sample = usize::from(bits_allocated / 8);
-                let row_bytes = spec
-                    .tile_cols
-                    .checked_mul(bytes_per_sample)
-                    .ok_or_else(|| parse_error("mosaic tile row byte count overflow"))?;
-                let mut digests = Vec::with_capacity(spec.slices);
-                for slice_index in 0..spec.slices {
-                    let tile_row = slice_index / spec.grid;
-                    let tile_col = slice_index % spec.grid;
-                    let mut hash = (0xcbf2_9ce4_8422_2325_u64, 0x243f_6a88_85a3_08d3_u64);
-                    for &param in &digest_params {
-                        hash_digest_bytes(&mut hash, &param.to_le_bytes());
-                    }
-                    for row in 0..spec.tile_rows {
-                        let stored_row = tile_row * spec.tile_rows + row;
-                        let start = stored_row
-                            .checked_mul(cols)
-                            .and_then(|base| base.checked_add(tile_col * spec.tile_cols))
-                            .and_then(|base| base.checked_mul(bytes_per_sample))
-                            .ok_or_else(|| parse_error("mosaic tile byte offset overflow"))?;
-                        let end = start
-                            .checked_add(row_bytes)
-                            .ok_or_else(|| parse_error("mosaic tile byte end overflow"))?;
-                        let row_slice = bytes
-                            .get(start..end)
-                            .ok_or_else(|| parse_error("mosaic tile exceeds PixelData bounds"))?;
-                        hash_digest_bytes(&mut hash, row_slice);
-                    }
-                    digests.push(Some((u128::from(hash.0) << 64) | u128::from(hash.1)));
-                }
-                digests
-            }
-            _ => stored_pixel_digests.first().copied().flatten().map_or_else(
-                || vec![None; spec.slices],
-                |digest| vec![Some(digest); spec.slices],
-            ),
+            let digest = (u128::from(hash.0) << 64) | u128::from(hash.1);
+            vec![Some(digest); logical_number_of_frames]
         }
-    } else {
-        stored_pixel_digests
+        _ => vec![None; logical_number_of_frames],
     };
     if let Some(spec) = &mosaic {
         let logical_metadata_bytes = spec
@@ -768,41 +698,38 @@ pub(super) fn validate_image_fields(
         })
         .unwrap_or_default();
     let mut warnings = fields.warnings.clone();
-    push_unique_warnings(&mut warnings, fields.top_descriptors.warnings.clone());
+    warnings.add(&fields.top_descriptors.warnings);
     if let Some(shared) = &fields.shared_functional_groups {
-        push_unique_warnings(&mut warnings, shared.warnings.clone());
+        warnings.add(&shared.warnings);
     }
     for frame in &fields.per_frame_functional_groups {
-        push_unique_warnings(&mut warnings, frame.warnings.clone());
+        warnings.add(&frame.warnings);
     }
     for definition in &fields.dimension_indices {
-        push_unique_warnings(&mut warnings, definition.warnings.clone());
+        warnings.add(&definition.warnings);
     }
+    let mut warnings = warnings.into_vec();
+    let mut warn = |warning: String| {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    };
     if let Some(spec) = &mosaic {
-        push_unique_warnings(
-            &mut warnings,
-            vec![format!(
-                "Siemens mosaic image unpacked into {} slices of {}x{} pixels from a {}x{} stored mosaic",
-                spec.slices, spec.tile_rows, spec.tile_cols, rows, cols
-            )],
-        );
-        push_unique_warnings(&mut warnings, spec.assumption_warnings.clone());
+        warn(format!(
+            "Siemens mosaic image unpacked into {} slices of {}x{} pixels from a {}x{} stored mosaic",
+            spec.slices, spec.tile_rows, spec.tile_cols, rows, cols
+        ));
+        spec.assumption_warnings.iter().cloned().for_each(&mut warn);
     }
     if is_color {
-        push_unique_warnings(
-            &mut warnings,
-            vec![
-                "colour image may contain burned-in patient text or annotations (ultrasound/secondary capture); burned-in text is not interpreted or redacted"
-                    .to_string(),
-            ],
+        warn(
+            "colour image may contain burned-in patient text or annotations (ultrasound/secondary capture); burned-in text is not interpreted or redacted"
+                .to_string(),
         );
         if !has_geometry {
-            push_unique_warnings(
-                &mut warnings,
-                vec![
-                    "colour series has no DICOM geometry (PixelSpacing/ImagePositionPatient/ImageOrientationPatient); it is viewable slice by slice only and is not a measurable volume"
-                        .to_string(),
-                ],
+            warn(
+                "colour series has no DICOM geometry (PixelSpacing/ImagePositionPatient/ImageOrientationPatient); it is viewable slice by slice only and is not a measurable volume"
+                    .to_string(),
             );
         }
     }
@@ -810,7 +737,7 @@ pub(super) fn validate_image_fields(
         .pixel_data
         .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
 
-    Ok(ValidatedImage {
+    let mut image = ValidatedImage {
         transfer_syntax,
         series_uid,
         modality,
@@ -861,5 +788,20 @@ pub(super) fn validate_image_fields(
         pixel_data,
         swap_8bit_ow,
         samples_per_frame,
-    })
+        digest_params,
+    };
+    if let Some(data) = data
+        && let PixelDataRaw::Defined { .. } = image.pixel_data
+    {
+        let mut digests = Vec::with_capacity(image.logical_number_of_frames);
+        // One byte more may follow the last frame.
+        for frame in defined_pixel_bytes(&image.pixel_data, data)?
+            .chunks_exact(image.expected_frame_bytes)
+            .take(image.number_of_frames)
+        {
+            digests.extend(image.digests_in(frame)?);
+        }
+        image.pixel_digests = digests;
+    }
+    Ok(image)
 }

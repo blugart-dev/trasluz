@@ -1,15 +1,13 @@
 use crate::error::Error;
 
-use super::api::parse_part10_fields;
+use super::api::data_set_of;
+use super::pixel_data::parse_dataset;
 use super::primitives::*;
+use super::reduce::Keep;
 use super::sequences::{checked_item_len, peek_tag, read_u32, skip_value_after_header};
 use super::tags::*;
 use super::types::Header;
 
-const TAG_DIRECTORY_RECORD_SEQUENCE: Tag = (0x0004, 0x1220);
-const TAG_REFERENCED_FILE_ID: Tag = (0x0004, 0x1500);
-const TAG_RECORD_IN_USE: Tag = (0x0004, 0x1410);
-const TAG_RECORD_TYPE: Tag = (0x0004, 0x1430);
 const MAX_DIRECTORY_RECORDS: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +27,9 @@ fn parse_record_value(
     header: &Header,
     value: &[u8],
 ) -> Result<(), Error> {
+    if !is_record_element(header.tag) {
+        return Ok(());
+    }
     match header.tag {
         TAG_RECORD_TYPE => {
             let text = decode_text(value)?;
@@ -252,11 +253,12 @@ fn parse_records(
 /// identifiers. Patient identity fields are intentionally ignored.
 pub(crate) fn parse_dicomdir(data: &[u8]) -> Result<DicomDir, Error> {
     let budget = configured_decode_memory_budget()?;
-    let parsed = parse_part10_fields(data, budget)?;
-    let implicit = parsed.transfer_syntax == super::types::TransferSyntax::ImplicitVrLittleEndian;
-    let order = parsed.transfer_syntax.byte_order();
-    let dataset = parsed.dataset.as_ref();
-    let mut pos = parsed.dataset_start;
+    let (syntax, dataset, start) = data_set_of(data, budget, Keep::Directory)?;
+    let implicit = syntax == super::types::TransferSyntax::ImplicitVrLittleEndian;
+    let order = syntax.byte_order();
+    let dataset = dataset.as_ref();
+    parse_dataset(dataset, start, implicit, order)?;
+    let mut pos = start;
     let bound = dataset.len();
     let mut records = None;
     while pos < bound {

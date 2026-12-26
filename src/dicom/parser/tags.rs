@@ -111,6 +111,109 @@ pub(super) const TAG_PALETTE_RED_DATA: Tag = (0x0028, 0x1201);
 pub(super) const TAG_PALETTE_GREEN_DATA: Tag = (0x0028, 0x1202);
 pub(super) const TAG_PALETTE_BLUE_DATA: Tag = (0x0028, 0x1203);
 
+pub(super) const TAG_DIRECTORY_RECORD_SEQUENCE: Tag = (0x0004, 0x1220);
+pub(super) const TAG_RECORD_IN_USE: Tag = (0x0004, 0x1410);
+pub(super) const TAG_RECORD_TYPE: Tag = (0x0004, 0x1430);
+pub(super) const TAG_REFERENCED_FILE_ID: Tag = (0x0004, 0x1500);
+
+/// Bytes of the longest text, or list of numbers, that is read from a file
+/// that has to be inflated.
+pub(super) const LARGEST_TEXT: usize = 64 * 1024;
+/// Identifiers and names of over this are not kept of files that do not open.
+/// An UID has 64 bytes at most.
+pub(super) const LONGEST_NAME: usize = 1024;
+/// The same for palettes and the private headers of Siemens.
+const LARGEST_TABLE: usize = 16 * 1024 * 1024;
+
+/// The most bytes that an element may hold if the parser looks at it, in a
+/// data set or for one frame. `None` for all those that it does not use: what
+/// is not listed here is never read.
+pub(super) const fn largest_value(tag: Tag) -> Option<usize> {
+    match tag {
+        TAG_SPECIFIC_CHARACTER_SET
+        | TAG_SOP_CLASS_UID
+        | TAG_SERIES_UID
+        | TAG_MODALITY
+        | TAG_ROWS
+        | TAG_COLS
+        | TAG_SAMPLES_PER_PIXEL
+        | TAG_PLANAR_CONFIGURATION
+        | TAG_BITS_ALLOCATED
+        | TAG_BITS_STORED
+        | TAG_HIGH_BIT
+        | TAG_PIXEL_REPRESENTATION
+        | TAG_LOSSY_IMAGE_COMPRESSION
+        | TAG_NUMBER_OF_FRAMES
+        | TAG_PHOTOMETRIC_INTERPRETATION
+        | TAG_PIXEL_SPACING
+        | TAG_IPP
+        | TAG_IOP
+        | TAG_RESCALE_SLOPE
+        | TAG_RESCALE_INTERCEPT
+        | TAG_SPACING_BETWEEN_SLICES
+        | TAG_SLICE_THICKNESS
+        | TAG_INSTANCE_NUMBER
+        | TAG_SERIES_DESCRIPTION
+        | TAG_PATIENT_NAME
+        | TAG_PATIENT_ID
+        | TAG_PATIENT_BIRTH_DATE
+        | TAG_ACCESSION_NUMBER
+        | TAG_ACQUISITION_TIME
+        | TAG_CONTENT_TIME
+        | TAG_STUDY_UID
+        | TAG_STUDY_DESCRIPTION
+        | TAG_BODY_PART_EXAMINED
+        | TAG_WINDOW_CENTER
+        | TAG_WINDOW_WIDTH
+        | TAG_IMAGE_TYPE
+        | TAG_FRAME_TYPE
+        | TAG_ECHO_TIME
+        | TAG_EFFECTIVE_ECHO_TIME
+        | TAG_ECHO_NUMBERS
+        | TAG_INVERSION_TIME
+        | TAG_DIFFUSION_B_VALUE
+        | TAG_DIFFUSION_GRADIENT_ORIENTATION
+        | TAG_ACQUISITION_NUMBER
+        | TAG_TEMPORAL_POSITION_IDENTIFIER
+        | TAG_TEMPORAL_POSITION_INDEX
+        | TAG_STACK_ID
+        | TAG_IN_STACK_POSITION_NUMBER
+        | TAG_DIMENSION_INDEX_VALUES
+        | TAG_FRAME_REFERENCE_TIME
+        | TAG_TRIGGER_TIME
+        | TAG_CARDIAC_CYCLE_POSITION
+        | TAG_PALETTE_RED_DESCRIPTOR
+        | TAG_PALETTE_GREEN_DESCRIPTOR
+        | TAG_PALETTE_BLUE_DESCRIPTOR
+        | TAG_MOSAIC_COUNT => Some(LARGEST_TEXT),
+        TAG_PALETTE_RED_DATA
+        | TAG_PALETTE_GREEN_DATA
+        | TAG_PALETTE_BLUE_DATA
+        | TAG_CSA_IMAGE_HEADER
+        | TAG_CSA_SERIES_HEADER => Some(LARGEST_TABLE),
+        _ => None,
+    }
+}
+
+/// The same for the sequences of dimensions.
+pub(super) const fn is_dimension_element(tag: Tag) -> bool {
+    matches!(
+        tag,
+        TAG_DIMENSION_ORGANIZATION_UID
+            | TAG_DIMENSION_INDEX_POINTER
+            | TAG_FUNCTIONAL_GROUP_POINTER
+            | TAG_DIMENSION_DESCRIPTION_LABEL
+    )
+}
+
+/// The same for the records of a DICOMDIR.
+pub(super) const fn is_record_element(tag: Tag) -> bool {
+    matches!(
+        tag,
+        TAG_RECORD_IN_USE | TAG_RECORD_TYPE | TAG_REFERENCED_FILE_ID
+    )
+}
+
 pub(super) const UNDEFINED_LENGTH: u32 = 0xFFFF_FFFF;
 pub(super) const TAG_ITEM: Tag = (0xFFFE, 0xE000);
 pub(super) const TAG_ITEM_DELIM: Tag = (0xFFFE, 0xE00D);
@@ -122,6 +225,8 @@ pub(super) const MAX_RLE_FRAGMENTS: usize = 65_536;
 pub(super) const MAX_FG_ELEMENTS_PER_ITEM: usize = 2048;
 pub(super) const MAX_FG_SEQUENCES_PER_ITEM: usize = 256;
 pub(super) const MAX_DIMENSION_INDICES: usize = 256;
+/// An ImageType has some ten values.
+pub(super) const MAX_TEXT_VALUES: usize = 256;
 pub(super) const BYTES_PER_COMPACT_SAMPLE: usize = 2;
 pub(super) const BYTES_PER_PUBLIC_SAMPLE: usize = 4;
 /// Default per-decode memory budget for decoded raw samples (2 GiB).

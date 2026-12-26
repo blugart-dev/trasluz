@@ -295,7 +295,7 @@ fn decode_encapsulated(
     }
 }
 
-fn decode_frame_bytes(
+pub(super) fn decode_frame_bytes(
     frame_bytes: &[u8],
     validated: &ValidatedImage,
     frame_index: usize,
@@ -366,7 +366,7 @@ fn uncompressed_frame_bytes<'a>(
     Ok(Cow::Owned(words[lead..lead + frame_bytes].to_vec()))
 }
 
-fn decode_frame_bytes_compact(
+pub(super) fn decode_frame_bytes_compact(
     frame_bytes: &[u8],
     validated: &ValidatedImage,
     frame_index: usize,

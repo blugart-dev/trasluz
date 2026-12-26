@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::dicom::with_file_header;
+use crate::dicom::{FileKind, with_file_header};
 use crate::error::Error;
 
 use super::problem::InputProblem;
@@ -135,10 +135,23 @@ impl MediaInput {
         }
     }
 
-    /// The whole file as DICOM Part 10, even if it is a bare data set.
+    /// The file as DICOM Part 10, even if it is a bare data set. If it comes
+    /// from a ZIP that makes it much smaller, without what is of no use.
     pub(crate) fn read_dicom(&self, file: &MediaFile) -> Result<Vec<u8>, ReadError> {
-        self.read_full(file, MAX_DICOM_FILE_BYTES)
+        self.read_useful(file, FileKind::Image)
             .map(with_file_header)
+    }
+
+    /// The same for the index of a disc.
+    pub(crate) fn read_index(&self, file: &MediaFile) -> Result<Vec<u8>, ReadError> {
+        self.read_useful(file, FileKind::Directory)
+    }
+
+    fn read_useful(&self, file: &MediaFile, kind: FileKind) -> Result<Vec<u8>, ReadError> {
+        match (&file.source, &self.zip) {
+            (FileSource::Zip(index), Some(zip)) => zip.read_dicom(&zip.entries[*index], kind),
+            _ => self.read_full(file, MAX_DICOM_FILE_BYTES),
+        }
     }
 
     /// Bytes that the file takes up in the copy.

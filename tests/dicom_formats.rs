@@ -1,5 +1,6 @@
 mod common;
 
+use common::doctor::deflate_stored;
 use common::*;
 use voxel::dicom::{TransferSyntax, parse_dicom, parse_dicom_with_memory_limit};
 use voxel::error::Error;
@@ -319,4 +320,18 @@ fn encapsulated_uncompressed_single_and_multiframe_parse() {
     assert_eq!(image.frames.len(), 2);
     assert_eq!(image.frames[0].samples, vec![5, 6]);
     assert_eq!(image.frames[1].samples, vec![7, 8]);
+}
+
+#[test]
+fn a_deflated_series_after_a_sequence_without_length_is_found() {
+    let dir = TempDir::new("deflated-sequence");
+    let spec = slice_spec("1.2.3.503", 2, 2, vec![1, 2, 300, 40_000], [0.0; 3]);
+    let sequence = sequence_explicit((0x0008, 0x1140), &[item_undefined(&[])], true);
+    let dataset = [sequence, image_dataset_bytes(&spec)].concat();
+    let compressed = even(deflate_stored(&dataset), 0);
+    let file = [file_meta(TS_DEFLATED_EXPLICIT_LE), compressed].concat();
+    dir.write("IM0", &file);
+    let path = dir.path().to_str().unwrap();
+    let args = ["probe", path, "--series", "1.2.3.503", "--voxel", "0,1,0"];
+    voxel::cli::run(&args.map(Into::into)).expect("the series");
 }

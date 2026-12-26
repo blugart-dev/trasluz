@@ -102,7 +102,7 @@ pub(crate) fn irregularities(data: &[u8]) -> Vec<Irregularity> {
 
 /// The transfer syntax of a file that starts with the data set itself, as old
 /// programs wrote them.
-fn headerless_syntax(data: &[u8]) -> Option<TransferSyntax> {
+pub(super) fn headerless_syntax(data: &[u8]) -> Option<TransferSyntax> {
     let start: [u8; 8] = *data.first_chunk()?;
     let explicit = is_valid_vr(&[start[4], start[5]]);
     let (syntax, order) = match (start[0], start[1], explicit) {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::error::Error;
 
 use super::primitives::parse_error;
-use super::types::{FrameMetadata, FunctionalGroup, RawFields};
+use super::types::{FrameMetadata, FunctionalGroup, RawFields, ValidatedImage};
 
 pub(super) fn is_known_non_image_sop_class(uid: &str) -> bool {
     uid.starts_with("1.2.840.10008.5.1.4.1.1.11.")
@@ -44,17 +44,6 @@ pub(super) fn is_non_image_object(fields: &RawFields) -> bool {
         || fields.samples_per_pixel.is_some())
 }
 
-pub(super) fn push_unique_warnings(
-    target: &mut Vec<String>,
-    extra: impl IntoIterator<Item = String>,
-) {
-    for warning in extra {
-        if !target.contains(&warning) {
-            target.push(warning);
-        }
-    }
-}
-
 pub(super) fn hash_digest_bytes(hash: &mut (u64, u64), bytes: &[u8]) {
     let (chunks, remainder) = bytes.as_chunks::<8>();
     for chunk in chunks {
@@ -68,28 +57,79 @@ pub(super) fn hash_digest_bytes(hash: &mut (u64, u64), bytes: &[u8]) {
     }
 }
 
-pub(super) fn bytes_digest(parts: &[&[u8]], params: &[u64]) -> u128 {
-    let mut hash = (0xcbf2_9ce4_8422_2325_u64, 0x243f_6a88_85a3_08d3_u64);
-    for &param in params {
-        hash_digest_bytes(&mut hash, &param.to_le_bytes());
+/// Digest of some pixels, given in pieces. The size of all of them but the
+/// last must be a multiple of 8.
+pub(super) struct Digest((u64, u64));
+
+impl Digest {
+    pub(super) fn new(params: &[u64]) -> Self {
+        let mut hash = (0xcbf2_9ce4_8422_2325_u64, 0x243f_6a88_85a3_08d3_u64);
+        for &param in params {
+            hash_digest_bytes(&mut hash, &param.to_le_bytes());
+        }
+        Self(hash)
     }
-    for part in parts {
-        hash_digest_bytes(&mut hash, part);
+
+    pub(super) fn add(&mut self, piece: &[u8]) {
+        hash_digest_bytes(&mut self.0, piece);
     }
-    (u128::from(hash.0) << 64) | u128::from(hash.1)
+
+    pub(super) fn value(&self) -> u128 {
+        (u128::from(self.0.0) << 64) | u128::from(self.0.1)
+    }
+}
+
+impl ValidatedImage {
+    /// Digests of what is in a stored frame that is not compressed: one, or
+    /// one for each tile of a mosaic.
+    pub(super) fn digests_in(&self, frame: &[u8]) -> Result<Vec<Option<u128>>, Error> {
+        let Some(spec) = &self.mosaic else {
+            let mut digest = Digest::new(&self.digest_params);
+            digest.add(frame);
+            return Ok(vec![Some(digest.value())]);
+        };
+        let bytes_per_sample = usize::from(self.bits_allocated / 8);
+        let row_bytes = spec
+            .tile_cols
+            .checked_mul(bytes_per_sample)
+            .ok_or_else(|| parse_error("mosaic tile row byte count overflow"))?;
+        let mut digests = Vec::with_capacity(spec.slices);
+        for slice_index in 0..spec.slices {
+            let tile_row = slice_index / spec.grid;
+            let tile_col = slice_index % spec.grid;
+            let mut digest = Digest::new(&self.digest_params);
+            for row in 0..spec.tile_rows {
+                let stored_row = tile_row * spec.tile_rows + row;
+                let start = stored_row
+                    .checked_mul(self.cols)
+                    .and_then(|base| base.checked_add(tile_col * spec.tile_cols))
+                    .and_then(|base| base.checked_mul(bytes_per_sample))
+                    .ok_or_else(|| parse_error("mosaic tile byte offset overflow"))?;
+                let end = start
+                    .checked_add(row_bytes)
+                    .ok_or_else(|| parse_error("mosaic tile byte end overflow"))?;
+                digest.add(
+                    frame
+                        .get(start..end)
+                        .ok_or_else(|| parse_error("mosaic tile exceeds PixelData bounds"))?,
+                );
+            }
+            digests.push(Some(digest.value()));
+        }
+        Ok(digests)
+    }
 }
 
 pub(super) fn validate_uncompressed_pixel_data(
-    bytes: &[u8],
+    actual_bytes: usize,
     expected_bytes: usize,
     rows: usize,
     cols: usize,
     number_of_frames: usize,
 ) -> Result<(), Error> {
-    if bytes.is_empty() {
+    if actual_bytes == 0 {
         return Err(parse_error("PixelData (7FE0,0010) is empty"));
     }
-    let actual_bytes = bytes.len();
     let length_ok = actual_bytes == expected_bytes
         || (expected_bytes % 2 == 1
             && actual_bytes == expected_bytes + 1
