@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## Unreleased
+## 0.1.0-beta.3
 
 - The list of series of the viewer is short: the single images of a study (those to
   plan, computed ones, X-rays) are one entry to go through, after the real series. It
