@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use crate::doctor::{Album, DoctorReport};
 
+use super::cuts::Cut;
+
 /// The number of each point of reference of each album.
 ///
 /// The files name it with a UID that would tell which copy it is, and the page
@@ -30,10 +32,22 @@ impl Places {
         Self(numbers.collect())
     }
 
-    /// Of each image of an album, nothing if it does not say it, or ten
-    /// numbers: a corner, how far its rows go and how far its columns, in mm,
-    /// and the number of its point of reference, if it has one.
-    pub(super) fn of(&self, at: usize, album: &Album) -> Vec<u8> {
+    /// The number of the point of reference of an album, if it has only one.
+    pub(super) fn reference(&self, at: usize) -> Option<usize> {
+        match self.0[at].as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    }
+
+    /// Of each image of an album or of its cuts, nothing if it does not say it,
+    /// or ten numbers: a corner, how far its rows go and how far its columns, in
+    /// mm, and the number of its point of reference, if it has one.
+    pub(super) fn of(&self, at: usize, album: &Album, cut: Option<Cut>) -> Vec<u8> {
+        if let (Some(cut), Some(grid)) = (cut, &album.grid) {
+            let planes = cut.places(grid, self.reference(at));
+            return json!(planes).to_string().into_bytes();
+        }
         let numbers = &self.0[at];
         let planes = album.places.iter().map(|place| {
             place.as_ref().map(|place| {

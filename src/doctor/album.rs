@@ -31,6 +31,9 @@ pub(crate) struct Album {
     /// `FrameOfReferenceUID` of those places. Only to compare them: they say
     /// which copy it is.
     pub(crate) references: Vec<String>,
+    /// If it can be cut in other directions. Apart, as most series cannot and
+    /// there may be thousands.
+    pub(crate) grid: Option<Box<Grid>>,
 }
 
 /// Where an image is in the patient, in mm.
@@ -107,5 +110,30 @@ pub(crate) struct Overall {
     /// Whether the columns of a slice go from the left of the person to the
     /// right, and its rows from the back to the front.
     pub(crate) mirrored: [bool; 2],
+    pub(crate) is_person: bool,
+}
+
+/// The block that the slices of a series fill, to cut it in other directions.
+/// Its points are those of the slices: each one is moved by whole pixels if the
+/// scanner was tilted, so no value is made up between two.
+#[derive(Debug)]
+pub(crate) struct Grid {
+    /// Along the rows of a slice, along its columns and from one to another.
+    pub(crate) size: [usize; 3],
+    /// Between two points in each of those directions.
+    pub(crate) mm: [f64; 3],
+    /// The middle of the first point.
+    pub(crate) origin: [f64; 3],
+    pub(crate) directions: [[f64; 3]; 3],
+    /// The axis of the patient that each direction is nearest to: from right to
+    /// left, from front to back, or from feet to head. Each one once.
+    pub(crate) patient_axes: [usize; 3],
+    /// Columns and rows of a slice.
+    pub(crate) image: [usize; 2],
+    /// Which one each image of the album is. Those of missing slices are not
+    /// there.
+    pub(crate) layers: Vec<usize>,
+    /// Where each image begins, in columns and rows.
+    pub(crate) shifts: Vec<[usize; 2]>,
     pub(crate) is_person: bool,
 }

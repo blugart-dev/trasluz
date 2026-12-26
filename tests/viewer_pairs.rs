@@ -280,7 +280,8 @@ fn the_second_image_looks_as_the_first_one() {
     let open = Open::new(dir.path(), Language::En);
     let style = open.get("viewer.css").text();
     for name in ["stage", "picture", "ruler", "tools", "whose"] {
-        assert!(style.contains(&format!(":is(#{name},#{name}-b)")), "{name}");
+        let all = format!(":is(#{name},#{name}-b,#{name}-c)");
+        assert!(style.contains(&all), "{name}");
     }
     assert!(!style.contains("#stage ") && !style.contains("#frame-b"));
 }

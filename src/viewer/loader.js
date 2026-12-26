@@ -30,7 +30,12 @@ window.imageLoader = function () {
     const more = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, HEADER, head[12])));
     const from = HEADER + head[12];
     const color = head[2] === 3;
+    const missing = more.missing || [];
     return {
+      // Of an image made of many slices: how far they are from each other, where
+      // one is missing, and which pixels have nothing.
+      spacing: more.spacing || null, missing,
+      empty: window.emptyPixels(head[0], head[1], [...missing, ...(more.outside || [])]),
       width: head[0], height: head[1], color, signed: head[3] === 1,
       slope: head[4], intercept: head[5], inverted: head[6] === 1,
       low: head[7], high: head[8], rowMm: head[9], colMm: head[10],

@@ -529,6 +529,19 @@ pub(crate) struct ViewerTexts {
     /// How far the nearest one is, in [mm].
     pub(crate) no_slice_there: Text,
     pub(crate) about_crossing: Text,
+    /// One series cut in three directions, and back to its slices.
+    pub(crate) three_planes: Text,
+    pub(crate) one_plane: Text,
+    /// Seen from the left, from the front and from the feet.
+    pub(crate) planes: [Text; 3],
+    /// Of a plane made of many slices, with [mm] in the page.
+    pub(crate) slices_every: Text,
+    pub(crate) how_to_cross: Text,
+    pub(crate) about_planes: Text,
+    /// Of a series of slices that is not offered so.
+    pub(crate) no_planes: Text,
+    /// Megabytes of a large series.
+    pub(crate) heavy_planes: With1,
     pub(crate) cannot_show: Text,
     pub(crate) play: Text,
     pub(crate) pause: Text,

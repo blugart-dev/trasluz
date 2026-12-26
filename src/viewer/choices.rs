@@ -6,6 +6,9 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 
+use super::cuts::Cut;
+use super::images::usable_grid;
+use super::solid::Solid;
 use crate::doctor::{
     Album, Clip, DoctorReport, Gap, Language, SeriesReport, Unit, colour, esc, number, ranges,
     title,
@@ -63,6 +66,35 @@ fn gaps(gaps: &[Gap], count: usize, lang: Language) -> Vec<Value> {
         json!([gap.at, text])
     };
     gaps.iter().map(gap).collect()
+}
+
+/// Slices enough for somebody to look for their three planes.
+const A_FEW: usize = 8;
+/// From here on, what a series takes in memory is said.
+const HEAVY_MB: usize = 500;
+
+/// The planes that a series can be seen in, for `cross.js`: that of its slices,
+/// and for each of the others its name in an address, how many images it has and
+/// what it is called.
+fn planes(series: &SeriesReport, album: &Album, lang: Language) -> String {
+    let texts = &lang.texts().viewer;
+    let Some(grid) = usable_grid(album) else {
+        let is_stack = series.role_code == "primary_volume" && album.measurable;
+        let some = is_stack && album.slices.len() >= A_FEW;
+        return if some { " data-noplanes" } else { "" }.to_string();
+    };
+    let own = Value::from(texts.planes[Cut::own_kind(grid)]);
+    let others = Cut::all(grid).map(|cut| {
+        let route = format!("{}-{}", number(series), cut.name());
+        json!([route, cut.count(grid), texts.planes[cut.kind]])
+    });
+    let mut out = attribute("planes", [own].into_iter().chain(others).collect());
+    let mb = Solid::bytes(album, grid) >> 20;
+    if mb >= HEAVY_MB {
+        let heavy = (texts.heavy_planes)(&lang.integer(mb));
+        let _ = write!(out, " data-heavy=\"{}\"", esc(&heavy));
+    }
+    out
 }
 
 /// A day as nobody can take for another.
@@ -231,7 +263,7 @@ impl List<'_> {
         // Writing to a String cannot fail.
         let _ = write!(
             self.out,
-            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{marks}{about} data-whose=\"{whose}\">{}</option>",
+            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{}{marks}{about} data-whose=\"{whose}\">{}</option>",
             self.selected(&[*one]),
             if album.alike { " data-alike" } else { "" },
             if album.unit == Unit::Hounsfield {
@@ -241,6 +273,7 @@ impl List<'_> {
             },
             attribute("clips", clips(&album.clips, lang)),
             attribute("gaps", gaps(&album.gaps, count, lang)),
+            planes(series, album, lang),
             esc(&name)
         );
         if album.overall.is_some() {

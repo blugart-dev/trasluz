@@ -136,7 +136,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 /* It comes and goes while the slices go by, and the images must not jump. */
 #far { min-height: 1.4em; }
 #far[hidden] { display: block !important; visibility: hidden; }
-.two:not(.on-b) [id="screen"], .two.on-b [id="screen-b"] { border-radius: 8px; outline: 2px solid #8fc1ff; outline-offset: 2px; }
+:is(.two, .planes):not(.on-b, .on-c) [id="screen"], .on-b [id="screen-b"], .on-c [id="screen-c"] { border-radius: 8px; outline: 2px solid #8fc1ff; outline-offset: 2px; }
 #stage {
   position: relative;
   flex: 1 0 40vh;
@@ -165,6 +165,10 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #picture.late { opacity: .35; transition: opacity .1s .25s; }
 #ruler, #crossing { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
 #ruler.drawn, #crossing.drawn { visibility: visible; }
+/* A slice that is missing: stripes, which nothing in a body has. */
+#missing { position: absolute; pointer-events: none; }
+#missing span { position: absolute; background: repeating-linear-gradient(45deg, #57452a 0 5px, #12161b 5px 12px); }
+:is(#picture.absent, #picture.late) ~ #missing { display: none; }
 /* Where the other image goes through this one: not to be taken for a measurement. */
 #crossing path { fill: none; stroke: #59d3ff; stroke-width: 2; stroke-dasharray: 9 7; }
 #crossing .under { stroke: #000; stroke-width: 4; }
@@ -177,14 +181,16 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #readings p:only-child { font-size: 1.2rem; }
 #readings p:only-child::before { content: none; }
 /* Over any image, light or dark. */
-.side, #value, #position { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
-.side:empty, #value:empty, #position:empty { display: none; }
+.side, #value, #position, #plane { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
+.side:empty, #value:empty, #position:empty, #plane:empty { display: none; }
+#plane { left: 4px; top: 4px; font-size: .9rem; }
+.planes #stage { cursor: crosshair; }
 #side-left { left: 4px; }
 #side-right { right: 4px; }
 #side-top { top: 4px; }
 #side-bottom { bottom: 4px; }
 /* What is said there does not cover them. */
-#stage:has(.hint:not([hidden])) #side-top { top: 3.4rem; }
+#stage:has(.hint:not([hidden])) :is(#side-top, #plane) { top: 3.4rem; }
 #stage:has(#gap:not([hidden])) :is(#side-bottom, #value, #position) { bottom: 3.4rem; }
 #value { left: 4px; bottom: 4px; font-variant-numeric: tabular-nums; }
 #position { right: 4px; bottom: 4px; font-size: .9rem; font-variant-numeric: tabular-nums; text-align: right; white-space: pre; }
@@ -247,7 +253,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 }
 /* One above the other, both in sight. */
 @media not all and (min-width: 34rem) and (min-aspect-ratio: 1/1) {
-  .two #screens #screen #stage { flex-basis: 28vh; flex-basis: 28dvh; min-height: 150px; }
+  :is(.two, .planes) #screens #screen #stage { flex-basis: 28vh; flex-basis: 28dvh; min-height: 150px; }
 }
 
 /* On a window wider than tall, the image goes on the left with all the height,
@@ -271,6 +277,9 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   .full #screens { height: calc(100vh - 16px); height: calc(100dvh - 16px); }
   .two #screens { display: grid; grid-template: auto minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
   #together { grid-column: 1 / -1; }
+  /* The slices with all the height, and the other two next to them. */
+  .planes #screens { display: grid; grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .planes [id="screen"] { grid-row: 1 / 3; }
   #screen { flex: 1 1 0; min-height: 0; }
   #stage { flex: 1 1 0; min-height: 0; }
   #verdict { grid-area: 1 / 2; }

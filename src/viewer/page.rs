@@ -95,7 +95,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
     let texts = lang.texts();
     let viewer = &texts.viewer;
     let first = Parts::new(lang, &choices(report, albums, lang), &notes(report, lang));
-    let second = Parts::second(lang);
+    let [second, third] = Parts::others(lang);
     let sayings = [
         ("apart", viewer.other_person),
         ("mixed", viewer.several_people),
@@ -113,7 +113,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
     .concat();
     let scripts = [
         "alive", "cine", "grey", "roi", "measures", "ruler", "loader", "panel", "planes", "link",
-        "viewer",
+        "cross", "viewer",
     ]
     .map(|name| format!("<script src=\"{name}.js\" defer></script>\n"))
     .concat();
@@ -135,8 +135,8 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p id=\"closed\" role=\"status\">{closed}</p>
 <main id=\"frame\">
 {verdict}
-<div id=\"choices\">{choice}{other_choice}</div>
-<div id=\"notices\">{notes}{other_notes}</div>
+<div id=\"choices\">{choice}{other_choice}{third_choice}</div>
+<div id=\"notices\">{notes}{other_notes}{third_notes}</div>
 <div id=\"screens\">
 <div id=\"together\" hidden{sayings}>
 <p id=\"doubt\" role=\"status\" hidden>{doubt}</p>
@@ -146,12 +146,15 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 </div>
 {screen}
 {other_screen}
+{third_screen}
 </div>
 {tools}
 {other_tools}
+{third_tools}
 <p id=\"reminder\">{not_a_device}</p>
 {more}
 {other_more}
+{third_more}
 </main>
 </body>
 </html>
@@ -175,6 +178,11 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         other_tools = second.tools,
         more = first.more,
         other_more = second.more,
+        third_choice = third.choice,
+        third_notes = third.notes,
+        third_screen = third.screen,
+        third_tools = third.tools,
+        third_more = third.more,
     )
 }
 
@@ -194,7 +202,8 @@ mod tests {
             include_str!("ruler.js"),
             include_str!("measures.js"),
             include_str!("roi.js"),
-            include_str!("link.js")
+            include_str!("link.js"),
+            include_str!("cross.js")
         );
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();

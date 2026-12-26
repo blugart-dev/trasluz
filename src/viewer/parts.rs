@@ -4,8 +4,9 @@
 
 use crate::doctor::{Language, esc};
 
-/// What the names of the elements of the second image end with.
-const SECOND: &str = "-b";
+/// What the names of the elements of the second image end with, and those of the
+/// third one.
+const OTHERS: [&str; 2] = ["-b", "-c"];
 
 /// In the order in which they are in the page, each one in its own place.
 pub(super) struct Parts {
@@ -25,9 +26,13 @@ fn names(html: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Parts {
-    /// The same for the second image, out of sight until it is wanted. The
-    /// script fills in the list of series, which may be long.
-    pub(super) fn second(lang: Language) -> Self {
+    /// The same for the second image and the third one, out of sight until they
+    /// are wanted. The script fills in the list of series, which may be long.
+    pub(super) fn others(lang: Language) -> [Self; 2] {
+        OTHERS.map(|suffix| Self::other(lang, suffix))
+    }
+
+    fn other(lang: Language, suffix: &str) -> Self {
         let first = Self::new(lang, "", "");
         let label = esc(lang.texts().viewer.other_series);
         let choice = first
@@ -38,7 +43,7 @@ impl Parts {
             for name in names(html) {
                 for attribute in ["id", "for"] {
                     let old = format!(" {attribute}=\"{name}\"");
-                    out = out.replace(&old, &format!(" {attribute}=\"{name}{SECOND}\""));
+                    out = out.replace(&old, &format!(" {attribute}=\"{name}{suffix}\""));
                 }
             }
             match hidden {
@@ -55,7 +60,7 @@ impl Parts {
         }
     }
 
-    /// The style of the page: what it says of the first image is for both.
+    /// The style of the page: what it says of the first image is for all.
     pub(super) fn style(css: &str) -> String {
         let parts = Self::new(Language::En, "", "");
         let all = [
@@ -75,7 +80,10 @@ impl Parts {
             let end = after[1..].find(|letter| !is_name(letter));
             let (name, next) = after.split_at(end.map_or(after.len(), |end| end + 1));
             match names(&all).any(|one| one == &name[1..]) {
-                true => out.push_str(&format!(":is({name},{name}{SECOND})")),
+                true => {
+                    let others = OTHERS.map(|suffix| format!(",{name}{suffix}")).concat();
+                    out.push_str(&format!(":is({name}{others})"));
+                }
                 false => out.push_str(name),
             }
             rest = next;
@@ -159,12 +167,14 @@ fn screen(lang: Language) -> String {
 <p id=\"about\" hidden></p>
 <div id=\"stage\">
 <canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
+<div id=\"missing\" aria-hidden=\"true\"></div>
 <svg id=\"crossing\" aria-hidden=\"true\"><path class=\"under\"/><path id=\"crossing-line\"/></svg>
 <svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
 <div id=\"readings\" aria-hidden=\"true\"></div>
 {sides}
+<p id=\"plane\"></p>
 <p id=\"value\"></p>
-<p id=\"position\" data-thickness=\"{thickness}\"></p>
+<p id=\"position\" data-thickness=\"{thickness}\" data-spacing=\"{spacing}\"></p>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"refused\" role=\"status\" hidden></p>
 <p id=\"loading\" role=\"status\">{loading}</p>
@@ -176,6 +186,7 @@ fn screen(lang: Language) -> String {
 </div>",
         image = esc(texts.image),
         thickness = esc(texts.thickness),
+        spacing = esc(texts.slices_every),
         cannot_show = esc(texts.cannot_show),
         loading = esc(texts.loading),
         previous = arrow("previous", "‹", texts.previous),
@@ -237,7 +248,7 @@ fn tools(lang: Language) -> String {
         "<div id=\"tools\">
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
 <p id=\"about-overall\" hidden>{about_overall}</p>
-<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button><button type=\"button\" id=\"compare\" data-enter=\"{compare}\" data-leave=\"{stop_comparing}\">{compare}</button></div>
+<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button><button type=\"button\" id=\"compare\" data-enter=\"{compare}\" data-leave=\"{stop_comparing}\">{compare}</button><button type=\"button\" id=\"planes\" data-enter=\"{three_planes}\" data-leave=\"{one_plane}\" hidden>{three_planes}</button></div>
 <div class=\"buttons\">{measuring}</div>
 <div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
 <div class=\"buttons\"><span id=\"windows\">{windows}</span>{invert}{reset}</div>
@@ -255,6 +266,8 @@ fn tools(lang: Language) -> String {
         leave_full_screen = esc(texts.leave_full_screen),
         compare = esc(texts.compare),
         stop_comparing = esc(texts.stop_comparing),
+        three_planes = esc(texts.three_planes),
+        one_plane = esc(texts.one_plane),
         erase = button("erase", texts.erase_all),
         invert = switch("invert", texts.invert),
         reset = button("reset", texts.reset),
@@ -270,6 +283,10 @@ fn more(lang: Language) -> String {
     let texts = &lang.texts().viewer;
     format!(
         "<div id=\"more\">
+<p class=\"help\" id=\"heavy-planes\" hidden></p>
+<p class=\"help\" id=\"how-to-cross\" hidden>{how_to_cross}</p>
+<p class=\"help\" id=\"about-planes\" hidden>{about_planes}</p>
+<p class=\"help\" id=\"no-planes\" hidden>{no_planes}</p>
 <p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
 <p class=\"help\" id=\"how-to-gaps\" hidden>{how_to_gaps}</p>
 <p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
@@ -281,6 +298,9 @@ fn more(lang: Language) -> String {
 <p class=\"help\" id=\"about-levels\">{about_levels}</p>
 <p class=\"help\">{how_to_zoom} <span id=\"how-to-turn\">{how_to_turn}</span></p>
 </div>",
+        how_to_cross = esc(texts.how_to_cross),
+        about_planes = esc(texts.about_planes),
+        no_planes = esc(texts.no_planes),
         how_to_move = esc(texts.how_to_move),
         how_to_gaps = esc(texts.how_to_gaps),
         how_to_play = esc(texts.how_to_play),
@@ -305,7 +325,7 @@ mod tests {
             "#stage { color: #abcdef; }\n.two #screens > #side-top:hover, #track input { top: 0; }";
         assert_eq!(
             Parts::style(css),
-            ":is(#stage,#stage-b) { color: #abcdef; }\n.two #screens > :is(#side-top,#side-top-b):hover, :is(#track,#track-b) input { top: 0; }"
+            ":is(#stage,#stage-b,#stage-c) { color: #abcdef; }\n.two #screens > :is(#side-top,#side-top-b,#side-top-c):hover, :is(#track,#track-b,#track-c) input { top: 0; }"
         );
         assert_eq!(Parts::style("p { margin: 0; }"), "p { margin: 0; }");
         assert!(Parts::style("#stage").ends_with(')'));
@@ -314,7 +334,7 @@ mod tests {
     /// Each name once, and what is of an element is of the one of its image.
     #[test]
     fn the_second_image_has_names_of_its_own() {
-        let second = Parts::second(Language::Es);
+        let [second, _] = Parts::others(Language::Es);
         let all = [
             &second.choice,
             &second.notes,
@@ -323,7 +343,7 @@ mod tests {
             &second.more,
         ];
         for part in all {
-            assert!(names(part).all(|name| name.ends_with(SECOND)), "{part}");
+            assert!(names(part).all(|name| name.ends_with("-b")), "{part}");
             assert!(part.split_once('>').unwrap().0.ends_with(" hidden"));
             for (_, rest) in part.match_indices(" for=\"") {
                 assert!(!rest.is_empty());

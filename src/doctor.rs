@@ -22,7 +22,7 @@ mod thumbnail;
 mod zip;
 
 pub use crate::i18n::Language;
-pub(crate) use album::{Album, Clip, Gap, Overall, Unit};
+pub(crate) use album::{Album, Clip, Gap, Grid, Overall, Unit};
 pub(crate) use html::{colour, esc, findings, icon, marked_findings, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};

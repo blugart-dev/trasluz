@@ -1,15 +1,17 @@
 // Which values are seen black and which white, and all that changes it: the two
 // sliders, the numbers, the buttons of a CT, the right button of the mouse.
 //
-// `$` finds an element of the panel by its name; `shown` gives the image on the screen, if any, and `draw` draws it again.
+// `$` finds an element of the panel by its name; `shown` gives the image on the
+// screen, if any, `draw` draws it again, and `changed` is told of each change.
 window.greyWindow = function (viewer) {
   "use strict";
-  const { $, shown, draw } = viewer;
+  const { $, shown, draw, changed } = viewer;
   const brightness = $("brightness"), contrast = $("contrast");
   const width = $("width"), level = $("level"), invert = $("invert");
   let range = null;       // darkest and lightest value, before the sliders
   let chosen = false;     // whether the person chose that range
   let negative = false;
+  let pressed = null;     // the button of that range, if any
 
   // The values from black to white, after the sliders, and whether it is from
   // white to black.
@@ -36,6 +38,7 @@ window.greyWindow = function (viewer) {
 
   // Which of the buttons is on, if any.
   function mark(button) {
+    pressed = button || null;
     for (const one of $("windows").children) {
       one.setAttribute("aria-pressed", String(one === button));
     }
@@ -69,8 +72,12 @@ window.greyWindow = function (viewer) {
     waiting = true;
     requestAnimationFrame(() => { waiting = false; draw(); });
   }
-  brightness.addEventListener("input", drawSoon);
-  contrast.addEventListener("input", drawSoon);
+  for (const one of [brightness, contrast]) {
+    one.addEventListener("input", () => {
+      drawSoon();
+      changed();
+    });
+  }
 
   function write() {
     const wide = Number(width.value), middle = Number(level.value);
@@ -79,6 +86,7 @@ window.greyWindow = function (viewer) {
     if (good) {
       set(middle - wide / 2, middle + wide / 2);
       draw();
+      changed();
     }
     tell();
   }
@@ -88,6 +96,7 @@ window.greyWindow = function (viewer) {
     button.addEventListener("click", () => {
       set(Number(button.dataset.low), Number(button.dataset.high), button);
       draw();
+      changed();
     });
   }
   invert.addEventListener("click", () => {
@@ -96,16 +105,30 @@ window.greyWindow = function (viewer) {
     brightness.value = -brightness.value;
     flip(!negative);
     draw();
+    changed();
   });
   $("reset").addEventListener("click", () => {
     forget();
     draw();
+    changed();
   });
 
   return {
     look,
     tell,
     forget,
+    // All that a person has changed, for another panel with the same series.
+    get state() {
+      const button = [...$("windows").children].indexOf(pressed);
+      return { range, chosen, negative, button, sliders: [brightness.value, contrast.value] };
+    },
+    adopt(state) {
+      ({ range, chosen } = state);
+      flip(state.negative);
+      mark($("windows").children[state.button]);
+      [brightness.value, contrast.value] = state.sliders;
+      if (shown()) drawSoon();
+    },
     // For the image that is going to be drawn. `alike`: as the one before.
     use(image, alike) {
       if (!range || !(chosen || alike)) range = { low: image.low, high: image.high };
@@ -119,6 +142,7 @@ window.greyWindow = function (viewer) {
       set(center - width / 2, center + width / 2);
       tell();
       drawSoon();
+      changed();
     },
   };
 };

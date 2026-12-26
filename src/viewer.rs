@@ -17,6 +17,7 @@ use crate::error::Error;
 
 mod choices;
 mod crowd;
+mod cuts;
 mod http;
 mod images;
 mod overall;
@@ -24,6 +25,7 @@ mod page;
 mod parts;
 mod places;
 mod sides;
+mod solid;
 mod token;
 
 use crowd::{Crowd, Guest};
@@ -190,12 +192,17 @@ impl Viewer {
             "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
             "planes.js" => Answer::script(include_bytes!("viewer/planes.js")),
             "link.js" => Answer::script(include_bytes!("viewer/link.js")),
+            "cross.js" => Answer::script(include_bytes!("viewer/cross.js")),
             "measures.js" => Answer::script(include_bytes!("viewer/measures.js")),
             "roi.js" => Answer::script(include_bytes!("viewer/roi.js")),
             "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),
             "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
             "viewer.css" => Answer::style(self.style.as_bytes()),
             "alive" => Answer::nothing(),
+            "rest" => {
+                self.images.rest();
+                Answer::nothing()
+            }
             "close" => {
                 state.stopping.store(true, Ordering::SeqCst);
                 Answer::nothing()

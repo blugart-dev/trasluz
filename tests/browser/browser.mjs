@@ -91,7 +91,7 @@ export class Page {
       const from = all.indexOf(this.$(id)) + 1, end = all.findIndex((element, i) => i >= from && !test(element));
       return all.slice(from, end);
     };
-    for (const suffix of ["", "-b"]) {
+    for (const suffix of ["", "-b", "-c"]) {
       const series = this.$("series" + suffix);
       Object.defineProperties(series, {
         options: { get() { return this.children; } },
@@ -157,13 +157,14 @@ export class Page {
   resized() { for (const what of this.sized) what(); }
 
   // The page as who looks at its second image finds it.
-  get second() {
-    const page = Object.create(this, {
-      $: { value: (id) => this.$(id + "-b") },
-      ...Object.fromEntries(["series", "stage"].map((id) => [id, { value: this.$(id + "-b") }])),
-      canvas: { value: this.$("picture-b") },
+  get second() { return this.other("-b"); }
+  get third() { return this.other("-c"); }
+  other(suffix) {
+    return Object.create(this, {
+      $: { value: (id) => this.$(id + suffix) },
+      ...Object.fromEntries(["series", "stage"].map((id) => [id, { value: this.$(id + suffix) }])),
+      canvas: { value: this.$("picture" + suffix) },
     });
-    return page;
   }
 
   finish(timer) { timer.done = true; this.busy--; }

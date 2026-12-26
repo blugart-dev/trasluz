@@ -42,7 +42,7 @@ window.planeStore = function (arrived) {
     // That of an image by its name, "series/image".
     at(name) {
       const [series, index] = name.split("/");
-      if (!/^\d+$/.test(series)) return null;
+      if (!/^\d+(-(sag|cor|tra))?$/.test(series)) return null;
       const some = of(series);
       return some && some[index] || null;
     },
@@ -73,6 +73,10 @@ window.planeMath = (function () {
 
   return {
     angle,
+    // A point of an image, from parts of its width and its height.
+    spot,
+    // Which one of a stack goes nearest to a point.
+    through: (planes, point, now) => smallest(planes.map((plane) => dot(plane.normal, from(plane.corner, point))), now).index,
     // Which of `others` goes nearest to the middle of an image.
     nearest: (plane, others, now) => smallest(others.map((other) => away(other, plane)), now),
     // How far the slices of a stack are from one of them.

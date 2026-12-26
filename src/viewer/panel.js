@@ -4,9 +4,10 @@
 // Its elements have their name in the page with `suffix`. `loader` gets the
 // images, `measures` has the measurements of each one, and `page` is what it needs
 // of the rest: it is told when another series is `chosen`, when the panel is `used`
-// or has `moved` by hand, and when another image is `seen`; `bars` says why this
-// series must not be shown here, if so, and `crossing` where the other image goes
-// through this one.
+// or has `moved` by hand, when another image is `seen`, and when its `settings` have
+// `changed`; `bars` says why this series must not be shown here, if so; `crossings`,
+// where the other images go through this one; and `crosses`, if dragging takes
+// them to a point, which `take` is told.
 window.imagePanel = function (given) {
   "use strict";
   const { suffix, loader, measures, page } = given;
@@ -79,7 +80,7 @@ window.imagePanel = function (given) {
   function draw() {
     if (!shown) return;
     const { low, width, flipped } = grey.look();
-    const { samples, color, signed, slope, intercept } = shown;
+    const { samples, color, signed, slope, intercept, empty } = shown;
     const levels = new Uint8ClampedArray(color ? 256 : 65536);
     for (let raw = 0; raw < levels.length; raw++) {
       const stored = signed && raw > 32767 ? raw - 65536 : raw;
@@ -100,6 +101,8 @@ window.imagePanel = function (given) {
       out[i + 2] = levels[samples[from++]];
       out[i + 3] = 255;
     }
+    // Nothing is seen where there is nothing.
+    if (empty) empty.forEach((yes, i) => { if (yes) out[4 * i + 3] = 0; });
     context.putImageData(pixels, 0, 0);
     grey.tell();
     fit();
@@ -118,6 +121,10 @@ window.imagePanel = function (given) {
     if (image && image.thickness) {
       const thick = image.thickness.toLocaleString(lang, { maximumFractionDigits: 2 }) + " mm";
       lines.push(place.dataset.thickness.replace("[mm]", thick));
+    }
+    if (image && image.spacing) {
+      const every = image.spacing.toLocaleString(lang, { maximumFractionDigits: 2 }) + " mm";
+      lines.push(place.dataset.spacing.replace("[mm]", every));
     }
     place.textContent = lines.join("\n");
   }
@@ -141,9 +148,11 @@ window.imagePanel = function (given) {
       return Math.max(half, Math.min(1 - half, part));
     });
     const [left, top] = center.map((part, i) => room[i] / 2 - part * size[i]);
-    Object.assign(canvas.style, {
-      width: size[0] + "px", height: size[1] + "px", left: left + "px", top: top + "px",
-    });
+    for (const { style } of [canvas, $("missing")]) {
+      Object.assign(style, {
+        width: size[0] + "px", height: size[1] + "px", left: left + "px", top: top + "px",
+      });
+    }
     const larger = zoom > 1;
     stage.classList.toggle("zoomed", larger);
     $("zoom").textContent = "×" + zoom.toLocaleString(lang, { maximumFractionDigits: 1 });
@@ -155,19 +164,32 @@ window.imagePanel = function (given) {
     cross();
   }
 
-  // Where the image of the other panel goes through this one.
+  // Where the images of the other panels go through this one.
   function cross() {
-    const ends = shown && page.crossing(self), lines = $("crossing");
-    let path = "";
-    if (ends) {
-      const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
+    const all = shown ? page.crossings(self) : [], lines = $("crossing");
+    const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
+    const path = all.map((ends) => {
       const [x1, x2] = [ends[0], ends[2]].map((part) => box.left - around.left + part * box.width);
       const [y1, y2] = [ends[1], ends[3]].map((part) => box.top - around.top + part * box.height);
-      path = `M${x1} ${y1}L${x2} ${y2}`;
-    }
+      return `M${x1} ${y1}L${x2} ${y2}`;
+    }).join("");
     for (const part of lines.children) part.setAttribute("d", path);
-    lines.classList.toggle("drawn", Boolean(ends));
-    $("about-crossing").hidden = !ends;
+    lines.classList.toggle("drawn", Boolean(path));
+    $("about-crossing").hidden = !path;
+  }
+
+  // Stripes where a slice is missing: it is not that there is nothing there.
+  function tellMissing() {
+    const { missing, width, height } = shown || { missing: [] };
+    const part = (value, of) => 100 * value / of + "%";
+    $("missing").replaceChildren(...missing.map(([left, top, right, bottom]) => {
+      const band = document.createElement("span");
+      Object.assign(band.style, {
+        left: part(left, width), top: part(top, height),
+        width: part(right - left, width), height: part(bottom - top, height),
+      });
+      return band;
+    }));
   }
 
   // --- Zoom. ---
@@ -237,6 +259,7 @@ window.imagePanel = function (given) {
     ruler.clear();
     tellSides();
     tellPosition();
+    tellMissing();
     if (image) {
       const alike = "alike" in series.selectedOptions[0].dataset;
       grey.use(image, alike);
@@ -354,8 +377,9 @@ window.imagePanel = function (given) {
     },
   });
 
-  const grey = window.greyWindow({ $, shown: () => shown, draw });
-  const ruler = window.imageRuler({ $, shown: () => shown, name: () => current, measures, point });
+  const changed = () => page.changed(self);
+  const grey = window.greyWindow({ $, shown: () => shown, draw, changed });
+  const ruler = window.imageRuler({ $, shown: () => shown, name: () => current, measures, point, changed });
 
   const list = (text) => JSON.parse(text || "[]");
 
@@ -409,6 +433,7 @@ window.imagePanel = function (given) {
     ruler.tell();
     tellSides();
     tellPosition();
+    tellMissing();
     zoom = 1;
     center = [0.5, 0.5];
     canvas.classList.add("absent");
@@ -536,6 +561,11 @@ window.imagePanel = function (given) {
     return [inside(across, 0, 1) * shown.width, inside(down, 0, 1) * shown.height];
   }
 
+  function takeCross(event) {
+    const [x, y] = point(event);
+    page.take(self, [x / shown.width, y / shown.height]);
+  }
+
   // The point between two fingers and how far apart they are.
   function between() {
     const [a, b] = [...fingers.values()];
@@ -575,6 +605,10 @@ window.imagePanel = function (given) {
       drag = held;
     } else if (measure && ruler.outside) {
       // It says that there it cannot be.
+    } else if (!middle && !measure && page.crosses(self)) {
+      if (current === null || !shown) return;
+      drag = { what: "cross" };
+      takeCross(event);
     } else if (zoom > 1 && shown) {
       drag = { what: "pan", part: under(x, y) };
       stage.classList.add("panning");
@@ -591,6 +625,8 @@ window.imagePanel = function (given) {
     if (pinch && fingers.size === 2) {
       const now = between();
       place(pinch.part, now.x, now.y, pinch.zoom * now.apart / pinch.apart);
+    } else if (drag && drag.what === "cross") {
+      takeCross(event);
     } else if (drag && drag.what === "measure") {
       ruler.drag(drag, event);
     } else if (drag && drag.what === "grey") {
@@ -666,6 +702,20 @@ window.imagePanel = function (given) {
       return false;
     },
     stop() { player.stop(); },
+    // Shows this series, which is not one that can be chosen.
+    only(option) {
+      series.replaceChildren(option);
+      series.value = option.value;
+      choose();
+    },
+    // In which plane it is, if there are several.
+    label(text) { $("plane").textContent = text; },
+    // The window and the tool, for another panel.
+    get settings() { return { grey: grey.state, tool: ruler.tool }; },
+    adopt(settings) {
+      grey.adopt(settings.grey);
+      ruler.tool = settings.tool;
+    },
     // Another panel may have the same image.
     measured() { ruler.draw(); },
   };

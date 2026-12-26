@@ -5,13 +5,18 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Value, json};
 
-use crate::dicom::{DicomImage, Reading, Region, digest_of, read_frames, whole_file};
-use crate::doctor::{Album, Checked, MediaInput, Unit, slices_to_try, window_of};
+use crate::dicom::{
+    DicomImage, Reading, Region, configured_decode_memory_budget, digest_of, read_frames,
+    whole_file,
+};
+use crate::doctor::{Album, Checked, Grid, MediaInput, Unit, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
+use super::cuts::Cut;
 use super::overall::pictures;
 use super::places::Places;
 use super::sides::{position, sides};
+use super::solid::Solid;
 
 /// Larger sides than this are reduced: no screen shows more, and some
 /// browsers do not draw it.
@@ -36,12 +41,15 @@ pub(super) struct Images {
     overalls: Vec<OnceLock<[Vec<u8>; 2]>>,
     /// Its lock also keeps images from being read all at once.
     last: Mutex<Last>,
+    /// The series that are whole in memory, the one that was used last at the
+    /// end. It is locked after `last`.
+    solids: Mutex<Vec<(usize, Solid)>>,
 }
 
 /// The last file that was read, as it may have many images, and the one before:
 /// two series may be side by side.
 #[derive(Default)]
-struct Last(Vec<(usize, Vec<u8>)>);
+pub(super) struct Last(Vec<(usize, Vec<u8>)>);
 
 impl Last {
     /// Larger than this, a file is kept alone.
@@ -73,6 +81,8 @@ pub(super) enum Place {
     Slice(usize, usize),
     /// The whole body, from the front or from the side.
     Overall(usize, usize),
+    /// Across the slices.
+    Cut(usize, Cut, usize),
 }
 
 impl fmt::Debug for Images {
@@ -97,6 +107,7 @@ impl Images {
             overalls: albums.iter().map(|_| OnceLock::new()).collect(),
             albums,
             last: Mutex::default(),
+            solids: Mutex::default(),
         }
     }
 
@@ -105,24 +116,76 @@ impl Images {
         SENDING.enter(MAX_PICTURE, usize::MAX)
     }
 
-    /// Where the images of `p/<series>` are in the body.
-    pub(super) fn planes(&self, route: &str) -> Option<Vec<u8>> {
-        let series = number(route.strip_prefix("p/")?)?.checked_sub(1)?;
-        Some(self.places.of(series, self.albums.get(series)?))
+    /// Forgets the series that are whole in memory: nobody is looking at them.
+    pub(super) fn rest(&self) {
+        let mut solids = self.solids.lock().unwrap_or_else(PoisonError::into_inner);
+        solids.clear();
     }
 
-    /// What `i/<series>/<image>` is, or `i/<series>-all/<image>`: there the
-    /// series are numbered from 1, as in the report, and the images from 0.
+    /// `<series>` or `<series>-<cut>`.
+    fn cut(&self, text: &str) -> Option<(usize, Option<Cut>)> {
+        let (series, name) = match text.split_once('-') {
+            Some((series, name)) => (series, Some(name)),
+            None => (text, None),
+        };
+        let series = number(series)?.checked_sub(1)?;
+        let album = self.albums.get(series)?;
+        let cut = match name {
+            Some(name) => Some(Cut::named(usable_grid(album)?, name)?),
+            None => None,
+        };
+        Some((series, cut))
+    }
+
+    /// Where the images of `p/<series>` are in the body, or its cuts.
+    pub(super) fn planes(&self, route: &str) -> Option<Vec<u8>> {
+        let (series, cut) = self.cut(route.strip_prefix("p/")?)?;
+        Some(self.places.of(series, &self.albums[series], cut))
+    }
+
+    /// What `i/<series>/<image>` is, `i/<series>-all/<image>` or
+    /// `i/<series>-<cut>/<image>`: there the series are numbered from 1, as in
+    /// the report, and the images from 0.
     pub(super) fn find(&self, route: &str) -> Option<Place> {
         let (series, slice) = route.strip_prefix("i/")?.split_once('/')?;
-        let all = series.strip_suffix("-all");
-        let series = number(all.unwrap_or(series))?.checked_sub(1)?;
         let slice = number(slice)?;
-        let album = self.albums.get(series)?;
-        if all.is_some() {
-            return (album.overall.is_some() && slice < 2).then_some(Place::Overall(series, slice));
+        if let Some(series) = series.strip_suffix("-all") {
+            let series = number(series)?.checked_sub(1)?;
+            let there = self.albums.get(series)?.overall.is_some() && slice < 2;
+            return there.then_some(Place::Overall(series, slice));
         }
-        (slice < album.slices.len()).then_some(Place::Slice(series, slice))
+        let (series, cut) = self.cut(series)?;
+        let album = &self.albums[series];
+        match cut {
+            Some(cut) => {
+                (slice < cut.count(album.grid.as_ref()?)).then_some(Place::Cut(series, cut, slice))
+            }
+            None => (slice < album.slices.len()).then_some(Place::Slice(series, slice)),
+        }
+    }
+
+    /// What `work` makes of a whole series, which stays in memory with the one
+    /// that was used before: a PET may be over a CT.
+    fn with_solid<T>(&self, series: usize, work: impl FnOnce(&Solid, &Grid) -> T) -> Option<T> {
+        let album = &self.albums[series];
+        let grid = usable_grid(album)?;
+        let mut solids = self.solids.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = solids.iter().position(|(one, _)| *one == series) {
+            solids[at..].rotate_left(1);
+        } else {
+            // Room for it before it is read.
+            let bytes = Solid::bytes(album, grid);
+            let before = solids.pop().filter(|(other, _)| {
+                let other = &self.albums[*other];
+                let theirs = other.grid.as_ref().map(|grid| Solid::bytes(other, grid));
+                theirs.is_some_and(|theirs| theirs.saturating_add(bytes) <= most_bytes())
+            });
+            solids.clear();
+            solids.extend(before);
+            solids.push((series, Solid::load(self, album, grid)?));
+        }
+        let (_, solid) = solids.last()?;
+        Some(work(solid, grid))
     }
 
     pub(super) fn picture(&self, place: Place) -> Option<Vec<u8>> {
@@ -131,6 +194,13 @@ impl Images {
             Place::Slice(series, slice) => (series, slice),
             Place::Overall(series, view) => {
                 return Some(self.overall(series, &mut last)?[view].clone());
+            }
+            Place::Cut(series, cut, at) => {
+                let window = self.window(series, &mut last).unwrap_or((0.0, 1.0));
+                let album = &self.albums[series];
+                return self.with_solid(series, |solid, grid| {
+                    cut.picture(grid, at, solid, album, window)
+                });
             }
         };
         let album = &self.albums[series];
@@ -222,7 +292,7 @@ impl Images {
 
     /// What `work` makes of an image, if it can be read and is the one that was
     /// checked.
-    fn read<T>(
+    pub(super) fn read<T>(
         &self,
         last: &mut Last,
         album: &Album,
@@ -251,6 +321,17 @@ impl Images {
             made.filter(|_| read.is_ok())
         })
     }
+}
+
+/// The most that whole series may take in memory.
+fn most_bytes() -> usize {
+    configured_decode_memory_budget().unwrap_or_default()
+}
+
+/// The grid of a series that fits in memory.
+pub(super) fn usable_grid(album: &Album) -> Option<&Grid> {
+    let grid = album.grid.as_deref()?;
+    (Solid::bytes(album, grid) <= most_bytes()).then_some(grid)
 }
 
 /// Mean of each block of `factor` by `factor` samples of one channel.

@@ -17,6 +17,7 @@ mod compression;
 mod failures;
 mod files;
 mod gaps;
+mod grid;
 mod identity;
 mod lost;
 mod media_checks;

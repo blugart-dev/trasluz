@@ -10,6 +10,7 @@ use crate::i18n::Plural;
 
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
 use super::gaps::find_gaps;
+use super::grid::grid;
 use super::identity::Person;
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
@@ -655,6 +656,7 @@ fn build_report(
             overall: overall(draft, &stack, &open).filter(|_| usable),
             places,
             references,
+            grid: grid(draft, &stack, &open).filter(|_| usable).map(Box::new),
         },
     }
 }

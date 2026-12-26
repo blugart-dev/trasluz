@@ -211,6 +211,11 @@ pub struct Picture {
     /// Towards where from the origin of the scanner, and how far in mm.
     pub position: Option<(Option<String>, f64)>,
     pub thickness: Option<f64>,
+    /// Of a cut across slices: how far they are from each other, where one is
+    /// missing and where the scanner did not get.
+    pub spacing: Option<f64>,
+    pub missing: Vec<[usize; 4]>,
+    pub outside: Vec<[usize; 4]>,
     pub samples: Vec<u16>,
 }
 
@@ -253,6 +258,9 @@ impl Picture {
             areas: more["areas"] == true,
             position: serde_json::from_value(more["position"].clone()).unwrap(),
             thickness: more["thickness"].as_f64(),
+            spacing: more["spacing"].as_f64(),
+            missing: serde_json::from_value(more["missing"].clone()).unwrap_or_default(),
+            outside: serde_json::from_value(more["outside"].clone()).unwrap_or_default(),
             samples,
         };
         let channels = if color { 3 } else { 1 };

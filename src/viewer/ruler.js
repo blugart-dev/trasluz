@@ -4,10 +4,10 @@
 // `$` finds an element of the panel by its name; `shown` gives the image on the
 // screen, if any, and `name` its name if it is the one that is wanted;
 // `measures` has those of each image; `point`, where a pointer is, in pixels of
-// the image.
+// the image; and `changed` is told when another tool is chosen.
 window.imageRuler = function (viewer) {
   "use strict";
-  const { $, shown, name, measures, point } = viewer;
+  const { $, shown, name, measures, point, changed } = viewer;
   const stage = $("stage"), canvas = $("picture"), ruler = $("ruler");
   const readings = $("readings"), list = $("list"), value = $("value");
   const reader = window.measureReader(list.dataset);
@@ -199,6 +199,7 @@ window.imageRuler = function (viewer) {
     $(id).addEventListener("click", () => {
       tool = tool === id ? null : id;
       clear();
+      changed();
     });
   }
   $("erase").addEventListener("click", () => { if (name()) measures.erase(name()); });
@@ -217,6 +218,10 @@ window.imageRuler = function (viewer) {
       return;
     }
     const row = Math.floor(part[1] * image.height), col = Math.floor(part[0] * image.width);
+    if (image.empty && image.empty[row * image.width + col]) {
+      value.textContent = "";
+      return;
+    }
     const raw = image.samples[row * image.width + col];
     const stored = image.signed && raw > 32767 ? raw - 65536 : raw;
     value.textContent = reader.value(image, stored * image.slope + image.intercept);
@@ -237,6 +242,13 @@ window.imageRuler = function (viewer) {
     clear,
     tell,
     get on() { return tool !== null; },
+    get tool() { return tool; },
+    // That of another panel is for this one too.
+    set tool(other) {
+      if (other === tool) return;
+      tool = other;
+      clear();
+    },
     get outside() { return outside; },
     // What the hand holds from here, or nothing if there it cannot be measured.
     hold(event) {

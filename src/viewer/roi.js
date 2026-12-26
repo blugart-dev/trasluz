@@ -17,6 +17,7 @@ window.areaOf = function (image, kind, ends) {
     const part = kind === "ellipse" ? ((y + 0.5 - down) / high) ** 2 : 0;
     for (let x = first(left); x <= last(right, image.width); x++) {
       if (kind === "ellipse" && !(((x + 0.5 - across) / wide) ** 2 + part <= 1)) continue;
+      if (image.empty && image.empty[y * image.width + x]) continue;
       count++;
       if (image.color) continue;
       const raw = image.samples[y * image.width + x];

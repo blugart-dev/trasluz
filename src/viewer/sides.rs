@@ -48,6 +48,15 @@ fn from_ends(right: &str, bottom: &str) -> Option<Sides> {
     Some([other(right)?, right.into(), other(bottom)?, bottom.into()])
 }
 
+/// Of a picture whose rows and columns go this way, of a person.
+pub(super) fn sides_of(row: &[f64], column: &[f64]) -> Option<Sides> {
+    let straight = |way: &[f64]| {
+        let size = way.iter().map(|part| part * part).sum::<f64>().sqrt();
+        way.iter().map(|part| part / size).collect::<Vec<_>>()
+    };
+    from_ends(&letters(&straight(row))?, &letters(&straight(column))?)
+}
+
 /// Nothing if the file does not say it. In an animal, front and back are not
 /// those of a person.
 pub(super) fn sides(image: &DicomImage, frame: usize) -> Option<Sides> {
@@ -57,7 +66,7 @@ pub(super) fn sides(image: &DicomImage, frame: usize) -> Option<Sides> {
     if image.has_geometry {
         let orientation = image.frame_metadata.get(frame)?.image_orientation;
         let (row, column) = orientation.split_at(3);
-        return from_ends(&letters(row)?, &letters(column)?);
+        return sides_of(row, column);
     }
     match image.details.patient_orientation.as_slice() {
         [row, column] if is_direction(row) && is_direction(column) => from_ends(row, column),
@@ -74,16 +83,28 @@ pub(super) fn position(image: &DicomImage, frame: usize) -> Option<(Option<Strin
     }
     let metadata = image.frame_metadata.get(frame)?;
     let [a, b, c, d, e, f] = metadata.image_orientation;
+    let person = image.details.is_person;
+    position_of(metadata.image_position, [a, b, c], [d, e, f], person)
+}
+
+/// The same of a plane through this point whose rows and columns go this way.
+pub(super) fn position_of(
+    corner: [f64; 3],
+    [a, b, c]: [f64; 3],
+    [d, e, f]: [f64; 3],
+    is_person: bool,
+) -> Option<(Option<String>, f64)> {
     let normal = [b * f - c * e, c * d - a * f, a * e - b * d];
+    let size = normal.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let normal = normal.map(|part| part / size);
     let largest = normal
         .into_iter()
         .max_by(|a, b| a.abs().total_cmp(&b.abs()))?;
     let normal = normal.map(|part| part * largest.signum());
-    let corner = metadata.image_position;
     let far: f64 = normal.iter().zip(corner).map(|(a, b)| a * b).sum();
     // As it is written.
     let far = (far * 1e6).round() / 1e6 + 0.0;
-    if !image.details.is_person {
+    if !is_person {
         return Some((None, far));
     }
     if far == 0.0 {

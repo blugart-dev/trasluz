@@ -1,5 +1,5 @@
-// The page: one image or two side by side, the whole screen, the address and the
-// end. Every text is already in the page.
+// The page: one image, two side by side or one series in three planes; the whole
+// screen, the address and the end. Every text is already in the page.
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -12,18 +12,62 @@
   const measures = window.measureStore(() => { for (const panel of panels) panel.measured(); });
   const planes = window.planeStore(() => seen(true));
   // What a panel needs of the rest of the page.
-  const page = { bars, chosen, used, moved, seen, crossing };
+  const page = { bars, chosen, used, moved, seen, crossings, changed, crosses, take };
   const first = window.imagePanel({ suffix: "", loader, measures, page });
+  const made = [first];   // all that have been wanted
   const panels = [first]; // those that are seen
-  let second = null;      // the other one, once it has been wanted
-  let link = null;        // how they go together
+  let mode = "one";       // or "two", or "planes"
+  let second = null;      // the other one
+  let link = null;        // how two go together
+  let three = null;       // and how three do
   let active = first;     // the one that has the tools and the keys
+
+  // An element of a panel.
+  function part(id, { suffix }) { return $(id + suffix); }
+
+  // As many panels as are wanted. Those out of sight ask for nothing.
+  function show(count) {
+    for (const suffix of ["-b", "-c"].slice(made.length - 1, count - 1)) {
+      const panel = window.imagePanel({ suffix, loader, measures, page });
+      panel.sleep();
+      made.push(panel);
+    }
+    second = made[1] || null;
+    for (const panel of made.slice(1)) {
+      const seen = made.indexOf(panel) < count;
+      if (seen !== panels.includes(panel)) panel[seen ? "wake" : "sleep"]();
+      part("screen", panel).hidden = !seen;
+      part("notes", panel).hidden = true;
+    }
+    panels.splice(0, 3, ...made.slice(0, count));
+    $("choice-b").hidden = $("together").hidden = mode !== "two";
+    frame.classList.toggle("two", mode === "two");
+    frame.classList.toggle("planes", mode === "planes");
+  }
+
+  // What the buttons do now, and what is said of the planes.
+  function offer() {
+    const { dataset } = first.option || { dataset: {} };
+    for (const panel of made) {
+      const say = (id, yes) => { part(id, panel).hidden = !yes; };
+      for (const [id, one] of [["compare", "two"], ["planes", "planes"]]) {
+        const button = part(id, panel);
+        button.textContent = mode === one ? button.dataset.leave : button.dataset.enter;
+      }
+      say("planes", mode === "planes" || mode === "one" && dataset.planes);
+      say("how-to-cross", mode === "planes");
+      say("about-planes", mode === "planes");
+      say("no-planes", mode === "one" && "noplanes" in dataset);
+      say("heavy-planes", mode !== "two" && dataset.heavy);
+      part("heavy-planes", panel).textContent = dataset.heavy || "";
+    }
+  }
 
   // --- Two images. ---
 
   // Why the second image is not shown next to the first one, if it must not be.
   function bars(panel) {
-    if (panel === first || panels.length < 2) return null;
+    if (panel === first || mode !== "two") return null;
     const how = window.samePerson(first.option.dataset, second.option.dataset);
     $("doubt").hidden = how !== "doubt";
     return { apart: together.dataset.apart, mixed: together.dataset.mixed }[how] || null;
@@ -31,12 +75,18 @@
 
   // The address leads to the series, to come back to them.
   function address() {
-    history.replaceState(null, "", "#" + panels.map(({ series }) => series).join("+"));
+    const all = mode === "planes" ? [first.series, "planes"] : panels.map(({ series }) => series);
+    history.replaceState(null, "", "#" + all.join("+"));
   }
 
   function chosen(panel) {
+    if (mode === "planes") {
+      if (panel === first) planesOf();
+      return;
+    }
     address();
-    if (panels.length < 2) return;
+    offer();
+    if (mode === "one") return;
     link.chosen(panel);
     if (panel === first) second.review();
     seen(true);
@@ -45,34 +95,83 @@
   // The tools and the help are those of the image in use.
   function used(panel) {
     active = panel;
-    if (!second) return;
-    for (const one of [first, second]) {
+    for (const one of made) {
       for (const id of ["tools", "more"]) $(id + one.suffix).hidden = one !== active;
+      if (one !== first) frame.classList.toggle("on" + one.suffix, one === active);
     }
-    frame.classList.toggle("on-b", active === second);
   }
 
   function moved(panel) {
     used(panel);
-    if (panels.length > 1) link.moved(panel);
+    if (mode === "two") link.moved(panel);
   }
 
   // Something else is on the screen, or `more` is known of where the images are.
   function seen(more = false) {
     if (panels.length < 2) return;
-    if (more) link.look();
+    if (more && mode === "two") link.look();
     for (const panel of panels) panel.cross();
   }
 
-  // Where the other image goes through this one, if both are told from the
-  // same point.
-  function crossing(panel) {
-    const other = panels.find((one) => one !== panel);
-    if (!other || !panel.name || !other.name) return null;
-    const [mine, its] = [panel, other].map(({ name }) => planes.at(name));
-    if (!mine || !its || mine.frame === null || mine.frame !== its.frame) return null;
-    return window.planeMath.crossing(mine, its, TURNED);
+  // Where the other images go through this one, if both are told from the same
+  // point: as those of one series always are.
+  function crossings(panel) {
+    const crossing = (other) => {
+      if (other === panel || !panel.name || !other.name) return null;
+      const [mine, its] = [panel, other].map(({ name }) => planes.at(name));
+      if (!mine || !its) return null;
+      if (mode === "two" && (mine.frame === null || mine.frame !== its.frame)) return null;
+      return window.planeMath.crossing(mine, its, TURNED);
+    };
+    return panels.map(crossing).filter(Boolean);
   }
+
+  // --- Three planes. ---
+
+  function crosses() { return mode === "planes"; }
+  function take(panel, part) { three.take(panel, part); }
+
+  // What is one series has one window and one tool.
+  function changed(panel) {
+    if (mode !== "planes") return;
+    for (const other of panels) if (other !== panel) other.adopt(panel.settings);
+  }
+
+  // The series of the first image in three planes or, if it cannot be, alone.
+  function planesOf() {
+    if (!three.can(first.option)) {
+      arrange("one");
+      return;
+    }
+    three.show();
+    address();
+    offer();
+    seen(true);
+  }
+
+  // One image, or a series in three planes. For two, see `compare`.
+  function arrange(wanted) {
+    const before = mode;
+    mode = wanted;
+    show({ one: 1, two: 2, planes: 3 }[mode]);
+    if (before === "planes" && mode !== "planes") {
+      first.label("");
+      // The program may forget the series.
+      fetch("rest").catch(() => {});
+    }
+    if (mode === "planes") {
+      three ??= window.threePlanes({ panels: made, planes });
+      used(first);
+      planesOf();
+    } else if (mode === "one") {
+      used(first);
+      address();
+      offer();
+      seen();
+    }
+    for (const panel of panels) panel.fit();
+  }
+  const toggle = () => arrange(mode === "planes" ? "one" : "planes");
 
   const fits = (option) => !["apart", "mixed"].includes(window.samePerson(first.option.dataset, option.dataset));
 
@@ -93,47 +192,44 @@
     return best;
   }
 
-  function compare(yes, wanted = null) {
-    if (yes === panels.length > 1 && !wanted) return;
-    const last = second && second.option;
-    if (yes && !second) {
+  let compared = null;    // what was the second one the last time
+  function compare(wanted = null) {
+    if (mode !== "two") {
+      arrange("two");
+      // The second one may have had a plane, or nothing.
       for (const id of ["series", "notes"]) {
         $(id + "-b").replaceChildren(...[...$(id).children].map((child) => child.cloneNode(true)));
       }
-      second = window.imagePanel({ suffix: "-b", loader, measures, page });
-      link = window.panelLink({ panels: [first, second], planes, $, active: () => active });
-    }
-    panels.splice(1, 1, ...(yes ? [second] : []));
-    for (const id of ["choice-b", "screen-b", "together"]) $(id).hidden = !yes;
-    frame.classList.toggle("two", yes);
-    for (const id of ["compare", "compare-b"]) {
-      $(id).textContent = yes ? $(id).dataset.leave : $(id).dataset.enter;
-    }
-    if (yes) {
-      second.wake();
+      second.label("");
+      link ??= window.panelLink({ panels: [first, second], planes, $, active: () => active });
       used(second);
-      if (!wanted || !second.open(wanted)) second.open(likely(last));
-    } else {
-      second.sleep();
-      $("notes-b").hidden = true;
-      used(first);
-      address();
     }
+    if (!wanted || !second.open(wanted)) second.open(likely(compared));
     for (const panel of panels) panel.fit();
   }
-  for (const id of ["compare", "compare-b"]) {
-    $(id).addEventListener("click", () => compare(panels.length < 2));
+  function alone() {
+    if (mode === "two") compared = second.option;
+    arrange("one");
+  }
+  for (const suffix of ["", "-b", "-c"]) {
+    part("compare", { suffix }).addEventListener("click", () => (mode === "two" ? alone() : compare()));
+    part("planes", { suffix }).addEventListener("click", toggle);
   }
   // With the keyboard, the image in use is the one where it is.
-  for (const id of ["choice", "screen"]) {
-    $(id).addEventListener("focusin", () => used(first));
-    $(id + "-b").addEventListener("focusin", () => used(second));
+  for (const [i, suffix] of ["", "-b", "-c"].entries()) {
+    for (const id of ["choice", "screen"]) $(id + suffix).addEventListener("focusin", () => used(made[i]));
   }
 
   function openFromAddress() {
     const [one, other] = location.hash.slice(1).split("+");
     if (!first.open(one)) first.choose();
-    if (other || panels.length > 1) compare(Boolean(other), other);
+    if (other === "planes") {
+      if (mode !== "planes" && JSON.parse(first.option.dataset.planes || "null")) arrange("planes");
+    } else if (other) {
+      compare(other);
+    } else if (mode !== "one") {
+      alone();
+    }
   }
   addEventListener("hashchange", openFromAddress);
 
