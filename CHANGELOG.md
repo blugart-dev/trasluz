@@ -3,6 +3,28 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## Not released yet
+
+- The images of two people cannot be confused: series are grouped by patient and
+  study ("Patient 1", "Patient 2", never a name), in the report and next to each
+  image. The JSON of `doctor` has `patients`, and `patient` in each series, when
+  there are several.
+- The viewer says at the top what is wrong and not only that something is. It has
+  zoom, moving by dragging, and full screen, and distances are exact at any zoom.
+- Findings say of which series they are ("Series 3 (MR of the head…)").
+- Red is only for what cannot be used; what can be used with problems is amber. The
+  same in the console, which has colours now, the report and the viewer.
+- To see the images, the report offers this program first, and others for 3D or for
+  what it cannot show.
+- In the window of a double click, Enter with nothing repeats what to do, and twice
+  closes it, instead of answering with a command.
+- A finger that goes through the images no longer stops at one that cannot be read,
+  the buttons of a CT show which one is on, and the page says when an image is on
+  its way.
+- On a busy computer, the viewer no longer sends its own page away before having
+  listened to it, when another program fills it with connections.
+- The advice for 3D no longer names a mark that no series has.
+
 ## 0.1.0-beta.1
 
 The first version to download. **Not a medical device: do not use it for

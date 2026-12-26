@@ -1,7 +1,10 @@
 //! The words of the report: verdict, advice and the text to ask for another
 //! copy, which exists only when something is actually wrong.
 
-use super::{Disclaimers, Issue, Language, SeriesReport, Severity, Status, StudyReport};
+use super::{
+    Disclaimers, DoctorReport, Issue, Language, PatientReport, SeriesReport, Severity, Status,
+    StudyReport,
+};
 
 /// Findings of one kind in more series than this are told as one line.
 const MAX_LINES_PER_KIND: usize = 3;
@@ -20,7 +23,10 @@ impl Findings<'_> {
     fn has(&self, code: &str) -> bool {
         self.issues
             .iter()
-            .chain(self.studies.iter().flat_map(|study| &study.issues))
+            .chain(self.studies.iter().flat_map(|study| {
+                let series = study.series.iter().flat_map(|series| &series.issues);
+                study.issues.iter().chain(series)
+            }))
             .any(|issue| issue.code == code)
     }
 }
@@ -98,12 +104,61 @@ pub(crate) fn verdict(findings: &Findings<'_>) -> String {
     }
 }
 
-fn series_name(lang: Language, series: &SeriesReport) -> String {
-    format!(
-        "{} ({})",
-        series.plain_name,
-        lang.count(&lang.texts().words.images, series.image_count)
-    )
+/// How the series are called.
+#[derive(Clone, Copy)]
+pub(crate) enum Names<'a> {
+    /// By their number in this report, and whose they are.
+    Ours(&'a [PatientReport]),
+    /// For who made the copy, who has other numbers.
+    Theirs,
+}
+
+/// Number of a series in the report.
+pub(crate) fn number(series: &SeriesReport) -> &str {
+    series.series_id.trim_start_matches("series-")
+}
+
+fn series_name(lang: Language, series: &SeriesReport, names: Names<'_>) -> String {
+    let words = &lang.texts().words;
+    let images = lang.count(&words.images, series.image_count);
+    let Names::Ours(patients) = names else {
+        return format!("{} ({images})", series.plain_name);
+    };
+    let mut facts = vec![series.plain_name.clone(), images];
+    let whose = series.patient.and_then(|number| patients.get(number - 1));
+    if let Some(patient) = whose.filter(|patient| patient.kind_code == "patient") {
+        facts.push((words.patient_inside)(&patient.number.to_string()));
+    }
+    let name = (words.series_number)(number(series));
+    format!("{name} ({})", facts.join(", "))
+}
+
+/// "2-5, 8", from numbers in order.
+fn ranges(numbers: &[usize]) -> String {
+    let runs = numbers.chunk_by(|a, b| a + 1 == *b).map(|run| match run {
+        [first, _, .., last] => format!("{first}-{last}"),
+        few => few
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    });
+    runs.collect::<Vec<_>>().join(", ")
+}
+
+/// The name of a study, or of what one patient has in it.
+pub(crate) fn title(
+    report: &DoctorReport,
+    lang: Language,
+    study: usize,
+    series: &[SeriesReport],
+) -> String {
+    let study = (lang.texts().words.study)(&(study + 1).to_string());
+    let first = series.first().and_then(|series| series.patient);
+    match first.filter(|_| series.iter().all(|series| series.patient == first)) {
+        Some(patient) => format!("{} · {study}", report.patients[patient - 1].label),
+        None => study,
+    }
 }
 
 /// A finding shared by many series, without numbers.
@@ -131,78 +186,154 @@ fn general_message(lang: Language, issue: &Issue) -> String {
     .to_string()
 }
 
+/// Something found, as it is told.
+#[derive(Debug)]
+pub(crate) struct Line {
+    pub(crate) text: String,
+    /// Status of what it is about, or of the worst of it.
+    pub(crate) status: Status,
+}
+
+struct Found<'a> {
+    name: String,
+    images: usize,
+    /// Number of the series; `None` for a whole study.
+    series: Option<usize>,
+    status: Status,
+    issue: &'a Issue,
+}
+
+fn found_in<'a>(
+    lang: Language,
+    index: usize,
+    study: &'a StudyReport,
+    studies: usize,
+    all_series: usize,
+    names: Names<'_>,
+) -> Vec<Found<'a>> {
+    let study_name = (lang.texts().words.study)(&(index + 1).to_string());
+    let several = studies > 1;
+    let mut found: Vec<Found<'a>> = study
+        .issues
+        .iter()
+        .map(|issue| Found {
+            name: if several {
+                study_name.clone()
+            } else {
+                String::new()
+            },
+            images: study.image_count,
+            series: None,
+            status: study.status_code,
+            issue,
+        })
+        .collect();
+    for series in &study.series {
+        let name = match names {
+            Names::Ours(_) if all_series > 1 => series_name(lang, series, names),
+            _ => {
+                let name = series_name(lang, series, Names::Theirs);
+                match several {
+                    true => format!("{study_name}, {name}"),
+                    false => name,
+                }
+            }
+        };
+        found.extend(series.issues.iter().map(|issue| Found {
+            name: name.clone(),
+            images: series.image_count,
+            series: number(series).parse().ok(),
+            status: series.status_code,
+            issue,
+        }));
+    }
+    found
+}
+
 /// Everything found with this severity, one line each, whatever its number.
 pub(crate) fn finding_lines(
     lang: Language,
     issues: &[Issue],
     studies: &[StudyReport],
     severity: Severity,
-) -> Vec<String> {
+    names: Names<'_>,
+) -> Vec<Line> {
     let words = &lang.texts().words;
-    let mut lines: Vec<String> = issues
+    let mut lines: Vec<Line> = issues
         .iter()
         .filter(|issue| issue.severity == severity)
-        .map(|issue| issue.message.clone())
+        .map(|issue| Line {
+            text: issue.message.clone(),
+            status: Status::new([issue], true),
+        })
+        .collect();
+    let all_series = studies.iter().map(|study| study.series.len()).sum();
+    let found: Vec<Found<'_>> = studies
+        .iter()
+        .enumerate()
+        .flat_map(|(index, study)| found_in(lang, index, study, studies.len(), all_series, names))
+        .filter(|found| found.issue.severity == severity)
         .collect();
     let mut codes: Vec<&'static str> = Vec::new();
-    // Name, number of images, whether it is a whole study, finding.
-    let mut found: Vec<(String, usize, bool, &Issue)> = Vec::new();
-    for (index, study) in studies.iter().enumerate() {
-        let study_name = (words.study)(&(index + 1).to_string());
-        let several = studies.len() > 1;
-        let of_study = study.issues.iter().map(|issue| {
-            let name = if several {
-                study_name.clone()
-            } else {
-                String::new()
-            };
-            (name, study.image_count, true, issue)
-        });
-        let of_series = study.series.iter().flat_map(|series| {
-            let name = series_name(lang, series);
-            let name = if several {
-                format!("{study_name}, {name}")
-            } else {
-                name
-            };
-            series
-                .issues
-                .iter()
-                .map(move |issue| (name.clone(), series.image_count, false, issue))
-        });
-        for entry in of_study.chain(of_series) {
-            if entry.3.severity == severity {
-                if !codes.contains(&entry.3.code) {
-                    codes.push(entry.3.code);
-                }
-                found.push(entry);
-            }
+    for one in &found {
+        if !codes.contains(&one.issue.code) {
+            codes.push(one.issue.code);
         }
     }
     for code in codes {
-        let same: Vec<_> = found
-            .iter()
-            .filter(|(.., issue)| issue.code == code)
-            .collect();
+        let same: Vec<_> = found.iter().filter(|one| one.issue.code == code).collect();
         if same.len() <= MAX_LINES_PER_KIND {
-            lines.extend(same.iter().map(|(name, .., issue)| match name.as_str() {
-                "" => issue.message.clone(),
-                name => lang.labelled(name, &issue.message),
+            lines.extend(same.iter().map(|one| Line {
+                text: match one.name.as_str() {
+                    "" => one.issue.message.clone(),
+                    name => lang.labelled(name, &one.issue.message),
+                },
+                status: one.status,
             }));
-        } else {
-            let total = same.iter().map(|(_, images, ..)| images).sum();
-            let (_, _, whole_study, issue) = same[0];
-            let group = if *whole_study {
-                &words.studies
-            } else {
-                &words.series
-            };
-            let group = format!(
-                "{} ({})",
-                lang.count(group, same.len()),
-                lang.count(&words.images, total)
-            );
-            lines.push(lang.labelled(&group, &general_message(lang, issue)));
+            continue;
+        }
+        let total = same.iter().map(|one| one.images).sum();
+        let group = match same[0].series {
+            Some(_) => &words.series,
+            None => &words.studies,
+        };
+        let mut facts = lang.count(&words.images, total);
+        let numbers: Vec<usize> = same.iter().filter_map(|one| one.series).collect();
+        if matches!(names, Names::Ours(_)) && !numbers.is_empty() {
+            facts.push_str("; ");
+            facts.push_str(&(words.numbers)(&ranges(&numbers)));
+        }
+        let group = format!("{} ({facts})", lang.count(group, same.len()));
+        // Of no use only if all of them are.
+        let useless = same.iter().all(|one| one.status == Status::Unusable);
+        lines.push(Line {
+            text: lang.labelled(&group, &general_message(lang, same[0].issue)),
+            status: match useless {
+                true => Status::Unusable,
+                false => Status::new([same[0].issue], true),
+            },
+        });
+    }
+    lines
+}
+
+/// Why the copy has the verdict that it has.
+pub(crate) fn reasons(report: &DoctorReport, lang: Language) -> Vec<Line> {
+    let severity = match report.verdict_code {
+        Status::Problem | Status::Unusable => Severity::Defect,
+        Status::Notice | Status::Unchecked => Severity::Notice,
+        Status::Ok | Status::NoStudies => return Vec::new(),
+    };
+    lines_of(report, lang, severity)
+}
+
+/// The findings of a report, as it calls its series.
+pub(crate) fn lines_of(report: &DoctorReport, lang: Language, severity: Severity) -> Vec<Line> {
+    let names = Names::Ours(&report.patients);
+    let mut lines = finding_lines(lang, &report.issues, &report.studies, severity, names);
+    if report.verdict_code == Status::Unusable && severity == Severity::Defect {
+        for line in &mut lines {
+            line.status = Status::Unusable;
         }
     }
     lines
@@ -229,14 +360,22 @@ pub(crate) fn what_to_do(findings: &Findings<'_>) -> Vec<String> {
 
 pub(crate) fn request_text(findings: &Findings<'_>) -> String {
     let lang = findings.lang;
-    let problems = finding_lines(lang, findings.issues, findings.studies, Severity::Defect);
+    let problems = finding_lines(
+        lang,
+        findings.issues,
+        findings.studies,
+        Severity::Defect,
+        Names::Theirs,
+    );
     if problems.is_empty() || findings.status == Status::NoStudies {
         return String::new();
     }
+    let problems: Vec<String> = problems.into_iter().map(|line| line.text).collect();
     let problems = format!("- {}", problems.join("\n- "));
     (lang.texts().advice.request)(&problems)
 }
 
+/// First with this program. Others are for 3D, or for what it cannot show.
 pub(crate) fn how_to_view(findings: &Findings<'_>, has_viewer: bool) -> Vec<String> {
     // Blank images open, but there is nothing to see in them.
     if findings.status == Status::Unusable
@@ -245,21 +384,49 @@ pub(crate) fn how_to_view(findings: &Findings<'_>, has_viewer: bool) -> Vec<Stri
         return Vec::new();
     }
     let texts = &findings.lang.texts().viewing;
-    let mut advice = vec![texts.only_a_sample];
-    if has_viewer {
-        advice.push(texts.own_viewer);
+    let mut advice = Vec::new();
+    if findings.opened > 0 {
+        advice.push(texts.here);
     }
-    advice.push(texts.free_viewers);
-    let volumes = findings
-        .studies
-        .iter()
-        .flat_map(|study| &study.series)
-        .filter(|series| series.use_for_3d)
-        .count();
+    let not_all = findings.status == Status::Unchecked
+        || ["unsupported_compression", "unsupported_image", "too_large"]
+            .into_iter()
+            .any(|code| findings.has(code));
+    if not_all {
+        advice.push(texts.not_all);
+        if has_viewer {
+            advice.push(texts.own_viewer);
+        }
+        advice.push(texts.free_viewers);
+    }
+    let volumes = |study: &StudyReport| study.series.iter().filter(|s| s.use_for_3d).count();
+    // The best one is marked only among those of a study.
+    let volumes = findings.studies.iter().map(volumes).max().unwrap_or(0);
     match volumes {
         0 => {}
         1 => advice.push(texts.three_d_one),
         _ => advice.push(texts.three_d_several),
     }
+    if volumes > 0 && has_viewer && !not_all {
+        advice.push(texts.own_viewer_3d);
+    }
     advice.into_iter().map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_in_a_row_are_said_together() {
+        for (numbers, expected) in [
+            (&[][..], ""),
+            (&[3], "3"),
+            (&[3, 4], "3, 4"),
+            (&[2, 3, 4, 5], "2-5"),
+            (&[1, 3, 4, 5, 8, 9], "1, 3-5, 8, 9"),
+        ] {
+            assert_eq!(ranges(numbers), expected);
+        }
+    }
 }

@@ -73,6 +73,7 @@ Drop it on the icon of `trasluz.exe`. The program opens every image, saves a
 report and shows the images in the browser, with the report one click away. If
 no image opens, or there is nothing in them, it opens the report. A double click
 on the icon explains this and waits for something to be dropped on the window.
+There, Enter with nothing explains it again, and a second time in a row closes it.
 
 - The report goes to the user's own folder, never to the disc or folder being
   checked: `%LOCALAPPDATA%\trasluz` on Windows,
@@ -80,8 +81,9 @@ on the icon explains this and waits for something to be dropped on the window.
   `~/.local/share/trasluz` on Linux, in a folder named in the language of the
   report (`reports`, `informes`, `rapports`…). It contains images of the patient.
 - Nothing is changed in the copy and nothing is sent over the internet.
-- The window stays open while the images are being looked at, or until Enter
-  is pressed, so errors can be read.
+- The window says how good the copy is and up to three reasons. It stays open
+  while the images are being looked at, or until Enter is pressed, so errors can
+  be read. `NO_COLOR` leaves it without colours.
 - Texts are in the language of the system, if it is one of [those there
   are](#languages), or else in English.
 - `TRASLUZ_NO_BROWSER=1` only saves the report. `TRASLUZ_NO_BROWSER=address`
@@ -94,11 +96,23 @@ arrow keys, the slider, or a finger. It changes brightness and contrast, with
 ready-made ones for CT (soft tissue, lungs, bones). **It is not a medical
 device, and the images it shows are not enough for a diagnosis.**
 
+- At the top, how good the copy is and why.
+- If the copy has images of more than one person, the series are grouped as
+  "Patient 1 · Study 1", "Patient 2 · Study 2"…, and the one of the image is
+  always next to it, with a colour. It never says who they are. If it cannot
+  tell whether two are the same person, it says that too.
+- Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
+  or a double click; `0` or its button shows the whole image again. A large
+  image is moved by dragging it, with the middle button also while measuring.
+  The wheel alone, the arrow keys and the slider always change the image. The
+  zoom stays from one image to the next, to compare the same place.
+- Full screen, where the browser has it (not on an iPhone).
 - Measuring in millimetres is only offered for slices of CT, MR, PET and
   nuclear medicine that say where they are in the patient. Not for radiographs,
   mammograms, ultrasound, angiography, scout views, derived images or slices
   that do not fit together: their scale is missing, or is not the one inside
-  the body. It is an approximate distance between two points of one image.
+  the body. It is an approximate distance between two points of one image, and
+  the same at any zoom.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -308,6 +322,10 @@ worst one:
 | `unchecked` | nothing opens, but the reason may be Trasluz and not the copy |
 | `no_studies` | nothing here looks like a study; the report says only that |
 
+The console, the report and the viewer use the same colours, always with a
+symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
+`unchecked`, and red ✖ only for what cannot be used (`unusable`).
+
 - An image that opens may still not be intact: DICOM has no checksum. The
   check looks for the gaps of zeros that interrupted copies and bad discs
   leave, and the report says next to the verdict what it cannot see: gaps
@@ -327,14 +345,21 @@ worst one:
   end of a series cannot be noticed.
 - Patients are compared by name, ID and birth date, ignoring case, accents and
   word order. Values are never written, only which fields differ.
+- If there is more than one, `patients` lists them (`number`, `kind_code` and
+  `label`) and each series has the number of its own in `patient`. `kind_code` is
+  `patient`, `not_stated` for images that do not say whose they are, or `several`
+  for a series that mixes people. With one patient, neither key is there.
+- What is said of a series has its number in the report and the viewer. The text
+  to ask for another copy does not: the clinic has other numbers.
 - ZIP: stored and DEFLATE entries, ZIP64 included, are read from disk one at a
   time and checked against their CRC. Password-protected, split and other
   methods are explained. Nothing is extracted. A ZIP inside the copy is pointed
   out, not checked.
 
 The HTML has the verdict, what is wrong, what to do (only when something is
-wrong), how to see the images, and one section per study with the most useful
-series first and the rest folded. Previews come from the middle slice, or
+wrong), how to see the images (here first, and with other programs for 3D or for
+what Trasluz cannot show), and one section per study with the most useful series
+first and the rest folded. Previews come from the middle slice, or
 another if that one shows nothing. It is not a medical device and gives no
 medical interpretation; the JSON always says that completeness is unknown.
 

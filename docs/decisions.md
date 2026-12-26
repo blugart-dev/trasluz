@@ -461,6 +461,9 @@ by topic rather than by chronology.
   file. Several are refused rather than checking only one of them.
 - The window waits for Enter only when a person started the program by hand
   and stdin is a terminal, so scripts never hang.
+- Enter with nothing, in the window of a double click, repeats what to do; twice
+  in a row is the end. Never a command: who sees it has no terminal. An input
+  that ends without giving anything is still a failure, for scripts.
 - Errors are finished sentences in the chosen language (`Error::Localized`),
   without an `error:` label. What the parser or the geometry say about a file
   is quoted in English after a translated sentence: it is the same text as in
@@ -506,6 +509,23 @@ by topic rather than by chronology.
   back to the clinic for nothing, so a finding counts against the copy only if
   the copy is at fault. That is the severity model (`defect`, `notice`,
   `info`); the verdict, the colours and the request text all follow from it.
+- Red is only for what cannot be used: a copy, or a series in it. A finding takes
+  the colour of what it is about, so a defect in a series that can be used is
+  amber. `tone` in `html.rs` decides for the report, the viewer and the console,
+  and there is a symbol with each colour. The console of Windows gets `√` and `×`,
+  as its fonts may lack `✔` and `✖`.
+- Whose each series is: people who are surely the same are one patient; who says
+  less joins who says more only if there is a single one they can be. A name alone
+  and a number alone do not contradict each other, but are not joined. A doubt is
+  settled only within a study, which is of one person; between studies it is told
+  as a doubt ("may be the same person as patient 1"), as putting two people
+  together is worse than keeping one apart. Series that say nothing are of the
+  patient of their study, if it has only one. Numbers go by the order of the
+  files. With over 200 identities only the equal ones are joined.
+- Findings name the series by its number in the report, which is also that of the
+  viewer. The request text does not: it goes to who has other numbers.
+- How to see the images begins with this program. Others are named for 3D, which
+  it does not do, and for looking at them only when it cannot show some.
 - What Trasluz cannot read is not a defect of the copy: unsupported formats give
   a notice, and the `unchecked` verdict if nothing opens.
 - Inputs:
@@ -614,7 +634,8 @@ by topic rather than by chronology.
     ask for them.
 - `schema_version` 2 of the JSON adds `verdict_code`, `status_code`,
   `role_code`, `kind_code`, issue `code` and `severity`, `what_to_do` and
-  `how_to_view`.
+  `how_to_view`. `patients`, and `patient` in each series, came later without
+  another version: they are only there when there are several.
 - MCP:
   - The read-only `doctor` tool accepts a confined folder or relative `.zip`
     path (or opaque folder id) plus `lang` (`en` by default), applies the
@@ -625,7 +646,19 @@ by topic rather than by chronology.
 
 - After a drop, the images; `trasluz doctor` still writes only the report. The
   same report is a page of the viewer with links to each series. The page of the
-  images repeats the verdict of the copy if it is not good.
+  images begins with the verdict of the copy and its reasons.
+- Whose the image is goes in a bar next to it, inside what fills the screen, with
+  one of four colours that no verdict has. The list of series says it too, as a
+  closed list does not show its groups.
+- Zoom is a size and a place of the picture, never a change of its pixels. Points
+  are measured from where the browser says that the picture is, so the scale is
+  the same at any zoom, and a line stays on its two points. A pointer that leaves
+  the frame measures to its edge, not to a place nobody sees. It goes up to 8
+  times, or to 4 points of the screen for each one of the image.
+- The wheel alone always changes the image, also when it is enlarged: with Ctrl it
+  is the zoom, as in maps. Dragging moves an enlarged image, as there it is what a
+  hand expects. The page takes for itself the gestures on the image; outside it,
+  those of the browser make the whole page larger.
 - A page in the browser and not a window of its own: no dependencies, and the
   same on the three systems. It is served and not written in a file because a
   study does not fit in one, and because nothing may be left on the disc.
@@ -649,7 +682,8 @@ by topic rather than by chronology.
 - `127.0.0.1` shares cookies between ports: the heads of requests may be as
   long as 32 KiB because of those of other programs. The viewer has none.
 - One connection, one request, one thread, 32 at most. When it is full, the
-  oldest one that has not said the secret goes out, but not before 50 ms: another
+  oldest one that has not said the secret goes out, but not before having been
+  listened to for 50 ms (a busy computer takes a while to begin): another
   program of this computer could otherwise fill it and keep the page out until
   the viewer ended for lack of news. Images are read and
   decoded one at a time, and at most two wait to be sent. Answers are written
@@ -780,7 +814,8 @@ by topic rather than by chronology.
 
 - Not a medical device; no clinical validation or coverage-guided fuzzing.
 - The viewer reduces images over 4096 pixels per side, shows no annotations or
-  shutters, and measures only with a pointer, not with the keyboard.
+  shutters, and measures and moves an enlarged image only with a pointer, not with
+  the keyboard.
 - No DICOM networking or transfer syntaxes beyond those listed above. The
   doctor reads a DICOMDIR index only to audit referenced/missing/unreferenced
   media files; selected-series commands and MCP tools do not use DICOMDIR for

@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::doctor::{
     Checked, DoctorOptions, DoctorReport, InputProblem, Language, Status, check_path, copy_root,
-    esc, explain_error, render_html_report, to_json,
+    esc, explain_error, reasons, render_html_report, to_json,
 };
 use crate::error::Error;
 use crate::viewer::Viewer;
 
 use super::messages::{heading, said, take_language};
 use super::options::{option_value, parse_flag, shows_free_text, split_option};
+use super::tone::painted;
 
 struct Options {
     lang: Language,
@@ -169,15 +170,22 @@ fn tell(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
 }
 
+/// Reasons of the verdict said in the console; the report has them all.
+const REASONS_SHOWN: usize = 3;
+
 fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
-    let limits = match report.summary.open_image_count {
-        0 => String::new(),
-        _ => format!("\n{}", report.disclaimers.integrity),
-    };
     let texts = &lang.texts().console;
+    let mut verdict = painted(report.verdict_code, &report.summary.headline);
+    let reasons = reasons(report, lang);
+    for line in reasons.iter().take(REASONS_SHOWN) {
+        verdict.push_str(&format!("\n  - {}", line.text));
+    }
+    if let Some(more @ 1..) = reasons.len().checked_sub(REASONS_SHOWN) {
+        let more = (lang.texts().page.and_more)(&lang.integer(more));
+        verdict.push_str(&format!("\n  {more}"));
+    }
     tell(&format!(
-        "\n{}{limits}\n\n{}\n  {}\n{}",
-        report.summary.headline,
+        "\n{verdict}\n\n{}\n  {}\n{}",
         texts.saved_in,
         path.display(),
         texts.keep_private
@@ -325,9 +333,9 @@ fn open_in_browser(path: &Path) -> bool {
     })
 }
 
-/// Whether the person has closed the images: then the window has said all it
-/// had to say.
-static IMAGES_CLOSED: AtomicBool = AtomicBool::new(false);
+/// Whether the person has closed the images, or has said that they are done:
+/// then the window has nothing left to say.
+static DONE: AtomicBool = AtomicBool::new(false);
 
 fn check_and_open(input: &Path, options: &Options) -> Result<(), Error> {
     let (checked, path) = check(input, options)?;
@@ -358,7 +366,7 @@ fn check_and_open(input: &Path, options: &Options) -> Result<(), Error> {
         if let Some(launcher) = &launcher {
             let _ = fs::remove_file(launcher);
         }
-        IMAGES_CLOSED.store(true, Ordering::Relaxed);
+        DONE.store(true, Ordering::Relaxed);
         return Ok(());
     }
     if show == Show::InBrowser && !open_in_browser(&path) {
@@ -384,7 +392,9 @@ fn ask_for_copies(options: &Options) -> Result<(), Error> {
     let lang = options.lang;
     let texts = lang.texts();
     tell(&format!("{}\n\n{}", heading(texts), texts.console.intro));
-    let mut last = Err(said(texts.cli.what_to_check.to_string()));
+    let mut last = Err(said(texts.console.nothing_received.to_string()));
+    // Whether the last thing given was nothing.
+    let mut nothing = false;
     let mut line = String::new();
     loop {
         let _ = write!(io::stderr(), "\n> ");
@@ -394,8 +404,17 @@ fn ask_for_copies(options: &Options) -> Result<(), Error> {
         }
         let path = typed_path(&line);
         if path.as_os_str().is_empty() {
+            if nothing {
+                tell(&format!("\n{}", texts.console.goodbye));
+                DONE.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+            nothing = true;
+            last = Ok(());
+            tell(&format!("\n{}", texts.console.nothing_received));
             continue;
         }
+        nothing = false;
         last = check_and_open(&path, options);
         if let Err(error) = &last {
             tell(&format!("\n{error}"));
@@ -423,7 +442,7 @@ pub(super) fn by_hand(args: &[OsString], lang: Language) -> Result<(), Error> {
 /// with it: wait until they have been read.
 pub fn wait_before_closing(args: &[OsString]) {
     let (lang, args, _) = take_language(args);
-    if IMAGES_CLOSED.load(Ordering::Relaxed)
+    if DONE.load(Ordering::Relaxed)
         || !is_by_hand(&args)
         || !io::stdin().is_terminal()
         || !io::stderr().is_terminal()

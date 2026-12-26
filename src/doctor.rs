@@ -22,9 +22,10 @@ mod thumbnail;
 mod zip;
 
 pub use crate::i18n::Language;
-pub(crate) use html::{esc, tone};
+pub(crate) use html::{colour, esc, findings, icon, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
+pub(crate) use report::{Line, number, reasons, title};
 pub(crate) use thumbnail::{slices_to_try, window_of};
 
 #[derive(Debug, Clone)]
@@ -352,6 +353,9 @@ pub struct NonDicomEntry {
 pub struct SeriesReport {
     pub series_id: String,
     pub study_id: String,
+    /// Number of one of the patients of the report, if there are several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patient: Option<usize>,
     pub uid: String,
     pub modality: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -421,6 +425,15 @@ pub struct StudyReport {
     pub series: Vec<SeriesReport>,
 }
 
+/// Someone whose images are in the copy, without saying who.
+#[derive(Debug, Clone, Serialize)]
+pub struct PatientReport {
+    pub number: usize,
+    /// `patient`, `not_stated` or, for series that mix them, `several`.
+    pub kind_code: &'static str,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Disclaimers {
     pub medical: String,
@@ -448,6 +461,9 @@ pub struct DoctorReport {
     pub summary: SummaryReport,
     pub media: MediaReport,
     pub non_dicom: Vec<NonDicomEntry>,
+    /// Empty unless there is more than one to tell apart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patients: Vec<PatientReport>,
     pub studies: Vec<StudyReport>,
     pub issues: Vec<Issue>,
     pub recommended_for_3d_series: Vec<String>,

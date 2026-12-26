@@ -138,7 +138,8 @@ into focused modules.
     not open, `lost.rs` finds parts of images that the copy lost,
     `media_checks.rs` checks the ZIP and the `DICOMDIR`, `numbers.rs` looks for
     missing image numbers, `identity.rs`
-    compares patients, `stacks.rs` makes sets of the images of a series and
+    compares patients, `patients.rs` says which of them each series is of,
+    `stacks.rs` makes sets of the images of a series and
     `series.rs` describes them.
   - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
     `html.rs`: the page.

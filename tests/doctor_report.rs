@@ -124,14 +124,18 @@ fn a_healthy_disc_with_its_usual_company_asks_for_nothing() {
     for absent in ["Qué está mal", "Qué hacer", "<textarea", "otra copia"] {
         assert!(!html.contains(absent), "healthy report contains {absent:?}");
     }
+    // This program first; the others, for 3D.
+    let mut rest = html.as_str();
     for present in [
         "Cómo ver las imágenes",
-        "MicroDicom",
-        "Weasis",
+        "arrastre esta misma copia a Trasluz",
+        "3D Slicer",
         "su propio visor",
     ] {
-        assert!(html.contains(present), "missing {present:?}");
+        let after = rest.split_once(present);
+        rest = after.unwrap_or_else(|| panic!("missing {present:?}")).1;
     }
+    assert!(!html.contains("MicroDicom"));
     // The disc's own index opens the disc.
     let (by_index, _) = check(&dir.path().join("DICOMDIR"), "es");
     assert_eq!(by_index["verdict"], json["verdict"]);

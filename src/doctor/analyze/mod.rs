@@ -7,7 +7,7 @@ use super::media::{InputKind, MediaInput};
 use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
 use super::{
     Album, DoctorOptions, DoctorReport, InputReport, Issue, Language, MediaReport, NonDicomEntry,
-    Privacy, Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
+    PatientReport, Privacy, Progress, SeriesReport, Severity, Status, StudyReport, SummaryReport,
 };
 
 mod compression;
@@ -18,6 +18,7 @@ mod lost;
 mod media_checks;
 mod names;
 mod numbers;
+mod patients;
 mod scan;
 mod series;
 mod stacks;
@@ -28,6 +29,7 @@ use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
+use patients::{Claim, tell_apart};
 use scan::{Content, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
 
@@ -78,14 +80,14 @@ fn group(
         if draft.description.is_none() {
             draft.description.clone_from(&image.study_description);
         }
-        draft.identities.add(
-            Person::new(
-                image.patient_name.as_deref(),
-                image.patient_id.as_deref(),
-                image.patient_birth_date.as_deref(),
-            ),
-            image.accession_number.as_deref(),
+        let person = Person::new(
+            image.patient_name.as_deref(),
+            image.patient_id.as_deref(),
+            image.patient_birth_date.as_deref(),
         );
+        draft
+            .identities
+            .add(person.clone(), image.accession_number.as_deref());
         draft.numbers.add(&image.series_uid, image.instance_number);
         let series = draft.series.entry(image.series_uid.clone()).or_default();
         series.describe(
@@ -94,6 +96,7 @@ fn group(
             image.series_description.as_deref(),
             &image.image_type,
         );
+        series.people.insert(person);
         series.parsed.push(parsed);
     }
     // A damaged file may only say its series: that names its study.
@@ -113,18 +116,19 @@ fn group(
             (some, _) => some.clone(),
         };
         let draft = study(&mut studies, study_uid, record.file_index);
-        draft.identities.add(
-            Person::new(
-                summary.patient_name.as_deref(),
-                summary.patient_id.as_deref(),
-                summary.patient_birth_date.as_deref(),
-            ),
-            summary.accession_number.as_deref(),
+        let person = Person::new(
+            summary.patient_name.as_deref(),
+            summary.patient_id.as_deref(),
+            summary.patient_birth_date.as_deref(),
         );
+        draft
+            .identities
+            .add(person.clone(), summary.accession_number.as_deref());
         if let Some(series_uid) = summary.series_uid.clone() {
             draft.numbers.add(&series_uid, summary.instance_number);
             let series = draft.series.entry(series_uid).or_default();
             series.describe(summary.modality.as_deref(), None, None, &summary.image_type);
+            series.people.insert(person);
             series.failed.push(record);
         } else {
             draft.orphans.push(record);
@@ -234,11 +238,45 @@ fn identity_issue(identities: &Identities, lang: Language) -> Option<Issue> {
     }
 }
 
+/// Number of the patient of each series of a study, by its UID.
+type Whose<'a> = BTreeMap<&'a str, Option<usize>>;
+
+/// The studies in the order in which they are shown: those of the same patient
+/// together.
+fn by_patient(
+    studies: &Studies,
+    lang: Language,
+) -> (Vec<PatientReport>, Vec<(&Option<String>, Whose<'_>)>) {
+    let mut claims = Vec::new();
+    for (uid, draft) in studies {
+        claims.extend(draft.series.values().map(|series| Claim {
+            study: uid.as_deref(),
+            first_file: series.first_file(),
+            people: &series.people,
+        }));
+    }
+    let (patients, numbers) = tell_apart(&claims, lang);
+    let mut numbers = numbers.into_iter();
+    let mut ordered: Vec<_> = studies
+        .iter()
+        .map(|(uid, draft)| {
+            let series = draft.series.keys().map(String::as_str);
+            (uid, series.zip(numbers.by_ref()).collect::<Whose<'_>>())
+        })
+        .collect();
+    ordered.sort_by_key(|(uid, whose)| {
+        let patient = whose.values().flatten().min().copied();
+        (patient.unwrap_or(usize::MAX), studies[*uid].first_file)
+    });
+    (patients, ordered)
+}
+
 fn build_study(
     context: &SeriesContext<'_>,
     uid: Option<&str>,
     draft: &StudyDraft,
     shared: &BTreeSet<&str>,
+    whose: &Whose<'_>,
 ) -> (StudyReport, Vec<(Slices, Album)>) {
     let (lang, privacy) = (context.lang, context.privacy);
     let mut built = Vec::new();
@@ -253,6 +291,9 @@ fn build_study(
             // The other study has the rest of the numbers.
             (!shared).then_some(&draft.numbers),
         );
+        for part in &mut parts {
+            part.report.patient = whose[series_uid.as_str()];
+        }
         if shared {
             for part in &mut parts {
                 let report = &mut part.report;
@@ -267,7 +308,7 @@ fn build_study(
         }
         built.extend(parts);
     }
-    built.sort_by_key(|part| (part.role, three_d_rank(&part.report)));
+    built.sort_by_key(|part| (part.report.patient, part.role, three_d_rank(&part.report)));
     let (series, images): (Vec<SeriesReport>, Vec<_>) = built
         .into_iter()
         .map(|part| (part.report, (part.preview, part.album)))
@@ -353,9 +394,15 @@ fn number_and_recommend(studies: &mut [StudyReport]) -> Vec<String> {
     let mut next = 1usize;
     for (index, study) in studies.iter_mut().enumerate() {
         study.study_id = format!("study-{}", index + 1);
-        // Series are sorted: the first volume is the best of its study.
+        // Series are sorted: the first volume is the best of its study, for
+        // each patient.
         let mut preferred = true;
+        let mut patient = None;
         for series in &mut study.series {
+            if series.patient != patient {
+                patient = series.patient;
+                preferred = true;
+            }
             series.series_id = format!("series-{next}");
             series.study_id.clone_from(&study.study_id);
             next += 1;
@@ -530,12 +577,12 @@ pub(crate) fn analyze_media(
         privacy: &privacy,
         media,
     };
-    let mut ordered: Vec<_> = studies.iter().collect();
-    ordered.sort_by_key(|(_, draft)| draft.first_file);
+    let (patients, ordered) = by_patient(&studies, lang);
     let mut reports = Vec::new();
     let mut images = Vec::new();
-    for (uid, draft) in ordered {
-        let (report, of_study) = build_study(&context, uid.as_deref(), draft, &shared);
+    for (uid, whose) in &ordered {
+        let draft = &studies[*uid];
+        let (report, of_study) = build_study(&context, uid.as_deref(), draft, &shared, whose);
         reports.push(report);
         images.extend(of_study);
     }
@@ -629,6 +676,7 @@ pub(crate) fn analyze_media(
         },
         non_dicom: other_files.entries,
         issues,
+        patients,
         recommended_for_3d_series: recommended.clone(),
         recommended_series: recommended,
         what_to_do,

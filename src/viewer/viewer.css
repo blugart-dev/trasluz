@@ -7,6 +7,10 @@
   --muted: #a9b4be;
   --line: #4a5a68;
   --button: #2b63a8;
+  --ok: #6bd08e;
+  --note: #8fc1ff;
+  --warn: #f0b64a;
+  --bad: #ff8a8a;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -30,9 +34,45 @@ header {
   font-size: .9rem;
 }
 #links { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
-#links span { font-weight: 600; }
-.bad { color: #ff8a8a; }
-.notice { color: #e5b95c; }
+/* As in the report: red only for what cannot be used. */
+.ok { --tone: var(--ok); }
+.note { --tone: var(--note); }
+.warn { --tone: var(--warn); }
+.bad { --tone: var(--bad); }
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.3em;
+  height: 1.3em;
+  border-radius: 50%;
+  background: var(--tone);
+  color: #12161b;
+  font-size: .85em;
+  font-weight: 700;
+  line-height: 1;
+}
+#verdict {
+  border-left: 6px solid var(--tone);
+  border-radius: 8px;
+  background: var(--card);
+  padding: 6px 12px;
+  margin-bottom: 8px;
+}
+.level { color: var(--tone); font-weight: 700; }
+.findings { list-style: none; margin: 4px 0 0; padding: 0; font-size: .95rem; }
+.findings li { position: relative; padding-left: 1.7rem; margin: 2px 0; }
+.findings .icon { position: absolute; left: 0; top: .15em; }
+summary { cursor: pointer; padding: 4px 0; }
+
+/* Whose the image is, always next to it. */
+.p1 { --who: #8fc1ff; }
+.p2 { --who: #cba4f5; }
+.p3 { --who: #5cd0c4; }
+.p4 { --who: #f59ac5; }
+#whose { margin-top: 8px; padding: 4px 10px; font-weight: 700; }
+#whose.alone { display: none; }
+.whose { border-left: 10px solid var(--who, var(--line)); background: var(--card); color: var(--who, var(--text)); border-radius: 8px 8px 0 0; }
 main { max-width: 1100px; margin: 0 auto; padding: 8px; }
 #choice { display: flex; gap: 8px; align-items: center; }
 select { flex: 1; min-width: 0; }
@@ -47,12 +87,14 @@ select, button {
 }
 button { cursor: pointer; }
 button:hover { background: #2a3540; }
+button:disabled { opacity: .45; cursor: default; }
 button[aria-pressed="true"] { background: var(--button); border-color: #8fc1ff; }
 :focus-visible { outline: 3px solid #8fc1ff; outline-offset: 2px; }
 input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 
 #stage {
   position: relative;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -66,11 +108,14 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   cursor: ns-resize;
   user-select: none;
   -webkit-user-select: none;
-  /* One finger goes through the images; two make them larger. */
-  touch-action: pinch-zoom;
+  /* The script does it all: the page itself must not grow under a finger. */
+  touch-action: none;
 }
+#whose:not(.alone) + #stage { margin-top: 0; border-radius: 0 0 8px 8px; }
+#stage.zoomed { cursor: grab; }
+#stage.panning { cursor: grabbing; }
 #stage.measuring { cursor: crosshair; }
-#picture { flex: none; }
+#picture { position: absolute; }
 #picture.absent { visibility: hidden; }
 /* Another one is on its way; the usual wait is not seen. */
 #picture.late { opacity: .35; transition: opacity .1s .25s; }
@@ -78,16 +123,30 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #ruler.drawn { visibility: visible; }
 #ruler line { stroke: #ffe14d; stroke-width: 2; stroke-linecap: round; }
 #ruler .under { stroke: #000; stroke-width: 5; }
-#unreadable { position: absolute; padding: 16px; text-align: center; }
+#unreadable, #loading { position: absolute; padding: 16px; text-align: center; }
+#loading { color: var(--muted); animation: appear 0s .4s both; }
+@keyframes appear { from { visibility: hidden; } }
 
 #slices { display: flex; gap: 8px; align-items: center; }
 #slices button { font-size: 1.5rem; line-height: 1; min-width: 48px; }
 #where { min-width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
 #tools { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0; }
+#view { margin-top: 8px; align-items: center; }
+#zoom-in, #zoom-out { font-size: 1.4rem; line-height: 1; min-width: 48px; }
+#zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.leave, .full .enter { display: none; }
+.full .leave { display: inline; }
 .pair { display: flex; flex: 1 1 220px; gap: 8px; align-items: center; }
 .buttons, #windows { display: flex; flex-wrap: wrap; gap: 8px; }
 #distance { min-height: 1.6em; font-size: 1.2rem; font-weight: 600; color: #ffe14d; }
 .help { color: var(--muted); font-size: .9rem; margin-top: 4px; }
+
+#frame.full { display: flex; flex-direction: column; height: 100%; padding: 8px; background: var(--bg); overflow: auto; }
+.full #stage { flex: 1; height: auto; margin: 0 0 8px; }
+.full #whose.alone { display: block; }
+/* The header is out of sight there. */
+#reminder { display: none; color: var(--muted); font-size: .9rem; }
+.full #reminder { display: block; }
 
 #closed { display: none; max-width: 40em; margin: 15vh auto; padding: 16px; font-size: 1.2rem; }
 .closed #closed { display: block; }

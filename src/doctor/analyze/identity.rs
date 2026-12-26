@@ -25,7 +25,7 @@ pub(super) enum Match {
 
 /// More distinct identities than this are not even kept: by then the answer
 /// is already known.
-const MAX_COMPARED: usize = 200;
+pub(super) const MAX_COMPARED: usize = 200;
 
 fn fold(upper: char) -> char {
     match upper {
@@ -113,6 +113,22 @@ impl Person {
             id: id.and_then(normal_code),
             birth_date: birth_date.and_then(normal_code),
         }
+    }
+
+    /// How many things are known of them.
+    pub(super) fn known(&self) -> usize {
+        [&self.name, &self.id, &self.birth_date]
+            .into_iter()
+            .flatten()
+            .count()
+    }
+
+    /// Whether something is said of both, and is the same.
+    pub(super) fn shares(&self, other: &Self) -> bool {
+        let equal = |a: &Option<String>, b: &Option<String>| differ(a, b) == Some(false);
+        equal(&self.name, &other.name)
+            || equal(&self.id, &other.id)
+            || equal(&self.birth_date, &other.birth_date)
     }
 
     pub(super) fn compare(&self, other: &Self) -> Match {

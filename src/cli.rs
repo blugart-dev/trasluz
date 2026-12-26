@@ -18,6 +18,7 @@ use crate::volume::{
 mod doctor;
 mod messages;
 mod options;
+mod tone;
 
 use messages::{explain, help, said, take_language, with_help};
 use options::{Options, option_value, parse_flag, positive_number, shows_free_text, split_option};

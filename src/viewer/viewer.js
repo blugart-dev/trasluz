@@ -20,6 +20,8 @@
   let chosen = false;     // whether the person chose that range with a button
   let measuring = false;
   let line = null;        // [x1, y1, x2, y2] in pixels of the image
+  let zoom = 1;           // times larger than what shows all of it
+  let center = [0.5, 0.5]; // what is in the middle, as parts of the image
 
   // --- Getting images: one at a time, first the one that is wanted. ---
 
@@ -137,19 +139,103 @@
     fit();
   }
 
-  // As large as it fits, with its proportions inside the patient.
-  function fit() {
-    if (!shown) return;
+  // Its size without zoom: as large as it fits, with its proportions inside
+  // the patient.
+  function whole() {
     const width = shown.width * shown.colMm, height = shown.height * shown.rowMm;
     const scale = Math.min(stage.clientWidth / width, stage.clientHeight / height);
-    canvas.style.width = width * scale + "px";
-    canvas.style.height = height * scale + "px";
+    return [width * scale, height * scale];
+  }
+
+  function fit() {
+    if (!shown) return;
+    const room = [stage.clientWidth, stage.clientHeight];
+    const size = whole().map((side) => side * zoom);
+    // No empty space on a side while there is image left on the other.
+    center = center.map((part, i) => {
+      const half = Math.min(0.5, room[i] / 2 / size[i]);
+      return Math.max(half, Math.min(1 - half, part));
+    });
+    const [left, top] = center.map((part, i) => room[i] / 2 - part * size[i]);
+    Object.assign(canvas.style, {
+      width: size[0] + "px", height: size[1] + "px", left: left + "px", top: top + "px",
+    });
+    const larger = zoom > 1;
+    stage.classList.toggle("zoomed", larger);
+    $("zoom").textContent = "×" + zoom.toLocaleString(html.lang, { maximumFractionDigits: 1 });
+    $("whole").disabled = $("zoom-out").disabled = !larger;
+    $("zoom-in").disabled = zoom >= largest();
     drawLine();
+  }
+
+  // --- Zoom. ---
+
+  // Until each pixel of the image is seen well.
+  function largest() {
+    return Math.max(8, 4 * shown.width / whole()[0]);
+  }
+
+  // What part of the image is under a point of the screen.
+  function under(x, y) {
+    const box = canvas.getBoundingClientRect();
+    return [(x - box.left) / box.width, (y - box.top) / box.height];
+  }
+
+  // Puts that part of the image under that point, this much larger.
+  function place(part, x, y, wanted) {
+    zoom = Math.min(largest(), wanted);
+    // Back by the same steps, give or take the rounding.
+    if (zoom < 1.001) zoom = 1;
+    const around = stage.getBoundingClientRect(), size = whole();
+    const room = [stage.clientWidth, stage.clientHeight];
+    const from = [x - around.left, y - around.top];
+    center = part.map((one, i) => one + (room[i] / 2 - from[i]) / (size[i] * zoom));
+    fit();
+  }
+
+  function zoomAt(x, y, times) {
+    if (shown) place(under(x, y), x, y, zoom * times);
+  }
+
+  function zoomInMiddle(times) {
+    const around = stage.getBoundingClientRect();
+    zoomAt(around.left + stage.clientWidth / 2, around.top + stage.clientHeight / 2, times);
+  }
+
+  function seeWhole() {
+    zoom = 1;
+    fit();
+  }
+
+  $("zoom-in").addEventListener("click", () => zoomInMiddle(1.5));
+  $("zoom-out").addEventListener("click", () => zoomInMiddle(1 / 1.5));
+  $("whole").addEventListener("click", seeWhole);
+  stage.addEventListener("dblclick", (event) => {
+    if (measuring) return;
+    if (zoom > 1) seeWhole();
+    else zoomAt(event.clientX, event.clientY, 2.5);
+  });
+
+  // With the image go whose it is and what is needed to move and measure.
+  const frame = $("frame"), full = $("full");
+  const fill = frame.requestFullscreen || frame.webkitRequestFullscreen;
+  const filling = () => document.fullscreenElement || document.webkitFullscreenElement;
+  full.hidden = !fill;
+  full.addEventListener("click", () => {
+    if (filling()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else Promise.resolve(fill.call(frame)).catch(() => { full.hidden = true; });
+  });
+  for (const change of ["fullscreenchange", "webkitfullscreenchange"]) {
+    document.addEventListener(change, () => {
+      frame.classList.toggle("full", Boolean(filling()));
+      fit();
+    });
   }
 
   function show() {
     const image = kept.get(key(at));
     $("unreadable").hidden = image !== null;
+    $("loading").hidden = true;
     canvas.classList.toggle("absent", !image);
     canvas.classList.remove("late");
     line = null;
@@ -214,8 +300,16 @@
     fetchImages();
   }
 
+  // Which of the windows of a CT is on, if any.
+  function mark(button) {
+    chosen = Boolean(button);
+    for (const one of $("windows").children) {
+      one.setAttribute("aria-pressed", String(one === button));
+    }
+  }
+
   function reset() {
-    chosen = false;
+    mark(null);
     range = shown && { low: shown.low, high: shown.high };
     brightness.value = contrast.value = 0;
     draw();
@@ -232,9 +326,21 @@
     current = null;
     shown = null;
     range = null;
-    chosen = false;
+    line = null;
+    drawLine();
+    mark(null);
     brightness.value = contrast.value = 0;
+    zoom = 1;
+    center = [0.5, 0.5];
     canvas.classList.add("absent");
+    $("unreadable").hidden = true;
+    $("loading").hidden = false;
+    const whose = $("whose"), alone = "alone" in option.dataset;
+    whose.textContent = option.dataset.whose;
+    whose.className = (option.dataset.colour || "whose") + (alone ? " alone" : "");
+    for (const notes of $("notes").children) {
+      notes.hidden = notes.dataset.series !== series.value;
+    }
     history.replaceState(null, "", "#" + series.value);
     const before = remembered();
     // Halfway through the body there is more to see than at its ends.
@@ -258,6 +364,13 @@
   addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.matches("select, #brightness, #contrast")) return;
+    const larger = { "+": 1.5, "=": 1.5, "-": 1 / 1.5, "0": 0 }[event.key];
+    if (larger !== undefined) {
+      event.preventDefault();
+      if (larger) zoomInMiddle(larger);
+      else seeWhole();
+      return;
+    }
     const to = {
       ArrowUp: at - 1, ArrowLeft: at - 1, ArrowDown: at + 1, ArrowRight: at + 1,
       PageUp: at - 10, PageDown: at + 10, Home: 0, End: count - 1,
@@ -267,13 +380,18 @@
     go(to);
   });
 
-  // A wheel gives large steps and a touchpad many small ones.
+  // A wheel gives large steps and a touchpad many small ones. Two fingers on a
+  // touchpad arrive as a wheel with Ctrl.
   let turned = 0;
   stage.addEventListener("wheel", (event) => {
-    if (event.ctrlKey) return; // the browser makes the page larger
     event.preventDefault();
     const unit = event.deltaMode === 0 ? 40 : 1;
     const delta = event.deltaY / unit;
+    if (event.ctrlKey || event.metaKey) {
+      const some = Math.max(-1, Math.min(1, delta));
+      zoomAt(event.clientX, event.clientY, Math.pow(2, -some / 2));
+      return;
+    }
     turned = Math.sign(turned) === Math.sign(delta) ? turned + delta : delta;
     if (Math.abs(delta) >= 1) turned = Math.sign(delta);
     const steps = Math.trunc(turned);
@@ -283,49 +401,94 @@
     }
   }, { passive: false });
 
-  // --- Dragging: to move or to measure. ---
+  // --- Dragging: to measure, to move a large image or to go through them. ---
 
+  const fingers = new Map(); // where each pointer that is down is
   let drag = null;
+  let pinch = null;
 
-  // Where a pointer is, in pixels of the image.
+  // Where a pointer is, in pixels of the image, without leaving what is seen.
   function point(event) {
-    const box = canvas.getBoundingClientRect();
-    const inside = (value, size) => Math.max(0, Math.min(size, value));
-    return [
-      inside((event.clientX - box.left) / box.width, 1) * shown.width,
-      inside((event.clientY - box.top) / box.height, 1) * shown.height,
-    ];
+    const around = stage.getBoundingClientRect();
+    const inside = (value, from, to) => Math.max(from, Math.min(to, value));
+    const [across, down] = under(
+      inside(event.clientX, around.left, around.left + stage.clientWidth),
+      inside(event.clientY, around.top, around.top + stage.clientHeight));
+    return [inside(across, 0, 1) * shown.width, inside(down, 0, 1) * shown.height];
+  }
+
+  // The point between two fingers and how far apart they are.
+  function between() {
+    const [a, b] = [...fingers.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, apart: Math.hypot(a.x - b.x, a.y - b.y) };
   }
 
   stage.addEventListener("pointerdown", (event) => {
-    if (!event.isPrimary || event.button !== 0 || !shown) return;
+    const middle = event.button === 1;
+    if (event.button !== 0 && !middle) return;
     stage.setPointerCapture(event.pointerId);
-    const measure = measuring && shown.measurable && current !== null;
-    drag = { from: at, x: event.clientX, y: event.clientY, measure };
-    if (measure) {
+    fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (fingers.size === 2) {
+      // What the first finger did alone was not wanted.
+      if (drag && drag.what === "go") go(drag.from);
+      if (drag && drag.what === "measure") line = null;
+      drag = null;
+      if (!shown) return;
+      const { x, y, apart } = between();
+      pinch = { part: under(x, y), zoom, apart: Math.max(apart, 1) };
+      drawLine();
+      return;
+    }
+    if (fingers.size > 2) return;
+    const x = event.clientX, y = event.clientY;
+    const measure = measuring && shown && shown.measurable && current !== null;
+    if (measure && !middle) {
       const start = point(event);
       line = [...start, ...start];
+      drag = { what: "measure" };
       drawLine();
+    } else if (zoom > 1 && shown) {
+      drag = { what: "pan", part: under(x, y) };
+      stage.classList.add("panning");
+    } else if (!middle) {
+      drag = { what: "go", from: at, x, y };
     }
   });
 
   stage.addEventListener("pointermove", (event) => {
-    if (!drag || !event.isPrimary) return;
-    if (drag.measure) {
+    if (!fingers.has(event.pointerId)) return;
+    const x = event.clientX, y = event.clientY;
+    fingers.set(event.pointerId, { x, y });
+    if (!shown && !(drag && drag.what === "go")) return;
+    if (pinch && fingers.size === 2) {
+      const now = between();
+      place(pinch.part, now.x, now.y, pinch.zoom * now.apart / pinch.apart);
+    } else if (drag && drag.what === "measure") {
       if (!line) return;
       line = [line[0], line[1], ...point(event)];
       drawLine();
-      return;
+    } else if (drag && drag.what === "pan") {
+      place(drag.part, x, y, zoom);
+    } else if (drag) {
+      // Up or left is forward, as when a page is pushed away.
+      const moved = drag.x - x + drag.y - y;
+      const each = Math.max(4, Math.min(24, stage.clientHeight / count));
+      go(drag.from + Math.trunc(moved / each));
     }
-    // Up or left is forward, as when a page is pushed away.
-    const moved = drag.x - event.clientX + drag.y - event.clientY;
-    const each = Math.max(4, Math.min(24, stage.clientHeight / count));
-    go(drag.from + Math.trunc(moved / each));
   });
 
-  const drop = () => { drag = null; };
+  // The finger that stays after two does nothing until it is lifted too.
+  const drop = (event) => {
+    fingers.delete(event.pointerId);
+    drag = pinch = null;
+    stage.classList.remove("panning");
+  };
   stage.addEventListener("pointerup", drop);
   stage.addEventListener("pointercancel", drop);
+  // Some browsers scroll the page with the middle button.
+  stage.addEventListener("mousedown", (event) => {
+    if (event.button === 1) event.preventDefault();
+  });
 
   // --- Measuring. ---
 
@@ -379,7 +542,7 @@
   $("reset").addEventListener("click", reset);
   for (const button of $("windows").children) {
     button.addEventListener("click", () => {
-      chosen = true;
+      mark(button);
       range = { low: Number(button.dataset.low), high: Number(button.dataset.high) };
       brightness.value = contrast.value = 0;
       draw();

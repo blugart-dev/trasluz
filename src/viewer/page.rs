@@ -3,62 +3,150 @@
 
 use std::fmt::Write;
 
-use crate::doctor::{Album, DoctorReport, Language, SeriesReport, Status, StudyReport, esc, tone};
+use crate::doctor::{
+    Album, DoctorReport, Language, SeriesReport, Severity, Status, colour, esc, findings, icon,
+    number, reasons, title, tone,
+};
 
-/// The series of a study that have something to show, numbered as in the
-/// report.
-fn options(out: &mut String, study: &StudyReport, albums: &[Album], lang: Language) {
-    let number = |series: &SeriesReport| -> Option<usize> {
-        series.series_id.strip_prefix("series-")?.parse().ok()
-    };
-    for series in &study.series {
-        let Some(number) = number(series) else {
-            continue;
-        };
-        let Some(album) = albums.get(number - 1).filter(|a| !a.slices.is_empty()) else {
+/// Reasons of the verdict in sight; the rest is one click away.
+const REASONS_SHOWN: usize = 3;
+
+/// Some series of one study and one patient that have something to show,
+/// numbered as in the report. `title` says whose they are.
+fn options(
+    report: &DoctorReport,
+    series: &[SeriesReport],
+    albums: &[Album],
+    lang: Language,
+    title: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    for series in series {
+        let number = number(series);
+        let place = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        let Some(album) = place
+            .and_then(|place| albums.get(place))
+            .filter(|album| !album.slices.is_empty())
+        else {
             continue;
         };
         let count = album.slices.len();
         let images = lang.count(&lang.texts().words.images, count);
-        let mut name = format!(
-            "{number}. {} · {} · {images}",
-            series.plain_name, series.role
-        );
+        let short = format!("{number}. {}", series.plain_name);
+        let mut name = format!("{short} · {} · {images}", series.role);
+        let mut marks = String::new();
+        // Said here too: of a closed list, only this is seen.
+        if let Some(patient) = series.patient.and_then(|n| report.patients.get(n - 1)) {
+            name = format!("{} · {name}", patient.label);
+            marks = format!(
+                " data-patient=\"{}\" data-colour=\"{}\"",
+                patient.number,
+                colour(patient.number)
+            );
+        }
         if let Some(description) = &series.description {
             name.push_str(&format!(" · {description}"));
+        }
+        let whose = match title {
+            Some(title) => format!("{title} · {short}"),
+            None => short,
+        };
+        if title.is_none() {
+            marks.push_str(" data-alone");
         }
         // Writing to a String cannot fail.
         let _ = write!(
             out,
-            "<option value=\"{number}\" data-count=\"{count}\"{}{}>{}</option>",
+            "<option value=\"{number}\" data-count=\"{count}\"{}{}{marks} data-whose=\"{}\">{}</option>",
             if album.alike { " data-alike" } else { "" },
             if album.ct { " data-ct" } else { "" },
+            esc(&whose),
             esc(&name)
         );
     }
+    out
+}
+
+/// The series by study and patient.
+fn choices(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
+    let mut out = String::new();
+    for (index, study) in report.studies.iter().enumerate() {
+        for series in study.series.chunk_by(|a, b| a.patient == b.patient) {
+            if report.studies.len() < 2 && report.patients.is_empty() {
+                out.push_str(&options(report, series, albums, lang, None));
+                continue;
+            }
+            let title = title(report, lang, index, series);
+            let inside = options(report, series, albums, lang, Some(&title));
+            if !inside.is_empty() {
+                let title = esc(&title);
+                let _ = write!(out, "<optgroup label=\"{title}\">{inside}</optgroup>");
+            }
+        }
+    }
+    out
+}
+
+/// How good the copy is, and why, before the images.
+fn verdict(report: &DoctorReport, lang: Language) -> String {
+    let (class, sign) = tone(report.verdict_code);
+    let mut out = format!(
+        "<section id=\"verdict\" class=\"{class}\"><p class=\"level\">{}{}</p>",
+        icon(sign),
+        esc(&report.verdict_level)
+    );
+    let severity = match report.verdict_code {
+        Status::Problem | Status::Unusable => Severity::Defect,
+        _ => Severity::Notice,
+    };
+    let lines = reasons(report, lang);
+    let (shown, rest) = lines.split_at(REASONS_SHOWN.min(lines.len()));
+    let list = |lines: &[_]| {
+        let line = |line: &crate::doctor::Line| (severity, line.status, line.text.clone());
+        let lines: Vec<_> = lines.iter().map(line).collect();
+        findings(lines.iter().map(|(a, b, text)| (*a, *b, text.as_str())))
+    };
+    if !shown.is_empty() {
+        out.push_str(&list(shown));
+    }
+    if !rest.is_empty() {
+        let more = (lang.texts().page.and_more)(&lang.integer(rest.len()));
+        let _ = write!(
+            out,
+            "<details><summary>{}</summary>{}</details>",
+            esc(&more),
+            list(rest)
+        );
+    }
+    out.push_str("</section>");
+    out
+}
+
+/// What is known of each series, for when it is chosen.
+fn notes(report: &DoctorReport) -> String {
+    let mut out = String::new();
+    for series in report.studies.iter().flat_map(|study| &study.series) {
+        let issues = series.issues.iter();
+        let mut issues = issues
+            .filter(|issue| issue.severity > Severity::Info)
+            .map(|issue| (issue.severity, series.status_code, issue.message.as_str()))
+            .peekable();
+        if issues.peek().is_some() {
+            let _ = write!(
+                out,
+                "<div data-series=\"{}\" hidden>{}</div>",
+                number(series),
+                findings(issues)
+            );
+        }
+    }
+    out
 }
 
 /// The page starts with the series of its `#number`, or with the first.
 pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
     let texts = lang.texts();
     let viewer = &texts.viewer;
-    let mut series = String::new();
-    for (index, study) in report.studies.iter().enumerate() {
-        if report.studies.len() > 1 {
-            let title = (texts.words.study)(&(index + 1).to_string());
-            let _ = write!(series, "<optgroup label=\"{}\">", esc(&title));
-            options(&mut series, study, albums, lang);
-            series.push_str("</optgroup>");
-        } else {
-            options(&mut series, study, albums, lang);
-        }
-    }
-    // What is wrong with the copy must be seen here too.
-    let (class, icon) = tone(report.verdict_code);
-    let verdict = match report.verdict_code {
-        Status::Ok => String::new(),
-        _ => format!("{icon} {}", report.verdict_level),
-    };
     let button = |id: &str, text: &str| {
         format!("<button type=\"button\" id=\"{id}\">{}</button>", esc(text))
     };
@@ -76,7 +164,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
     };
     let window = |low: i32, high: i32, text: &str| {
         format!(
-            "<button type=\"button\" data-low=\"{low}\" data-high=\"{high}\">{}</button>",
+            "<button type=\"button\" aria-pressed=\"false\" data-low=\"{low}\" data-high=\"{high}\">{}</button>",
             esc(text)
         )
     };
@@ -95,24 +183,33 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <body>
 <header>
 <p id=\"caveat\"><strong>{not_a_device}.</strong> {not_for_diagnosis}</p>
-<p id=\"links\"><span class=\"{class}\">{verdict}</span> <a href=\"report\">{to_report}</a> {close}</p>
+<p id=\"links\"><a href=\"report\">{to_report}</a> {close}</p>
 </header>
 <p id=\"closed\" role=\"status\">{closed}</p>
 <main>
+{verdict}
 <p id=\"choice\"><label for=\"series\">{series_label}</label> <select id=\"series\">{series}</select></p>
+<div id=\"frame\">
+<p id=\"whose\" class=\"whose\"></p>
 <div id=\"stage\">
 <canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
 <svg id=\"ruler\" aria-hidden=\"true\"><line class=\"under\"/><line/></svg>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
+<p id=\"loading\" role=\"status\">{loading}</p>
 </div>
 <div id=\"slices\">{previous}<input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\">{next}<output id=\"where\" for=\"slice\"></output></div>
+<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
 <div id=\"tools\">
 <div class=\"pair\">{brightness}</div>
 <div class=\"pair\">{contrast}</div>
 <div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}</span>{reset}{measure}</div>
 </div>
 <p id=\"distance\" role=\"status\"></p>
+<p id=\"reminder\">{not_a_device}</p>
+</div>
+<div id=\"notes\">{notes}</div>
 <p class=\"help\">{how_to_move}</p>
+<p class=\"help\">{how_to_zoom}</p>
 <p class=\"help\" id=\"how-to-measure\" hidden>{how_to_measure}</p>
 <p class=\"help\" id=\"cannot-measure\" hidden>{cannot_measure}</p>
 </main>
@@ -123,13 +220,22 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         title = esc(viewer.title),
         not_a_device = esc(texts.limits.not_a_device),
         not_for_diagnosis = esc(viewer.not_for_diagnosis),
-        verdict = esc(&verdict),
+        verdict = verdict(report, lang),
+        series = choices(report, albums, lang),
+        notes = notes(report),
         to_report = esc(viewer.report),
         close = button("close", viewer.close),
         closed = esc(viewer.closed),
         series_label = esc(viewer.series),
         image = esc(viewer.image),
         cannot_show = esc(viewer.cannot_show),
+        loading = esc(viewer.loading),
+        zoom_out = arrow("zoom-out", "−", viewer.zoom_out),
+        zoom_in = arrow("zoom-in", "+", viewer.zoom_in),
+        whole = button("whole", viewer.whole),
+        full_screen = esc(viewer.full_screen),
+        leave_full_screen = esc(viewer.leave_full_screen),
+        how_to_zoom = esc(viewer.how_to_zoom),
         previous = arrow("previous", "‹", viewer.previous),
         next = arrow("next", "›", viewer.next),
         brightness = slider("brightness", viewer.brightness),

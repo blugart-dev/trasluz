@@ -9,6 +9,7 @@ use crate::doctor::{Album, Issue, Language, Privacy, SeriesReport, Severity, Sta
 use crate::i18n::Plural;
 
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
+use super::identity::Person;
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
@@ -103,9 +104,18 @@ pub(super) struct SeriesDraft {
     pub(super) image_types: BTreeSet<String>,
     pub(super) parsed: Vec<ParsedImage>,
     pub(super) failed: Vec<FailedRecord>,
+    /// Whose its images are.
+    pub(super) people: BTreeSet<Person>,
 }
 
 impl SeriesDraft {
+    /// Where it begins in the copy.
+    pub(super) fn first_file(&self) -> usize {
+        let parsed = self.parsed.iter().map(|parsed| parsed.file_index);
+        let failed = self.failed.iter().map(|record| record.file_index);
+        parsed.chain(failed).min().unwrap_or(usize::MAX)
+    }
+
     pub(super) fn describe(
         &mut self,
         modality: Option<&str>,
@@ -527,6 +537,7 @@ fn build_report(
         // Numbered once all series are known and sorted.
         series_id: String::new(),
         study_id: String::new(),
+        patient: None,
         uid: privacy.uid(
             stack
                 .volume

@@ -69,6 +69,17 @@ pub(crate) struct Words {
     pub(crate) missing_file: With1,
     pub(crate) unlisted_image: With1,
     pub(crate) study: With1,
+    /// Who the images belong to: a number, never a name. `patient_inside` goes
+    /// in the middle of a sentence.
+    pub(crate) patient: With1,
+    pub(crate) patient_inside: With1,
+    /// The patient and another one with a smaller number.
+    pub(crate) maybe_same_patient: With2,
+    pub(crate) patient_not_stated: Text,
+    pub(crate) several_patients: Text,
+    pub(crate) series_number: With1,
+    /// With a list such as "2-5, 8".
+    pub(crate) numbers: With1,
     /// A compression.
     pub(crate) unknown: Text,
     pub(crate) folder: Text,
@@ -378,8 +389,12 @@ pub(crate) struct Advice {
 }
 
 pub(crate) struct Viewing {
-    pub(crate) only_a_sample: Text,
+    /// With this program, which goes first.
+    pub(crate) here: Text,
+    /// The reason to name other programs for looking at the images.
+    pub(crate) not_all: Text,
     pub(crate) own_viewer: Text,
+    pub(crate) own_viewer_3d: Text,
     pub(crate) free_viewers: Text,
     pub(crate) three_d_one: Text,
     pub(crate) three_d_several: Text,
@@ -399,6 +414,14 @@ pub(crate) struct ViewerTexts {
     pub(crate) previous: Text,
     pub(crate) next: Text,
     pub(crate) how_to_move: Text,
+    pub(crate) zoom_in: Text,
+    pub(crate) zoom_out: Text,
+    /// Back to the size that shows all of it.
+    pub(crate) whole: Text,
+    pub(crate) full_screen: Text,
+    pub(crate) leave_full_screen: Text,
+    pub(crate) loading: Text,
+    pub(crate) how_to_zoom: Text,
     pub(crate) brightness: Text,
     pub(crate) contrast: Text,
     /// Brightness and contrast, back as they were.
@@ -491,6 +514,9 @@ pub(crate) struct Console {
     /// Shown by a double click, under the tagline.
     pub(crate) intro: Text,
     pub(crate) another: Text,
+    /// The first time that nothing is given, and when it happens again.
+    pub(crate) nothing_received: Text,
+    pub(crate) goodbye: Text,
     pub(crate) press_to_close: Text,
     pub(crate) several_things: Text,
     /// Names of the folder of reports and of each report in it.

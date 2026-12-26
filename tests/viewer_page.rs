@@ -46,6 +46,14 @@ fn study() -> TempDir {
     let aspect = explicit_elem((0x0028, 0x0034), "IS", b"2\\1");
     ultrasound.extra.push(aspect);
     dir.write("US", &ultrasound.bytes());
+    for slice in 0..3 {
+        let mut other = image("3", slice);
+        other.modality = "MR".to_string();
+        other.extra_elements.clear();
+        let kind = "ORIGINAL\\PRIMARY";
+        tag_study_and_identity(&mut other, "1.2.3.951", kind, "SOMEONE^ELSE", "ID2");
+        dir.write(&format!("Z{slice}"), &image_bytes(&other));
+    }
     dir
 }
 
@@ -67,7 +75,7 @@ fn the_page_does_what_it_says() {
     }
     let dir = study();
     let open = Open::new(dir.path(), Language::Es);
-    assert_eq!(open.series().len(), 4);
+    assert_eq!(open.series().len(), 5);
     let output = node(&here, &open.address).unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
     let errors = String::from_utf8_lossy(&output.stderr);

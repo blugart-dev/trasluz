@@ -147,6 +147,82 @@ fn a_double_click_explains_what_to_do_and_accepts_a_dropped_path() {
     assert_eq!(files_under(home.path()).len(), 1);
 }
 
+/// Someone who presses Enter to see what happens is not told to write
+/// commands.
+#[test]
+fn enter_with_nothing_repeats_what_to_do_and_then_closes() {
+    let home = TempDir::new("hand-enter");
+    for (lang, again, bye) in [
+        ("en", "Nothing has arrived. Drag the folder", "Goodbye"),
+        (
+            "es",
+            "No ha llegado nada. Arrastre la carpeta",
+            "Hasta otra",
+        ),
+        (
+            "fr",
+            "Rien n'est arrivé. Faites glisser le dossier",
+            "Au revoir",
+        ),
+        (
+            "de",
+            "Es ist nichts angekommen. Ziehen Sie den Ordner",
+            "Auf Wiedersehen",
+        ),
+        ("pt", "Não chegou nada. Arraste a pasta", "Até logo"),
+        (
+            "it",
+            "Non è arrivato nulla. Trascini la cartella",
+            "Arrivederci",
+        ),
+    ] {
+        let lang = format!("--lang={lang}");
+        // Not even once, once, and twice with more after it.
+        for (typed, repeated, closes) in [("", 1, false), ("\n", 1, false), ("\r\n \n\n", 1, true)]
+        {
+            let (output, said) = run(&home, &[&lang], typed);
+            // A program that starts it and gives nothing has to notice.
+            let someone = !typed.is_empty();
+            assert_eq!(output.status.success(), someone, "{lang} {typed:?}: {said}");
+            assert_eq!(
+                said.matches(again).count(),
+                repeated,
+                "{lang} {typed:?}: {said}"
+            );
+            assert_eq!(said.contains(bye), closes, "{lang} {typed:?}: {said}");
+            assert!(!said.contains("trasluz doctor"), "{lang}: {said}");
+        }
+    }
+    // Only when they follow each other: after a copy, it starts again.
+    let (_, said) = run(&home, &[], "\nC:\\no\\existe\n\n");
+    assert_eq!(said.matches("No ha llegado nada").count(), 2, "{said}");
+    assert!(!said.contains("Hasta otra"), "{said}");
+    assert!(files_under(home.path()).is_empty());
+}
+
+/// The window says what is wrong, not only that something is.
+#[test]
+fn the_window_says_why() {
+    let (media, home) = (TempDir::new("hand-why"), TempDir::new("hand-why-home"));
+    study(&media);
+    let folder = media.path().join("mi estudio");
+    let folder = folder.to_str().unwrap();
+    let (_, said) = run(&home, &[folder], "");
+    let good = if cfg!(windows) { "√ " } else { "✔ " };
+    assert!(said.contains(&format!("\n{good}Completo hasta")), "{said}");
+    // Without a console there are no colours.
+    assert!(!said.contains('\x1b'), "{said}");
+
+    let cut = media.path().join("mi estudio/IM1");
+    let bytes = std::fs::read(&cut).unwrap();
+    std::fs::write(&cut, &bytes[..bytes.len() - 9]).unwrap();
+    let (_, said) = run(&home, &[folder], "");
+    assert!(said.contains("\n! Se puede usar, con problemas"), "{said}");
+    assert!(said.contains("1 imagen está cortada"), "{said}");
+    // The fine print is in the report.
+    assert!(!said.contains("suma de comprobación"), "{said}");
+}
+
 #[test]
 fn mistakes_are_explained_in_the_chosen_language() {
     let home = TempDir::new("hand-wrong");
