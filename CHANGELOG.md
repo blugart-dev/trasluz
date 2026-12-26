@@ -22,7 +22,7 @@ with `0.`, anything may change from one to the next.
 - A copy with only segmentations, doses, plans or reports is `unchecked`, not
   `unusable`, and no text to ask for another one is offered.
 - A black band across a slice, where the slices next to it have content, is lost data
-  wherever it is.
+  also in the middle, and at the top from a fifth of the image.
 - The viewer has what a professional looks for first: the description of the series
   and the date of the study, the sides of the patient at the edges of the image, the
   width and level of the window as numbers (typed, or with the right button of the
