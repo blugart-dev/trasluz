@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::tags::{
     ByteOrder, DECODE_MEMORY_ENV_VARS, DEFAULT_DECODE_MEMORY_BUDGET_BYTES, MAX_TEXT_VALUES,
     TAG_META_TS_UID, Tag, UNDEFINED_LENGTH,
@@ -332,19 +334,15 @@ pub(super) fn decode_u32_list(
     value: &[u8],
     name: &str,
     order: ByteOrder,
-) -> Result<Vec<u32>, Error> {
+) -> Result<Arc<[u32]>, Error> {
     if !value.len().is_multiple_of(4) {
         return Err(parse_error(format!(
             "{name} length {} is not a multiple of 4",
             value.len()
         )));
     }
-    let mut values = Vec::with_capacity(value.len() / 4);
     let (chunks, _) = value.as_chunks::<4>();
-    for chunk in chunks {
-        values.push(order.u32([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
-    Ok(values)
+    Ok(chunks.iter().map(|chunk| order.u32(*chunk)).collect())
 }
 
 pub(super) fn decode_single_u32(value: &[u8], name: &str, order: ByteOrder) -> Result<u32, Error> {

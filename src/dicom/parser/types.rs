@@ -210,7 +210,7 @@ pub struct FrameMetadata {
     pub rescale_intercept: f64,
     pub window_center: Option<f64>,
     pub window_width: Option<f64>,
-    pub dimension_index_values: Vec<u32>,
+    pub dimension_index_values: Arc<[u32]>,
     pub stack_id: Option<Arc<str>>,
     pub in_stack_position: Option<u32>,
     pub temporal_position_index: Option<u32>,
@@ -244,7 +244,7 @@ impl FrameMetadata {
         ]
     }
 
-    /// Its memory, without the texts that it shares with the `previous` one.
+    /// Its memory, without what it shares with the `previous` one.
     fn memory_beside(&self, previous: Option<&Self>) -> usize {
         let is_shared = |text: &Arc<str>| {
             let others = previous.map(Self::texts).into_iter().flatten().flatten();
@@ -259,8 +259,13 @@ impl FrameMetadata {
         let lists = [&self.frame_type, &self.image_type];
         let own_texts = texts.filter(|text| !is_shared(text)).map(|text| text.len());
         let own_lists = lists.into_iter().filter(|list| !is_shared_list(list));
+        let numbers = &self.dimension_index_values;
+        let own_numbers = match previous {
+            Some(other) if Arc::ptr_eq(numbers, &other.dimension_index_values) => 0,
+            _ => size_of_val(&numbers[..]),
+        };
         size_of::<Self>()
-            + size_of_val(self.dimension_index_values.as_slice())
+            + own_numbers
             + own_texts.sum::<usize>()
             + own_lists
                 .flat_map(|list| list.iter())
@@ -490,7 +495,7 @@ pub(super) struct FunctionalGroup {
     pub(super) slice_thickness: Option<f64>,
     pub(super) window_center: Option<f64>,
     pub(super) window_width: Option<f64>,
-    pub(super) dimension_index_values: Option<Vec<u32>>,
+    pub(super) dimension_index_values: Option<Arc<[u32]>>,
     pub(super) stack_id: Option<Arc<str>>,
     pub(super) in_stack_position: Option<u32>,
     pub(super) temporal_position_index: Option<u32>,

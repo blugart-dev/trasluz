@@ -300,18 +300,13 @@ pub(super) fn functional_group_heap_bytes(fg: &FunctionalGroup) -> usize {
             .map_or(0, |values| values.len() * 4 + 24)
 }
 
-pub(super) fn raw_metadata_heap_bytes(fields: &RawFields, number_of_frames: usize) -> usize {
+pub(super) fn raw_metadata_heap_bytes(fields: &RawFields) -> usize {
     let mut bytes = std::mem::size_of::<FunctionalGroup>()
         .saturating_mul(fields.per_frame_functional_groups.len() + 2)
         .saturating_add(functional_group_heap_bytes(&fields.top_descriptors));
     if let Some(shared) = &fields.shared_functional_groups {
         bytes = bytes.saturating_add(functional_group_heap_bytes(shared));
     }
-    let shared_dimension_values = fields
-        .shared_functional_groups
-        .as_ref()
-        .and_then(|fg| fg.dimension_index_values.as_ref())
-        .map_or(0, Vec::len);
     for frame in &fields.per_frame_functional_groups {
         bytes = bytes.saturating_add(functional_group_heap_bytes(frame));
     }
@@ -329,20 +324,6 @@ pub(super) fn raw_metadata_heap_bytes(fields: &RawFields, number_of_frames: usiz
                 .map_or(0, |uid| uid.len() + 32),
         );
     }
-    // Resolved per-frame metadata clones dimension values into each frame, and
-    // the shared sequence values are cloned into each frame before resolution.
-    let cloned_dimension_values = fields
-        .per_frame_functional_groups
-        .iter()
-        .map(|frame| {
-            frame
-                .dimension_index_values
-                .as_ref()
-                .map_or(shared_dimension_values, Vec::len)
-        })
-        .sum::<usize>()
-        .max(shared_dimension_values.saturating_mul(number_of_frames));
-    bytes = bytes.saturating_add(cloned_dimension_values.saturating_mul(4 * 2));
     bytes
         .saturating_add(fields.series_uid.as_deref().map_or(0, |v| v.len() + 32))
         .saturating_add(fields.modality.as_deref().map_or(0, |v| v.len() + 32))

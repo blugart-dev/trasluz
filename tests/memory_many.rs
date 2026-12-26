@@ -100,6 +100,26 @@ fn plain_files_of_many_frames_wait_for_each_other() {
     }
 }
 
+/// What a file says once for all its frames is not copied into each of them.
+#[test]
+fn a_long_list_for_all_the_frames_is_kept_once() {
+    let _alone = alone();
+    let list = explicit_elem((0x0020, 0x9157), "UL", &[1; 4000]);
+    let groups = sequence_explicit((0x0020, 0x9111), &[item_defined(&list)], true);
+    let shared = sequence_explicit((0x5200, 0x9229), &[item_defined(&groups)], true);
+    for (name, said) in [("shared", &shared), ("top level", &list)] {
+        let dir = TempDir::new("many-frames-list");
+        let meta = file_meta(TS_EXPLICIT_LE).len();
+        for number in 0..4 {
+            let mut file = many_frames(number, Some(&[]));
+            file.splice(meta..meta, said.iter().copied());
+            dir.write(&format!("IM{number}"), &file);
+        }
+        let report = within(420 * MB, name, || check(dir.path()));
+        assert!(report.summary.open_image_count >= 65_534, "{name}");
+    }
+}
+
 /// Says who it is, in texts as long as they may be, and is cut.
 fn broken_file(number: usize, study: &str) -> Vec<u8> {
     let long = |letter: &str| format!("{number:06}{}", letter.repeat(1018)).into_bytes();

@@ -17,7 +17,7 @@ pub(super) fn fallback_metadata(image: &DicomImage) -> FrameMetadata {
         rescale_intercept: image.rescale_intercept,
         window_center: image.window_center,
         window_width: image.window_width,
-        dimension_index_values: Vec::new(),
+        dimension_index_values: Default::default(),
         stack_id: None,
         in_stack_position: None,
         temporal_position_index: None,

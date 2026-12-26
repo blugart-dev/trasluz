@@ -395,7 +395,7 @@ pub(super) fn validate_image_fields(
         .checked_mul(std::mem::size_of::<FrameMetadata>())
         .and_then(|bytes| bytes.checked_mul(2))
         .ok_or_else(|| parse_error("frame metadata memory requirement overflow"))?;
-    let extra_metadata_bytes = raw_metadata_heap_bytes(&fields, number_of_frames);
+    let extra_metadata_bytes = raw_metadata_heap_bytes(&fields);
     let required_bytes = sample_bytes
         .checked_add(metadata_bytes)
         .and_then(|bytes| bytes.checked_add(extra_metadata_bytes))
