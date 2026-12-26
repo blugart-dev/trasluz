@@ -815,7 +815,7 @@ fn typical_gap_sets_nominal_spacing_and_warnings_are_aggregated() {
     );
     let warning = volume.warnings[0].to_lowercase();
     assert!(
-        warning.contains("non-uniform") && warning.contains("3.27"),
+        warning.contains("varies slightly") && warning.contains("3.27"),
         "warning: {}",
         volume.warnings[0]
     );

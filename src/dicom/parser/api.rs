@@ -284,6 +284,28 @@ pub(crate) fn read_frames(
     Ok(image)
 }
 
+/// Digests of the values of the pixels of every frame, which do not depend on
+/// how they are stored. Those of a `DicomImage` do.
+pub(crate) fn decoded_digests(data: &[u8], reading: Reading) -> Result<Vec<Option<u128>>, Error> {
+    let image = read_frames(data, &[], reading, |_, _, _| Ok(()))?;
+    let params = [
+        image.rows as u64,
+        image.cols as u64,
+        u64::from(image.is_color()),
+        u64::from(image.pixel_representation),
+    ];
+    let all: Vec<usize> = (0..image.number_of_frames).collect();
+    let mut digests = Vec::with_capacity(all.len());
+    read_frames(data, &all, reading, |_, _, samples| {
+        let bytes: Vec<u8> = samples?.into_iter().flat_map(u16::to_le_bytes).collect();
+        let mut digest = Digest::new(&params);
+        digest.add(&bytes);
+        digests.push(Some(digest.value()));
+        Ok(())
+    })?;
+    Ok(digests)
+}
+
 /// Gives each stored frame of `requested`, in increasing order, to `emit`.
 fn decode_stored_frames(
     validated: &ValidatedImage,

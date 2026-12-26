@@ -27,6 +27,9 @@ into focused modules.
   - `sequences.rs` and `functional_groups.rs` parse/skip sequences, functional
     groups, and dimension index items.
   - `mosaic.rs` detects and unpacks Siemens mosaics.
+  - `palette.rs` reads the colours of images that store them in a table.
+  - `details.rs` reads what is only needed to put a value next to a pixel or to
+    tell copies apart: dates, units, the dose of a PET, the regions of an ultrasound.
   - `metadata.rs` resolves frame metadata, non-image checks, warnings, and
     pixel digests.
   - `validate.rs` validates image fields, pixel layouts, geometry requirements,
@@ -78,7 +81,9 @@ into focused modules.
 - `src/volume/candidates.rs` expands classic and enhanced images into slice
   candidates and extracts grouping features.
 - `src/volume/grouping.rs` decides whether candidates form one volume or must
-  be split, including temporal ordering and exact-duplicate pruning.
+  be split, including temporal ordering.
+- `src/volume/copies.rs` finds the same image in several files, also when one is
+  compressed or has its positions rounded.
 - `src/volume/color.rs` groups and orders color images, with or without a
   position in the body.
 - `src/volume/assemble.rs` validates a group, builds a `Volume`, enforces the

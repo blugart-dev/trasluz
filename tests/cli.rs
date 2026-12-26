@@ -3,7 +3,7 @@ mod common;
 use std::io::Cursor;
 use std::path::Path;
 
-use common::cli::{dir_arg, trasluz, trasluz_with_env};
+use common::cli::{dir_arg, trasluz, trasluz_with_env, was_done};
 use common::jpeg::{LosslessJpegSpec, encode_lossless_jpeg, jpeg_dicom_file};
 use common::*;
 use serde_json::{Value, json};
@@ -222,7 +222,7 @@ fn series_empty_directory_is_valid_empty_list() {
     let dir = TempDir::new("cli_empty");
     let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1092,7 +1092,7 @@ fn series_all_unusable_reports_skipped_json() {
 
     let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1126,7 +1126,7 @@ fn series_reports_unsupported_transfer_syntax_as_skipped() {
 
     let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1172,7 +1172,7 @@ fn series_with_unusable_member_file_is_skipped_as_incomplete() {
 
     let output = trasluz(&[s("series"), dir_arg(dir.path())]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1853,7 +1853,7 @@ fn cli_skips_palette_color_and_modality_lut_with_clear_reasons() {
     dir.write("modality_lut.dcm", &image_bytes(&lut));
 
     let output = trasluz(&[s("series"), dir_arg(dir.path())]);
-    assert!(output.status.success());
+    assert!(was_done(&output));
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("JSON");
     assert_eq!(parsed["series"], json!([]));
     let skipped = parsed["skipped"].as_array().expect("skipped");

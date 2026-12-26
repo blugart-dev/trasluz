@@ -4,14 +4,28 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use crate::dicom::{DicomImage, extract_series_uid, parse_dicom, parse_dicom_metadata};
+use crate::dicom::{
+    DicomImage, Reading, decoded_digests, extract_series_uid, parse_dicom, parse_dicom_metadata,
+};
 use crate::error::{Error, SeriesProblem};
 use crate::limits::{KeptTally, shortened};
 
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
+use super::copies::possible_copies;
 use super::selected::{SelectedSeries, SliceSource};
 use super::{DirectoryScan, MAX_DICOM_FILE_BYTES, SkippedEntry, Volume};
+
+/// Which files of a folder are looked at, and which ones make a series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    /// Those in the folder itself.
+    Flat,
+    /// Also those in the folders inside, each folder on its own.
+    PerFolder,
+    /// The same, together: discs spread a series over several folders.
+    Everywhere,
+}
 
 pub(super) struct ScannedFile {
     path: PathBuf,
@@ -241,13 +255,34 @@ pub(super) fn is_link_like_metadata(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink() || reparse_point
 }
 
+/// Name of a file from the folder that is looked at, the same on any system.
+fn relative_name(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub(super) fn collect_recursive_entries(
     root: &Path,
     current: &Path,
     paths: &mut Vec<(PathBuf, String)>,
     non_file_skips: &mut Vec<(String, String)>,
 ) -> Result<(), Error> {
-    let entries = fs::read_dir(current).map_err(|err| Error::Io(err).with_path(current))?;
+    let entries = match fs::read_dir(current) {
+        Ok(entries) => entries,
+        Err(err) if current == root => return Err(Error::Io(err).with_path(current)),
+        // Discs have folders of the system that nobody else can open.
+        Err(err) => {
+            non_file_skips.push((
+                relative_name(root, current),
+                format!("the folder could not be read: {err}"),
+            ));
+            return Ok(());
+        }
+    };
     let mut items: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| Error::Io(err).with_path(current))?;
@@ -257,13 +292,7 @@ pub(super) fn collect_recursive_entries(
     }
     items.sort_by(|a, b| a.0.cmp(&b.0));
     for (_, path) in items {
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+        let relative = relative_name(root, &path);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(err) => {
@@ -296,22 +325,26 @@ pub(super) fn collect_directory_files(
     dir: &Path,
     metadata_only: bool,
 ) -> Result<ParsedDirectoryFiles, Error> {
-    collect_directory_files_mode(dir, metadata_only, false)
+    collect_directory_files_mode(dir, metadata_only, Scope::Flat)
 }
 
 pub(super) fn collect_directory_files_mode(
     dir: &Path,
     metadata_only: bool,
-    recursive: bool,
+    scope: Scope,
 ) -> Result<ParsedDirectoryFiles, Error> {
     let kept = KeptTally::new();
-    if recursive {
+    if scope != Scope::Flat {
         let mut paths: Vec<(PathBuf, String)> = Vec::new();
         let mut non_file_skips: Vec<(String, String)> = Vec::new();
         collect_recursive_entries(dir, dir, &mut paths, &mut non_file_skips)?;
         paths.sort_by(|a, b| a.1.cmp(&b.1));
         let outcomes = parallel_map(&paths, |(path, name)| {
-            process_directory_file_as(path, name.clone(), metadata_only, &kept)
+            let mut outcome = process_directory_file_as(path, name.clone(), metadata_only, &kept);
+            if scope == Scope::Everywhere {
+                outcome.directory = dir.to_path_buf();
+            }
+            outcome
         });
         return finish_directory_files(outcomes, non_file_skips);
     }
@@ -420,7 +453,22 @@ pub(super) fn scan_directory_with_mode(
     dir: &Path,
     metadata_only: bool,
 ) -> Result<DirectoryScan, Error> {
-    scan_directory_with_mode_options(dir, metadata_only, false)
+    scan_directory_with_mode_options(dir, metadata_only, Scope::Flat)
+}
+
+/// Reads the pixels of the images that may be copies of others, so that they
+/// can be told.
+pub(super) fn compare_copies(paths: &[PathBuf], images: &mut [DicomImage]) {
+    let wanted = possible_copies(images.iter());
+    let digests = parallel_map(&wanted, |&at| match read_dicom_file_bounded(&paths[at]) {
+        BoundedFileRead::Bytes(bytes) => decoded_digests(&bytes, Reading::STRICT).ok(),
+        _ => None,
+    });
+    for (at, digests) in wanted.into_iter().zip(digests) {
+        if let Some(digests) = digests {
+            images[at].pixel_digests = digests;
+        }
+    }
 }
 
 pub(super) fn series_source_directory(
@@ -440,16 +488,16 @@ pub(super) fn series_source_directory(
 pub(super) fn scan_directory_with_mode_options(
     dir: &Path,
     metadata_only: bool,
-    recursive: bool,
+    scope: Scope,
 ) -> Result<DirectoryScan, Error> {
-    let parsed = collect_directory_files_mode(dir, true, recursive)?;
+    let parsed = collect_directory_files_mode(dir, true, scope)?;
     let mut grouped: BTreeMap<(String, PathBuf), Vec<ScannedFile>> = BTreeMap::new();
     for file in parsed.files {
-        let directory = file
-            .path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        let directory = match scope {
+            Scope::Everywhere => Some(dir),
+            Scope::Flat | Scope::PerFolder => file.path.parent(),
+        };
+        let directory = directory.map(Path::to_path_buf).unwrap_or_default();
         grouped
             .entry((file.image.series_uid.clone(), directory))
             .or_default()
@@ -486,7 +534,8 @@ pub(super) fn scan_directory_with_mode_options(
             .cloned()
             .unwrap_or_default();
         let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-        let images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
+        let mut images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
+        compare_copies(&paths, &mut images);
         if !file_problems.is_empty() && !only_pictures(&images) {
             // Never assemble a partial series whose other member files were
             // unusable: that could silently distort geometry.
@@ -600,7 +649,13 @@ pub(crate) fn scan_series_metadata(dir: &Path) -> Result<DirectoryScan, Error> {
 
 /// Recursive metadata-only scan for MCP study/series discovery.
 pub(crate) fn scan_series_metadata_recursive(dir: &Path) -> Result<DirectoryScan, Error> {
-    scan_directory_with_mode_options(dir, true, true)
+    scan_directory_with_mode_options(dir, true, Scope::PerFolder)
+}
+
+/// The same for the `series` command, with the series that are spread over
+/// several folders as one.
+pub(crate) fn scan_series_everywhere(dir: &Path) -> Result<DirectoryScan, Error> {
+    scan_directory_with_mode_options(dir, true, Scope::Everywhere)
 }
 
 /// Load and assemble every usable series in `dir`, sorted by UID, ignoring

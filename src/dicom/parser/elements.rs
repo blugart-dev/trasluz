@@ -4,6 +4,7 @@ use crate::dicom::csa::parse_csa_info;
 use crate::error::Error;
 
 use super::charset::CharacterSet;
+use super::details::{Details, take_detail};
 use super::primitives::*;
 use super::tags::*;
 use super::types::{FunctionalGroup, Header, PixelDataRaw, RawFields, Warnings};
@@ -80,6 +81,7 @@ impl RawFields {
             csa_image_info: None,
             csa_series_info: None,
             mosaic_count: None,
+            details: Details::default(),
             warnings: Warnings::default(),
         }
     }
@@ -792,7 +794,7 @@ pub(super) fn parse_defined_element(
         TAG_CSA_SERIES_HEADER => {
             fields.csa_series_info = Some(parse_csa_info(value));
         }
-        _ => {}
+        _ => take_detail(&mut fields.details, &mut fields.warnings, header, value),
     }
     Ok(())
 }

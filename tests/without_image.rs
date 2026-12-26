@@ -6,7 +6,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, trasluz};
+use common::cli::{dir_arg, trasluz, was_done};
 use common::doctor::*;
 use common::viewer::Open;
 use common::*;
@@ -28,7 +28,7 @@ fn html_of(path: &Path, lang: &str, extra: &[&str]) -> String {
         .chain(extra)
         .map(|one| one.to_string())
         .collect();
-    assert!(trasluz(&args).status.success());
+    assert!(was_done(&trasluz(&args)));
     std::fs::read_to_string(report).unwrap()
 }
 

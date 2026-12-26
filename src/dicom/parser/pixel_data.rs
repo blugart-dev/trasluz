@@ -1,6 +1,7 @@
 use crate::dicom::rle::EncapsulatedFragment;
 use crate::error::Error;
 
+use super::details::{is_detail_sequence, take_detail_sequence};
 use super::elements::parse_defined_element;
 use super::functional_groups::{
     parse_dimension_index_item, parse_dimension_organization_item, parse_fg_item,
@@ -231,6 +232,11 @@ pub(super) fn parse_dataset(
                     )));
                 }
             }
+            continue;
+        }
+        if is_detail_sequence(header.tag)
+            && take_detail_sequence(&mut fields, data, &mut pos, &header, implicit)
+        {
             continue;
         }
         let explicit_sq = !implicit && header.vr == Some(*b"SQ");

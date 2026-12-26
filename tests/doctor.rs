@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, trasluz};
+use common::cli::{dir_arg, trasluz, was_done};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -39,7 +39,7 @@ fn doctor(dir: &Path, extra: &[&str]) -> (Value, String, std::process::Output) {
     args.push(dir_arg(&report_path));
     let output = trasluz(&args);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let json: Value = if output.status.success() {
+    let json: Value = if was_done(&output) {
         serde_json::from_str(&stdout).expect("doctor JSON")
     } else {
         Value::Null
@@ -165,7 +165,7 @@ fn doctor_reports_health_recommendations_thumbnail_and_request() {
 
     let (json, html, output) = doctor(dir.path(), &["--lang", "en"]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -355,7 +355,7 @@ fn doctor_in_spanish_accepts_show_free_text() {
         s("es"),
     ]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -457,7 +457,7 @@ fn doctor_recommends_clean_3d_and_reports_spacing_and_duplicates() {
 
     let (json, _, output) = doctor(dir.path(), &["--lang", "en", "--show-free-text"]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -539,7 +539,7 @@ fn doctor_dicomdir_default_output_hides_referenced_file_names() {
     );
     let (json, html, output) = doctor(dir.path(), &["--lang", "en"]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -580,7 +580,7 @@ fn doctor_reads_zip_in_memory_and_rejects_path_traversal() {
         dir_arg(&report_path),
     ]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -653,7 +653,7 @@ fn doctor_reports_dicomdir_missing_unreferenced_and_missing_geometry() {
         dir_arg(&report_path),
     ]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );

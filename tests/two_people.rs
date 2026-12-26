@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, trasluz};
+use common::cli::{dir_arg, trasluz, was_done};
 use common::doctor::*;
 use common::viewer::Open;
 use common::*;
@@ -86,8 +86,8 @@ fn check(path: &Path, lang: &str) -> (Value, String, String) {
     let [path, report] = [path, &html].map(dir_arg);
     let args = ["doctor", &path, "--lang", lang, "--out", &report].map(String::from);
     let output = trasluz(&args);
-    let said = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{said}");
+    let said = String::from_utf8(output.stderr.clone()).unwrap();
+    assert!(was_done(&output), "{said}");
     (
         serde_json::from_slice(&output.stdout).unwrap(),
         std::fs::read_to_string(html).unwrap(),

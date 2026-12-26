@@ -639,7 +639,10 @@ fn build_report(
                 && matches!(stack.role, Role::Volume | Role::Single),
             // In colour there are no densities.
             ct: draft.modality == "CT"
-                && !files.iter().any(|&at| draft.parsed[at].image.is_color()),
+                && !files.iter().any(|&at| {
+                    let image = &draft.parsed[at].image;
+                    image.is_color() || !image.details.has_rescale
+                }),
             clips,
             gaps,
             overall: overall(draft, &stack, &open).filter(|_| usable),

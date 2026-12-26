@@ -156,6 +156,7 @@ pub(super) fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -
                 .flatten(),
         ],
         frames_per_second: None,
+        details: Arc::clone(&source.details),
         frames,
     }
 }

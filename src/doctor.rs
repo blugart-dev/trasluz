@@ -131,6 +131,15 @@ pub enum Status {
 }
 
 impl Status {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Ok,
+        Self::Notice,
+        Self::Problem,
+        Self::Unusable,
+        Self::Unchecked,
+        Self::NoStudies,
+    ];
+
     pub(crate) fn new<'a>(issues: impl IntoIterator<Item = &'a Issue>, usable: bool) -> Self {
         let worst = issues.into_iter().map(|issue| issue.severity).max();
         match (worst, usable) {

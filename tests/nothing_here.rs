@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::cli::was_done;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -25,7 +26,7 @@ fn run(folder: &Path, args: &[&str]) -> (String, String, usize) {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(was_done(&output));
     let files = std::fs::read_dir(home.path()).unwrap().count();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (text(output.stderr), text(output.stdout), files)
@@ -93,7 +94,7 @@ fn the_command_does_not_save_it_either_unless_asked() {
         .arg(command)
         .output()
         .unwrap();
-    assert!(home.status.success());
+    assert_eq!(home.status.code(), Some(5));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), html);
 }
 

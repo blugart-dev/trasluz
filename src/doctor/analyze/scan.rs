@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use crate::dicom::{
     DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, Geometry, Irregularity, Reading,
-    configured_decode_memory_budget, digest_of, irregularities, read_frames, scan_dicom_summary,
-    starts_with_data_set,
+    configured_decode_memory_budget, decoded_digests, digest_of, irregularities, read_frames,
+    scan_dicom_summary, starts_with_data_set,
 };
 use crate::doctor::media::{MediaInput, ReadError};
 use crate::doctor::thumbnail::previews_of;
@@ -42,6 +42,9 @@ pub(super) enum Content {
     /// Not DICOM; the first bytes say what it is.
     Other(Vec<u8>),
 }
+
+/// One for each frame.
+pub(super) type PixelDigests = Vec<Option<u128>>;
 
 /// What was seen in the pixels.
 #[derive(Debug, Default)]
@@ -222,6 +225,22 @@ pub(super) fn scan_files(
     in_parallel(wanted.len(), scan, |done| {
         progress.report(lang, done, wanted.len(), start.elapsed());
     })
+}
+
+/// Files with images that may be the same ones stored in another way: digests of
+/// their pixels as they are seen, for each file that gives them.
+pub(super) fn compare_pixels(media: &MediaInput, files: &[usize]) -> Vec<Option<PixelDigests>> {
+    let limits = Limits::new();
+    let digests = |position: usize| {
+        let file = &media.files[files[position]];
+        let _file_permit = limits.reading.enter(media.size(file), limits.budget);
+        let bytes = media.read_dicom(file).ok()?;
+        let (image, reading) = parse_metadata(&bytes).ok()?;
+        let pixels = pixel_bytes(&image);
+        limits.admit(pixels, media.stored_size(file)).ok()?;
+        decoded_digests(&bytes, reading).ok()
+    };
+    in_parallel(files.len(), digests, |_| {})
 }
 
 /// One preview per series, from its candidate slices: file and frame, best

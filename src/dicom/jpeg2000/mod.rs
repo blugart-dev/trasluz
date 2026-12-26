@@ -47,8 +47,9 @@ fn concat_slices(slices: &[&[u8]]) -> Result<Vec<u8>, Error> {
     Ok(data)
 }
 
-fn trailing_padding_ok(rest: &[u8]) -> bool {
-    rest.iter().all(|&byte| byte == 0)
+/// Elements have an even length, and writers fill them up with either byte.
+fn only_padding(rest: &[u8]) -> bool {
+    rest.iter().all(|byte| matches!(byte, 0x00 | 0xFF))
 }
 
 fn bot_frame_groups<'a>(
@@ -145,16 +146,25 @@ fn frame_from_slices(
 ) -> Result<Vec<i32>, Error> {
     let data = concat_slices(slices)?;
     let end = codestream::codestream_length(&data)?;
-    if !trailing_padding_ok(&data[end..]) {
+    if !only_padding(&data[end..]) {
         return Err(j2k_error("trailing data after JPEG 2000 codestream"));
     }
     let parsed = codestream::parse_codestream(&data[..end])?;
     codestream::validate_against_dicom(&parsed, info)?;
-    if decode_samples {
-        codestream::decode_codestream(&data[..end], &parsed, info)
-    } else {
-        Ok(Vec::new())
+    if !decode_samples {
+        return Ok(Vec::new());
     }
+    let mut samples = codestream::decode_codestream(&data[..end], &parsed, info)?;
+    let component = &parsed.siz.components[0];
+    if info.signed && !component.signed {
+        // The encoder was not told that they had a sign. PS3.5 leaves the
+        // case open; the bits are those of the file, so they read the same.
+        let sign = 1i32 << (component.bits - 1);
+        for sample in &mut samples {
+            *sample = (*sample ^ sign) - sign;
+        }
+    }
+    Ok(samples)
 }
 
 fn frame_context(frame_index: usize, error: Error) -> Error {

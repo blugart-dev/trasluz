@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::cli::was_done;
 use std::path::Path;
 
 use common::jpeg::{LosslessJpegSpec, encode_lossless_jpeg, jpeg_dicom_file};
@@ -406,7 +407,7 @@ fn probe_json(dir: &TempDir, uid: &str, voxel: &str) -> Value {
 fn series_json(dir: &TempDir) -> Value {
     let output = cli_trasluz(&["series".to_string(), dir_arg(dir.path())]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "series failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1020,7 +1021,7 @@ fn enhanced_decode_memory_budget_is_configurable_and_rejects_oversized_files() {
         "1",
     );
     assert!(
-        output.status.success(),
+        was_done(&output),
         "series failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1475,7 +1476,7 @@ fn metadata_memory_budget_accounts_for_string_payloads() {
         "4",
     );
     assert!(
-        output.status.success(),
+        was_done(&output),
         "series failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );

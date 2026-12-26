@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::volume::possible_copies;
+
 use super::media::{InputKind, MediaInput};
 use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
 use super::{
@@ -32,7 +34,7 @@ use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
 use patients::{Claim, tell_apart};
-use scan::{Content, previews, scan_files};
+use scan::{Content, compare_pixels, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
 
 /// File and frame of the slices that a preview may be taken from.
@@ -597,6 +599,13 @@ pub(crate) fn analyze_media(
     media_issues.extend(other_file_issues(&other_files, lang));
 
     progress.note(lang.texts().console.preparing);
+    let copies = possible_copies(images.iter().map(|parsed| &parsed.image));
+    let of_copies: Vec<usize> = copies.iter().map(|&at| images[at].file_index).collect();
+    for (at, digests) in copies.into_iter().zip(compare_pixels(media, &of_copies)) {
+        if let Some(digests) = digests {
+            images[at].image.pixel_digests = digests;
+        }
+    }
     let (studies, unknown) = group(images, failed, &object_records);
     let patients = by_patient(&studies, lang);
     let mut issues = media_issues.clone();
@@ -636,9 +645,10 @@ pub(crate) fn analyze_media(
     let opened: usize = all_series().map(|series| series.readable_image_count).sum();
     let total = opened + failed_count + other_files.damaged;
     if opened == 0 && total == 0 && !no_studies && media_issues.is_empty() {
+        // Nothing is wrong with what is there, as far as can be told.
         issues.push(Issue::new(
             "no_images",
-            Severity::Defect,
+            Severity::Notice,
             lang.texts().copy.no_images.to_string(),
         ));
     }

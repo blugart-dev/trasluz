@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::cli::dir_arg;
+use common::cli::{dir_arg, was_done};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -38,7 +38,7 @@ fn report(dir: &TempDir, lang: &str) -> (Value, String) {
     let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     args.push(dir_arg(&page));
     let output = common::cli::trasluz(&args);
-    assert!(output.status.success(), "{output:?}");
+    assert!(was_done(&output), "{output:?}");
     (
         serde_json::from_slice(&output.stdout).unwrap(),
         std::fs::read_to_string(page).unwrap(),

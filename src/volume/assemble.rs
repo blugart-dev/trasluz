@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dicom::{DicomImage, configured_decode_memory_budget, pack_raw_sample};
 use crate::error::Error;
 
 use super::candidates::{FeatureMap, candidate_features, candidate_image, expand_candidates};
 use super::color::assemble_color_series_groups;
+use super::copies::prune_exact_duplicates;
 use super::geometry::{
     assign_axes, consistent_optional_hint, dot, geometry_error, is_integer_multiple,
     push_warning_unique, scale, spacing_close, sub, typical_gap, unit_patient_axis,
@@ -12,14 +13,49 @@ use super::geometry::{
 };
 use super::grouping::{
     choose_split_partition, compare_split_order, derived_volume_uid, group_canonical_key,
-    group_description, group_is_valid_volume, ordered_sources, prune_exact_duplicates,
-    split_order_key, temporal_split_plan,
+    group_description, group_is_valid_volume, ordered_sources, split_order_key,
+    temporal_split_plan,
 };
 use super::{
-    AssembledSeries, DUPLICATE_EPS, GantryTilt, ORIENTATION_EPS, SPACING_ABS_TOL, SPACING_REL_TOL,
-    SliceCandidate, SliceData, TILT_EPS, TILT_ROUNDING_EPS, TILT_WARNING_DEGREES, TILT_WARNING_EPS,
-    Volume,
+    AssembledSeries, DUPLICATE_EPS, EVEN_SPACING_TOLERANCE, GantryTilt, ORIENTATION_EPS,
+    SPACING_ABS_TOL, SPACING_REL_TOL, SliceCandidate, SliceData, TILT_EPS, TILT_ROUNDING_EPS,
+    TILT_WARNING_DEGREES, TILT_WARNING_EPS, Volume,
 };
+
+/// Slope and intercept of an image, to be compared.
+fn rescale_of(image: &DicomImage) -> [u64; 2] {
+    [image.rescale_slope, image.rescale_intercept].map(f64::to_bits)
+}
+
+/// How many slices are not on the scale of most of the others.
+pub(crate) fn on_another_scale<'a>(images: impl Iterator<Item = &'a DicomImage>) -> usize {
+    let mut scales: BTreeMap<[u64; 2], usize> = BTreeMap::new();
+    for image in images {
+        *scales.entry(rescale_of(image)).or_default() += 1;
+    }
+    let most = scales.values().max().copied().unwrap_or(0);
+    scales.values().sum::<usize>() - most
+}
+
+/// A CT is measured in Hounsfield units, if its files say how.
+fn rescale_warnings(images: &[DicomImage]) -> Vec<String> {
+    let total = images.len();
+    let silent = images.iter().filter(|image| !image.details.has_rescale);
+    let mut warnings = Vec::new();
+    match silent.count() {
+        0 => {}
+        silent => warnings.push(format!(
+            "{silent} of {total} CT slice(s) do not say RescaleSlope and RescaleIntercept; their values are the stored ones, and may not be Hounsfield units"
+        )),
+    }
+    match on_another_scale(images.iter()) {
+        0 => {}
+        other => warnings.push(format!(
+            "{other} of {total} CT slice(s) have another rescale slope or intercept than the rest"
+        )),
+    }
+    warnings
+}
 
 pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Error> {
     let first = images
@@ -91,6 +127,10 @@ pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Er
             "image data was lossy compressed ({}); reconstructed pixel values are approximate",
             reasons.join(", ")
         ));
+    }
+
+    if modality == "CT" {
+        warnings.extend(rescale_warnings(images));
     }
 
     for image in images {
@@ -285,12 +325,14 @@ pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Er
 
     let mut missing_gaps: Vec<(u64, f64, f64, f64)> = Vec::new();
     let mut nonuniform_gaps: Vec<(f64, f64, f64)> = Vec::new();
+    let mut uneven = false;
     for (i, &gap) in gaps.iter().enumerate() {
         let ratio = gap / nominal_z;
         let nearest = ratio.round();
         let residual = (gap - nearest * nominal_z).abs();
         let tolerance = (SPACING_REL_TOL * (nearest * nominal_z).abs()).max(SPACING_ABS_TOL);
-        if nearest >= 1.0 && residual <= tolerance {
+        if nearest >= 1.0 && residual <= tolerance.max(EVEN_SPACING_TOLERANCE * nominal_z) {
+            uneven |= residual > tolerance;
             if nearest >= 2.0 {
                 let missing = (nearest - 1.0).round() as u64;
                 missing_gaps.push((missing, z_positions_mm[i], z_positions_mm[i + 1], gap));
@@ -339,6 +381,14 @@ pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Er
             "non-uniform slice spacing in {} of {} gap(s) (gaps {min_gap:.3} to {max_gap:.3} mm, expected nominal {nominal_z:.3} mm)",
             nonuniform_gaps.len(),
             gaps.len()
+        ));
+    }
+
+    if uneven && missing_gaps.is_empty() && nonuniform_gaps.is_empty() {
+        let min_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_gap = gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        warnings.push(format!(
+            "slice spacing varies slightly (gaps {min_gap:.3} to {max_gap:.3} mm, nominal {nominal_z:.3} mm)"
         ));
     }
 

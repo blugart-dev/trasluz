@@ -268,6 +268,8 @@ pub(crate) struct Verdict {
     pub(crate) but_blank: Plural,
     pub(crate) nothing_opens: Text,
     pub(crate) unchecked: Text,
+    /// Only reports, plans and the like.
+    pub(crate) no_images: Text,
 }
 
 /// What was found in the images.
@@ -307,6 +309,10 @@ pub(crate) struct Findings {
     pub(crate) duplicates: Plural,
     pub(crate) no_geometry: Plural,
 
+    /// CT images with no way to get Hounsfield units.
+    pub(crate) no_rescale: Plural,
+    pub(crate) uneven_rescale: Plural,
+    pub(crate) several_references: Text,
     pub(crate) same_position: Text,
     pub(crate) several_sizes: Text,
     pub(crate) several_directions: Text,
@@ -371,6 +377,8 @@ pub(crate) struct General {
     pub(crate) lossy: Text,
     pub(crate) unsupported: Text,
     pub(crate) unordered: Text,
+    pub(crate) no_rescale: Text,
+    pub(crate) uneven_rescale: Text,
     pub(crate) other: Text,
 }
 
@@ -398,6 +406,7 @@ pub(crate) struct StudyTexts {
 
 pub(crate) struct Advice {
     pub(crate) try_another_program: Text,
+    pub(crate) expected_images: Text,
     pub(crate) someone_else: Text,
     pub(crate) clean_the_disc: Text,
     pub(crate) ask_for_another: Text,
@@ -585,6 +594,8 @@ pub(crate) struct Cli {
     pub(crate) no_such_command: With1,
     /// With the name of the command.
     pub(crate) needs_a_folder: With1,
+    /// The same, when it was given a file.
+    pub(crate) only_folders: With1,
     /// The option, or the variable, and what it was given.
     pub(crate) whole_number: With2,
     pub(crate) positive_number: With2,
@@ -625,4 +636,7 @@ pub(crate) struct Help {
     pub(crate) probe: Text,
     pub(crate) mcp: Text,
     pub(crate) lang: Text,
+    /// Before the list of them.
+    pub(crate) exit_codes: Text,
+    pub(crate) not_done: Text,
 }

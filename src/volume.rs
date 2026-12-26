@@ -14,21 +14,25 @@ use self::geometry::{add_scaled, clean_zero, geometry_error};
 mod assemble;
 mod candidates;
 mod color;
+mod copies;
 mod directory;
 mod geometry;
 mod grouping;
 mod selected;
 
 pub use assemble::assemble_series;
-pub(crate) use assemble::assemble_volumes_from_images;
+pub(crate) use assemble::{assemble_volumes_from_images, on_another_scale};
+pub(crate) use copies::possible_copies;
 pub use directory::{
     group_by_series, load_images_from_dir, load_volume, load_volumes, scan_directory,
 };
-pub(crate) use directory::{scan_series_metadata, scan_series_metadata_recursive};
+pub(crate) use directory::{
+    scan_series_everywhere, scan_series_metadata, scan_series_metadata_recursive,
+};
 pub(crate) use geometry::{assign_axes, unit_patient_axis};
 pub(crate) use selected::{
-    load_selected_series_metadata, load_selected_series_metadata_private,
-    series_uid_appears_in_other_directory,
+    load_selected_series_everywhere, load_selected_series_metadata,
+    load_selected_series_metadata_private, series_uid_appears_in_other_directory,
 };
 
 const ORIENTATION_EPS: f64 = 1e-4;
@@ -36,6 +40,10 @@ const DUPLICATE_EPS: f64 = 0.01;
 const TILT_EPS: f64 = 1e-3;
 const SPACING_REL_TOL: f64 = 1e-3;
 const SPACING_ABS_TOL: f64 = 1e-4;
+/// Positions are written with few decimals and some scanners jitter by a few
+/// hundredths of a millimetre. Gaps this close to a whole number of times the
+/// nominal one, as a part of it, are even for any practical use.
+pub(crate) const EVEN_SPACING_TOLERANCE: f64 = 0.05;
 const TILT_WARNING_DEGREES: f64 = 0.5;
 const TILT_WARNING_EPS: f64 = 1e-6;
 const TILT_ROUNDING_EPS: f64 = 0.01;

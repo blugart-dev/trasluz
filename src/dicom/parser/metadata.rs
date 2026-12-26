@@ -351,6 +351,26 @@ pub(super) fn raw_metadata_heap_bytes(fields: &RawFields) -> usize {
         )
 }
 
+/// Whether every frame says how to turn its values into the real ones.
+pub(super) fn all_have_rescale(fields: &RawFields) -> bool {
+    let says = |group: Option<&FunctionalGroup>| {
+        group.map_or([false; 2], |group| {
+            [
+                group.rescale_slope.is_some(),
+                group.rescale_intercept.is_some(),
+            ]
+        })
+    };
+    let top = [
+        fields.rescale_slope.is_some(),
+        fields.rescale_intercept.is_some(),
+    ];
+    let shared = says(fields.shared_functional_groups.as_ref());
+    let whole = |of_frame: [bool; 2]| (0..2).all(|at| top[at] || shared[at] || of_frame[at]);
+    let frames = &fields.per_frame_functional_groups;
+    whole([false; 2]) || !frames.is_empty() && frames.iter().all(|frame| whole(says(Some(frame))))
+}
+
 pub(super) fn resolve_enhanced_frames(
     fields: &RawFields,
     number_of_frames: usize,

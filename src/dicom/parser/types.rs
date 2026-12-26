@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::limits::shortened;
 
 use super::charset::CharacterSet;
+use super::details::Details;
 use super::primitives::is_pixel_shape;
 use super::tags::ByteOrder;
 use super::tags::Tag;
@@ -361,6 +362,7 @@ pub struct DicomImage {
     pub(crate) pixel_digests: Vec<Option<u128>>,
     /// How fast to show the frames, if the file says it.
     pub(crate) frames_per_second: Option<f64>,
+    pub(crate) details: Arc<Details>,
     pub frames: Vec<Frame>,
 }
 
@@ -408,6 +410,7 @@ impl DicomImage {
             .chain(indices)
             .chain(frames)
             .fold(palette, usize::saturating_add)
+            .saturating_add(self.details.memory())
     }
 
     /// Height and width of the pixels of a frame, to draw them with their
@@ -499,6 +502,7 @@ pub(super) struct RawFields {
     pub(super) csa_image_info: Option<CsaInfo>,
     pub(super) csa_series_info: Option<CsaInfo>,
     pub(super) mosaic_count: Option<usize>,
+    pub(super) details: Details,
     pub(super) warnings: Warnings,
 }
 
@@ -649,6 +653,7 @@ pub(super) struct ValidatedImage {
     pub(super) warnings: Vec<String>,
     pub(super) pixel_digests: Vec<Option<u128>>,
     pub(super) frames_per_second: Option<f64>,
+    pub(super) details: Arc<Details>,
     pub(super) mosaic: Option<MosaicSpec>,
     pub(super) pixel_data: PixelDataRaw,
     pub(super) swap_8bit_ow: bool,
@@ -728,6 +733,7 @@ impl ValidatedImage {
             accession_number: self.accession_number.clone(),
             pixel_digests: self.pixel_digests.clone(),
             frames_per_second: self.frames_per_second,
+            details: Arc::clone(&self.details),
             frames: Vec::new(),
         }
     }

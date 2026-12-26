@@ -204,6 +204,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         but_blank: plural!(unnumbered ", mais elle est vide", ", mais elles sont vides"),
         nothing_opens: "Aucune image de l'examen ne s'ouvre.",
         unchecked: "Trasluz n'a pas pu ouvrir les images, mais la copie est peut-être bonne.",
+        no_images: "Cette copie ne contient pas d'images à vérifier.",
     },
     findings: Findings {
         truncated: plural!(
@@ -288,6 +289,15 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} image n'indique pas sa position dans le corps\u{a0}; elle se regarde, mais ne sert pas pour la 3D.",
             "{n} images n'indiquent pas leur position dans le corps\u{a0}; elles se regardent, mais ne servent pas pour la 3D."
         ),
+        no_rescale: plural!(
+            "{n} image de scanner ne dit pas comment convertir ses valeurs en unités Hounsfield\u{a0}; les densités qu'on y mesure peuvent être fausses.",
+            "{n} images de scanner ne disent pas comment convertir leurs valeurs en unités Hounsfield\u{a0}; les densités qu'on y mesure peuvent être fausses."
+        ),
+        uneven_rescale: plural!(
+            "{n} image utilise une autre échelle de valeurs que le reste de la série\u{a0}; ses densités peuvent être fausses.",
+            "{n} images utilisent une autre échelle de valeurs que le reste de la série\u{a0}; leurs densités peuvent être fausses."
+        ),
+        several_references: "Les images de la série indiquent des points de référence différents\u{a0}; elles ne sont peut-être pas alignées entre elles.",
         same_position: "Plusieurs images différentes sont à la même position.",
         several_sizes: "Les images n'ont pas toutes la même taille.",
         several_directions: "Les images ont été prises dans des directions différentes.",
@@ -327,7 +337,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} fichier DICOM qui n'est pas une image (un compte rendu ou des annotations) est endommagé.",
             "{n} fichiers DICOM qui ne sont pas des images (comptes rendus ou annotations) sont endommagés."
         ),
-        no_images: "Il y a des fichiers d'un examen, mais aucune image.",
+        no_images: "Il y a des fichiers d'un examen, mais aucune image\u{a0}: seulement des comptes rendus, des annotations, des plans ou des doses, que Trasluz ne vérifie pas.",
         index_corrupt: plural!(only
             "L'index du disque (DICOMDIR) est endommagé\u{a0}; certaines visionneuses n'ouvriront pas le disque.",
             "{n} index du disque (DICOMDIR) sont endommagés\u{a0}; certaines visionneuses n'ouvriront pas le disque."
@@ -387,6 +397,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         lossy: "elles ont été enregistrées avec une compression qui perd des détails.",
         unsupported: "elles utilisent un format que Trasluz ne sait pas lire\u{a0}; elles sont peut-être bonnes.",
         unordered: "les fichiers se lisent, mais ne forment pas une série ordonnée.",
+        no_rescale: "des images de scanner ne disent pas comment convertir leurs valeurs en unités Hounsfield.",
+        uneven_rescale: "des images utilisent une autre échelle de valeurs que le reste de leur série.",
         other: "elles ont la même remarque\u{a0}; voyez chaque série.",
     },
     impact: Impact {
@@ -413,6 +425,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     advice: Advice {
         try_another_program: "Essayez d'ouvrir la copie avec un autre programme (voir plus bas) avant d'en demander une autre.",
+        expected_images: "Si vous attendiez des images, vérifiez que vous avez bien donné le dossier, le disque ou le ZIP en entier. Si oui, demandez aussi les images à l'hôpital.",
         someone_else: "Il y a des images d'une autre personne\u{a0}: ne partagez pas cette copie et prévenez ceux qui vous l'ont remise.",
         clean_the_disc: "Si c'est un disque, nettoyez-le et réessayez, ou essayez sur un autre ordinateur.",
         ask_for_another: "Demandez une autre copie à la clinique ou à l'hôpital qui vous l'a remise. Vous pouvez envoyer ce texte\u{a0}:",
@@ -584,6 +597,7 @@ fenêtre et appuyez sur Entrée. Pour terminer, appuyez encore sur Entrée.",
         required: say!(option; "Il manque l'option {option}."),
         no_such_command: say!(command; "La commande «\u{a0}{command}\u{a0}» n'existe pas."),
         needs_a_folder: say!(command; "«\u{a0}{command}\u{a0}» a besoin d'un dossier, et d'un seul."),
+        only_folders: say!(command; "«\u{a0}{command}\u{a0}» ne lit que des dossiers. Si c'est un ZIP, décompressez-le d'abord, ou vérifiez-le en entier avec «\u{a0}trasluz doctor\u{a0}»."),
         whole_number: say!(option, text; "{option} doit être un nombre entier, 0 ou plus, et non «\u{a0}{text}\u{a0}»."),
         positive_number: say!(option, text; "{option} doit être un nombre entier, 1 ou plus, et non «\u{a0}{text}\u{a0}»."),
         at_most: say!(option, limit; "{option} accepte au plus {limit}."),
@@ -613,5 +627,7 @@ fenêtre et appuyez sur Entrée. Pour terminer, appuyez encore sur Entrée.",
         probe: "Donne la valeur et la position d'un point, en JSON.",
         mcp: "Sert le dossier à des assistants d'IA par MCP, en anglais.",
         lang: "Langue des messages. Sans elle, celle du système.",
+        exit_codes: "Code de sortie de «\u{a0}doctor\u{a0}»",
+        not_done: "La vérification n'a pas pu être faite",
     },
 };

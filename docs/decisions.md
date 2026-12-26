@@ -265,9 +265,14 @@ by topic rather than by chronology.
 
 ## Directory scanning and skipped entries
 
-- Directory scans are flat by default: regular files in sorted name order are
-  processed; subdirectories are represented as skipped entries and not
-  traversed. Slice ordering never depends on file names.
+- The library (`scan_directory`) and MCP scan one folder: regular files in sorted
+  name order are processed; subdirectories are represented as skipped entries and
+  not traversed. Slice ordering never depends on file names.
+- The commands `series`, `slice`, `mip` and `probe` also go into the folders inside
+  and take a series that is spread over several as one, as the doctor and the viewer
+  do: discs are like that, and an empty list for a good disc is a wrong answer. A
+  folder inside that cannot be read is a skipped entry. MCP stays as it was: its
+  listings say in which folder each series is.
 - Before reading a file payload, scanning verifies the 132-byte preamble/magic
   and enforces a 512 MiB maximum DICOM file size. Symbolic links and Windows
   reparse points are not followed.
@@ -283,8 +288,8 @@ by topic rather than by chronology.
   sharing their SeriesInstanceUID.
 - `trasluz series` always emits `{"series":[...],"skipped":[...]}`. File entries
   come first sorted by file name, followed by series entries sorted by UID.
-  An empty or all-unusable readable directory succeeds with an empty series
-  list; a missing/unreadable directory is an error.
+  An empty or all-unusable readable directory gives an empty series list and exit
+  code 5; a missing/unreadable directory is an error.
 - Selecting a skipped UID fails with the recorded reason; selecting an unknown
   UID fails as not found. Usable series remain selectable when other entries
   are skipped.
@@ -309,7 +314,16 @@ by topic rather than by chronology.
   projection of ImagePositionPatient onto that normal.
 - Slice identity uses a full 3-D position tolerance of `0.01 mm`. Exact
   duplicate slices (same position, geometry, rescale, identity/grouping
-  attributes, and identical pixel digest) are dropped with a warning. Differing
+  attributes, and identical pixel digest) are dropped with a warning. The first
+  file is the one that stays.
+  - Digests are of the pixels as they are stored, which is cheap. When two files
+    are of the same `SOPInstanceUID`, or of the same number and place, and are stored
+    in different ways, their pixels are decoded and compared
+    (`volume/copies.rs`): the same series with and without compression is one.
+  - Two files of one `SOPInstanceUID` with the same pixels are the same image even
+    if a program rounded its positions or changed its times. With other pixels it is
+    not known which one is right, and the series is refused as before.
+  - Differing
   pixels at the same position are never merged; they are refused unless real
   distinguishing attributes allow splitting.
 - In-plane spacing must agree across slices within relative `1e-3` and
@@ -450,8 +464,14 @@ by topic rather than by chronology.
   `slices`, `spacing_mm`, `warnings`, optional `description`, and skipped
   entries. `probe` writes `{"value":...,"patient_mm":[x,y,z]}`.
 - `slice`/`mip` write only the PNG to `--out`, create no missing parent
-  directories, and write JSON warnings to stderr. All failures exit non-zero
-  with a diagnostic on stderr and no panic text.
+  directories, and write JSON warnings to stderr. All failures exit with 1
+  and a diagnostic on stderr, and no panic text.
+- The exit code of `doctor` is its verdict (0 `ok` and `notice`, 2 `problem`, 3
+  `unusable`, 4 `unchecked`, 5 `no_studies`): who runs it from a script reads that
+  first, and a zero for a bad copy is taken for a good one. A notice is not a
+  failure. 1 is only for what could not be done, so that they are not confused.
+  Started by hand it is always 0. `cli::run_for_code` gives it to other programs;
+  `cli::run` keeps its signature.
 - Volume assembly enforces the configured total decode/volume memory budget so
   multi-file series exceeding it are rejected before rendering.
 - `doctor` writes compact JSON to stdout (or `--json-out`) and the
@@ -650,6 +670,11 @@ by topic rather than by chronology.
     in plain samples counts only with other evidence: both ends at multiples
     of 512 bytes of the file in an image with no other black areas, or
     neighbouring slices on both sides with content exactly there.
+  - A band of 8 rows or more from side to side, with image above and below, is
+    enough if a quarter of it has content in both neighbours: nothing in a body
+    leaves that. From the top, as from the bottom, it takes a fifth of the image
+    and content all over: pictures do have black rows there. A smaller band at the
+    top is not noticed.
   - In compressed data long runs of zeros do not happen, so ends at sectors
     are enough. Huffman-coded JPEG can write a flat area as zeros: there the
     ends must be at multiples of 2048 bytes.
@@ -662,6 +687,15 @@ by topic rather than by chronology.
     in deflated files, and any data replaced by something other than zeros.
   - `tools/oracle/doctor_damage.py` measures how much is noticed. Any change
     to the rules must keep `doctor_public.py` free of false alarms.
+- Hounsfield units. A CT without `RescaleSlope` and `RescaleIntercept` (missing or
+  empty) opens with its stored values: a notice, and no presets of soft tissue or
+  lungs in the viewer. So is a slice with another slope or intercept than most.
+  They are not defects: the image can be seen, and some scanners do change the
+  scale of each slice, but nobody should measure there without knowing.
+- Slices of one volume with different `FrameOfReferenceUID` get a notice.
+- A copy with only objects that are not images (segmentations, doses, plans,
+  reports) is `unchecked` and not `unusable`: nothing says that it is bad, and nobody
+  should ask for another one because of it.
 - Previews: the middle slice, then others, until one shows contrast; the
   file's window, or percentiles if that shows nothing. No picture is better
   than a black square. The previews of all the series of a file are made in one

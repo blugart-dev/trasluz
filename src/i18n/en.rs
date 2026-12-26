@@ -201,6 +201,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         but_blank: plural!(unnumbered ", but is blank", ", but are blank"),
         nothing_opens: "No image of the study can be opened.",
         unchecked: "Trasluz could not open the images, but the copy may be fine.",
+        no_images: "This copy holds no images to check.",
     },
     findings: Findings {
         truncated: plural!(
@@ -285,6 +286,15 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} image carries no position in the body (geometry); it can be viewed, but not used in 3D.",
             "{n} images carry no position in the body (geometry); they can be viewed, but not used in 3D."
         ),
+        no_rescale: plural!(
+            "{n} CT image does not say how to turn its values into Hounsfield units; densities measured on it may be wrong.",
+            "{n} CT images do not say how to turn their values into Hounsfield units; densities measured on them may be wrong."
+        ),
+        uneven_rescale: plural!(
+            "{n} image is on another scale of values than the rest of the series; its densities may be wrong.",
+            "{n} images are on another scale of values than the rest of the series; their densities may be wrong."
+        ),
+        several_references: "The images of the series say they were taken from different points of reference; they may not be aligned with each other.",
         same_position: "Several different images are at the same position.",
         several_sizes: "The images have different sizes.",
         several_directions: "The images were taken in different directions.",
@@ -324,7 +334,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} DICOM file that is not an image (a report or annotations) is damaged.",
             "{n} DICOM files that are not images (reports or annotations) are damaged."
         ),
-        no_images: "There are files of a study, but no images.",
+        no_images: "There are files of a study, but no images: only reports, annotations, plans or doses, which Trasluz does not check.",
         index_corrupt: plural!(only
             "The disc index (DICOMDIR) is corrupt; some viewers will not open the disc.",
             "{n} disc indexes (DICOMDIR) are corrupt; some viewers will not open the disc."
@@ -384,6 +394,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         lossy: "they were saved with lossy compression.",
         unsupported: "they use a format Trasluz cannot read; they may be fine.",
         unordered: "the files can be read, but do not form one ordered series.",
+        no_rescale: "CT images do not say how to turn their values into Hounsfield units.",
+        uneven_rescale: "some images are on another scale of values than the rest of their series.",
         other: "they share a note; see each series.",
     },
     impact: Impact {
@@ -407,6 +419,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     advice: Advice {
         try_another_program: "Try opening the copy with another program (see below) before asking for a new one.",
+        expected_images: "If you expected images, check that you gave the whole folder, disc or ZIP. If you did, ask the hospital for the images too.",
         someone_else: "There are images of someone else: do not share this copy and tell whoever gave it to you.",
         clean_the_disc: "If it is a disc, clean it and try again, or try another computer.",
         ask_for_another: "Ask the clinic or hospital that gave it to you for another copy. You can send this text:",
@@ -577,6 +590,7 @@ and press Enter. To finish, press Enter again.",
         required: say!(option; "Option {option} is missing."),
         no_such_command: say!(command; "There is no command “{command}”."),
         needs_a_folder: say!(command; "“{command}” needs one folder."),
+        only_folders: say!(command; "“{command}” only reads folders. If that is a ZIP, unpack it first, or check it whole with “trasluz doctor”."),
         whole_number: say!(option, text; "{option} must be a whole number, 0 or more, not “{text}”."),
         positive_number: say!(option, text; "{option} must be a whole number, 1 or more, not “{text}”."),
         at_most: say!(option, limit; "{option} can be at most {limit}."),
@@ -606,5 +620,7 @@ and press Enter. To finish, press Enter again.",
         probe: "Gives the value and the position of one point as JSON.",
         mcp: "Serves the folder to AI assistants over MCP, in English.",
         lang: "Language of the messages. Without it, that of the system.",
+        exit_codes: "Exit code of “doctor”",
+        not_done: "The check could not be done",
     },
 };

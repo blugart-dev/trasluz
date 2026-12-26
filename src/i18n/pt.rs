@@ -201,6 +201,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         but_blank: plural!(unnumbered ", mas está vazia", ", mas estão vazias"),
         nothing_opens: "Nenhuma imagem do exame abre.",
         unchecked: "O Trasluz não conseguiu abrir as imagens, mas a cópia pode estar boa.",
+        no_images: "Esta cópia não traz imagens para verificar.",
     },
     findings: Findings {
         truncated: plural!(
@@ -285,6 +286,15 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} imagem não informa sua posição no corpo; pode ser vista, mas não serve para 3D.",
             "{n} imagens não informam sua posição no corpo; podem ser vistas, mas não servem para 3D."
         ),
+        no_rescale: plural!(
+            "{n} imagem de TC não diz como converter seus valores em unidades Hounsfield; as densidades medidas nela podem estar erradas.",
+            "{n} imagens de TC não dizem como converter seus valores em unidades Hounsfield; as densidades medidas nelas podem estar erradas."
+        ),
+        uneven_rescale: plural!(
+            "{n} imagem usa outra escala de valores que o resto da série; suas densidades podem estar erradas.",
+            "{n} imagens usam outra escala de valores que o resto da série; suas densidades podem estar erradas."
+        ),
+        several_references: "As imagens da série indicam pontos de referência diferentes; podem não estar alinhadas entre si.",
         same_position: "Há várias imagens diferentes na mesma posição.",
         several_sizes: "As imagens têm tamanhos diferentes.",
         several_directions: "As imagens foram feitas em direções diferentes.",
@@ -324,7 +334,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} arquivo DICOM que não é uma imagem (um laudo ou marcações) está danificado.",
             "{n} arquivos DICOM que não são imagens (laudos ou marcações) estão danificados."
         ),
-        no_images: "Há arquivos de um exame, mas nenhuma imagem.",
+        no_images: "Há arquivos de um exame, mas nenhuma imagem: só laudos, marcações, planos ou doses, que o Trasluz não verifica.",
         index_corrupt: plural!(only
             "O índice do disco (DICOMDIR) está danificado; alguns visualizadores não vão abrir o disco.",
             "{n} índices do disco (DICOMDIR) estão danificados; alguns visualizadores não vão abrir o disco."
@@ -384,6 +394,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         lossy: "foram salvas com compressão que perde detalhes.",
         unsupported: "usam um formato que o Trasluz não sabe ler; podem estar boas.",
         unordered: "os arquivos podem ser lidos, mas não formam uma série ordenada.",
+        no_rescale: "há imagens de TC que não dizem como converter seus valores em unidades Hounsfield.",
+        uneven_rescale: "há imagens com outra escala de valores que o resto da sua série.",
         other: "têm o mesmo aviso; veja cada série.",
     },
     impact: Impact {
@@ -410,6 +422,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     advice: Advice {
         try_another_program: "Tente abrir a cópia com outro programa (veja mais abaixo) antes de pedir outra.",
+        expected_images: "Se esperava imagens, verifique se deu a pasta, o disco ou o ZIP inteiro. Se deu, peça ao hospital também as imagens.",
         someone_else: "Há imagens de outra pessoa: não compartilhe esta cópia e avise quem a entregou a você.",
         clean_the_disc: "Se for um disco, limpe-o e tente de novo, ou tente em outro computador.",
         ask_for_another: "Peça outra cópia à clínica ou ao hospital que a entregou. Você pode enviar este texto:",
@@ -579,6 +592,7 @@ e pressione Enter. Para terminar, pressione Enter outra vez.",
         required: say!(option; "Falta a opção {option}."),
         no_such_command: say!(command; "O comando “{command}” não existe."),
         needs_a_folder: say!(command; "“{command}” precisa de uma pasta, e só uma."),
+        only_folders: say!(command; "“{command}” só lê pastas. Se isso é um ZIP, descompacte-o antes, ou verifique-o inteiro com “trasluz doctor”."),
         whole_number: say!(option, text; "{option} deve ser um número inteiro, 0 ou mais, não “{text}”."),
         positive_number: say!(option, text; "{option} deve ser um número inteiro, 1 ou mais, não “{text}”."),
         at_most: say!(option, limit; "{option} aceita no máximo {limit}."),
@@ -608,5 +622,7 @@ e pressione Enter. Para terminar, pressione Enter outra vez.",
         probe: "Dá o valor e a posição de um ponto, em JSON.",
         mcp: "Oferece a pasta a assistentes de IA por MCP, em inglês.",
         lang: "Idioma das mensagens. Sem ela, o do sistema.",
+        exit_codes: "Código de saída de “doctor”",
+        not_done: "Não foi possível fazer a verificação",
     },
 };

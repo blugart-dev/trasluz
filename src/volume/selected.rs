@@ -11,8 +11,8 @@ use crate::limits::{KeptTally, shortened};
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
 use super::directory::{
-    BoundedFileRead, is_link_like_metadata, parallel_map, read_dicom_file_bounded,
-    series_source_directory,
+    BoundedFileRead, Scope, collect_recursive_entries, compare_copies, is_link_like_metadata,
+    parallel_map, read_dicom_file_bounded, series_source_directory,
 };
 use super::geometry::geometry_error;
 use super::{MAX_DICOM_FILE_BYTES, Volume, safe_skip_reason};
@@ -174,13 +174,10 @@ enum SelectedFileOutcome {
 
 fn scan_selected_file(
     path: &Path,
+    file_name: String,
     original_series_uid: &str,
     kept: &KeptTally,
 ) -> SelectedFileOutcome {
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
     let bytes = match read_dicom_file_bounded(path) {
         BoundedFileRead::Bytes(bytes) => bytes,
         BoundedFileRead::NotDicom | BoundedFileRead::TooLarge(_) => {
@@ -260,7 +257,15 @@ pub(crate) fn load_selected_series_metadata(
     dir: &Path,
     series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
-    load_selected_series_metadata_impl(dir, series_uid, series_uid, false)
+    load_selected_series_metadata_impl(dir, series_uid, series_uid, false, Scope::Flat)
+}
+
+/// For the commands: what `scan_series_everywhere` finds.
+pub(crate) fn load_selected_series_everywhere(
+    dir: &Path,
+    series_uid: &str,
+) -> Result<SelectedSeries, Error> {
+    load_selected_series_metadata_impl(dir, series_uid, series_uid, false, Scope::Everywhere)
 }
 
 pub(crate) fn load_selected_series_metadata_private(
@@ -268,7 +273,7 @@ pub(crate) fn load_selected_series_metadata_private(
     series_uid: &str,
     reported_series_uid: &str,
 ) -> Result<SelectedSeries, Error> {
-    load_selected_series_metadata_impl(dir, series_uid, reported_series_uid, true)
+    load_selected_series_metadata_impl(dir, series_uid, reported_series_uid, true, Scope::Flat)
 }
 
 pub(super) fn load_selected_series_metadata_impl(
@@ -276,6 +281,7 @@ pub(super) fn load_selected_series_metadata_impl(
     series_uid: &str,
     reported_series_uid: &str,
     private_details: bool,
+    scope: Scope,
 ) -> Result<SelectedSeries, Error> {
     let original_series_uid = series_uid
         .split('#')
@@ -289,8 +295,11 @@ pub(super) fn load_selected_series_metadata_impl(
             Error::Io(err).with_path(dir)
         }
     })?;
-    let mut paths = Vec::new();
-    for entry in entries {
+    let mut paths: Vec<(PathBuf, String)> = Vec::new();
+    if scope != Scope::Flat {
+        collect_recursive_entries(dir, dir, &mut paths, &mut Vec::new())?;
+    }
+    for entry in entries.filter(|_| scope == Scope::Flat) {
         let entry = entry.map_err(|err| {
             if private_details {
                 Error::Usage("directory is not accessible".to_string())
@@ -300,13 +309,14 @@ pub(super) fn load_selected_series_metadata_impl(
         })?;
         let path = entry.path();
         if matches!(entry.file_type(), Ok(file_type) if file_type.is_file()) {
-            paths.push(path);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            paths.push((path, name));
         }
     }
     paths.sort();
     let kept = KeptTally::new();
-    let outcomes = parallel_map(&paths, |path| {
-        scan_selected_file(path, &original_series_uid, &kept)
+    let outcomes = parallel_map(&paths, |(path, name)| {
+        scan_selected_file(path, name.clone(), &original_series_uid, &kept)
     });
     let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
@@ -382,10 +392,11 @@ pub(super) fn load_selected_series_metadata_impl(
         .iter()
         .map(|(path, _)| path.clone())
         .collect();
-    let images: Vec<DicomImage> = paths_and_images
+    let mut images: Vec<DicomImage> = paths_and_images
         .into_iter()
         .map(|(_, image)| image)
         .collect();
+    compare_copies(&paths, &mut images);
     let mut groups = assemble_series_groups(&images).map_err(|err| {
         let reason = if private_details {
             safe_skip_reason(&err.to_string())

@@ -20,7 +20,8 @@ def run(exe, folder, out):
         [exe, "doctor", str(folder), "--out", str(html)],
         capture_output=True, encoding="utf8", timeout=120)
     seconds = time.time() - start
-    if done.returncode:
+    # The others are verdicts.
+    if done.returncode == 1:
         return folder, seconds, None, done.stderr.strip().splitlines()[-1:]
     return folder, seconds, json.loads(done.stdout), html.stat().st_size
 

@@ -207,6 +207,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         but_blank: plural!(unnumbered ", pero está vacía", ", pero están vacías"),
         nothing_opens: "No se abre ninguna imagen del estudio.",
         unchecked: "Trasluz no ha podido abrir las imágenes, pero puede que la copia esté bien.",
+        no_images: "Esta copia no lleva imágenes que comprobar.",
     },
     findings: Findings {
         truncated: plural!(
@@ -291,6 +292,15 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} imagen no lleva su posición en el cuerpo; se ve, pero no sirve para 3D.",
             "{n} imágenes no llevan su posición en el cuerpo; se ven, pero no sirven para 3D."
         ),
+        no_rescale: plural!(
+            "{n} imagen de TAC no dice cómo pasar sus valores a unidades Hounsfield; las densidades que se midan en ella pueden ser falsas.",
+            "{n} imágenes de TAC no dicen cómo pasar sus valores a unidades Hounsfield; las densidades que se midan en ellas pueden ser falsas."
+        ),
+        uneven_rescale: plural!(
+            "{n} imagen usa otra escala de valores que el resto de la serie; sus densidades pueden ser falsas.",
+            "{n} imágenes usan otra escala de valores que el resto de la serie; sus densidades pueden ser falsas."
+        ),
+        several_references: "Las imágenes de la serie dicen tener puntos de referencia distintos; puede que no estén alineadas entre sí.",
         same_position: "Hay varias imágenes distintas en la misma posición.",
         several_sizes: "Las imágenes tienen tamaños distintos.",
         several_directions: "Las imágenes están tomadas en direcciones distintas.",
@@ -330,7 +340,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} archivo DICOM que no es una imagen (un informe o unas marcas) está dañado.",
             "{n} archivos DICOM que no son imágenes (informes o marcas) están dañados."
         ),
-        no_images: "Hay archivos de un estudio, pero ninguna imagen.",
+        no_images: "Hay archivos de un estudio, pero ninguna imagen: solo informes, marcas, planes o dosis, que Trasluz no comprueba.",
         index_corrupt: plural!(only
             "El índice del disco (DICOMDIR) está dañado; algunos visores no abrirán el disco.",
             "{n} índices del disco (DICOMDIR) están dañados; algunos visores no abrirán el disco."
@@ -390,6 +400,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         lossy: "se guardaron con compresión que pierde detalle.",
         unsupported: "usan un formato que Trasluz no sabe leer; puede que estén bien.",
         unordered: "los archivos se leen, pero no forman una serie ordenada.",
+        no_rescale: "hay imágenes de TAC que no dicen cómo pasar sus valores a unidades Hounsfield.",
+        uneven_rescale: "hay imágenes con otra escala de valores que el resto de su serie.",
         other: "tienen el mismo aviso; mire cada serie.",
     },
     impact: Impact {
@@ -416,6 +428,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     advice: Advice {
         try_another_program: "Pruebe a abrir la copia con otro programa (vea más abajo) antes de pedir otra.",
+        expected_images: "Si esperaba imágenes, compruebe que arrastró la carpeta, el disco o el ZIP entero. Si es así, pida al hospital también las imágenes.",
         someone_else: "Hay imágenes de otra persona: no comparta esta copia y avise a quien se la dio.",
         clean_the_disc: "Si es un disco, límpielo y pruebe otra vez, o pruebe en otro ordenador.",
         ask_for_another: "Pida otra copia a la clínica u hospital que se la dio. Puede enviar este texto:",
@@ -586,6 +599,7 @@ y pulse Intro. Para terminar, pulse Intro otra vez.",
         required: say!(option; "Falta la opción {option}."),
         no_such_command: say!(command; "No existe la orden «{command}»."),
         needs_a_folder: say!(command; "«{command}» necesita una carpeta, y solo una."),
+        only_folders: say!(command; "«{command}» solo lee carpetas. Si eso es un ZIP, descomprímalo antes, o compruébelo entero con «trasluz doctor»."),
         whole_number: say!(option, text; "{option} debe ser un número entero, 0 o más, no «{text}»."),
         positive_number: say!(option, text; "{option} debe ser un número entero, 1 o más, no «{text}»."),
         at_most: say!(option, limit; "{option} admite como mucho {limit}."),
@@ -615,5 +629,7 @@ y pulse Intro. Para terminar, pulse Intro otra vez.",
         probe: "Da el valor y la posición de un punto, en JSON.",
         mcp: "Sirve la carpeta a asistentes de IA por MCP, en inglés.",
         lang: "Idioma de los mensajes. Sin ella, el del sistema.",
+        exit_codes: "Código de salida de «doctor»",
+        not_done: "No se ha podido hacer la comprobación",
     },
 };

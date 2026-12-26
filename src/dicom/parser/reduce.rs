@@ -9,6 +9,7 @@ use crate::dicom::deflate::{Inflater, MAX_RATIO};
 use crate::error::Error;
 use crate::limits::{INFLATING, Permit};
 
+use super::details::{is_detail_item_element, is_detail_sequence};
 use super::metadata::is_known_non_image_sop_class;
 use super::pixel_data::parse_dataset;
 use super::primitives::*;
@@ -49,6 +50,8 @@ pub(super) enum Keep {
     Directory,
     Groups,
     Dimensions,
+    /// The items of the sequences of `details`.
+    Details,
     Records,
     Nothing,
 }
@@ -80,6 +83,7 @@ impl Keep {
                 Part::Items(Self::Dimensions)
             }
             (Self::Image, TAG_MODALITY_LUT_SEQUENCE) => Part::Presence,
+            (Self::Image, tag) if is_detail_sequence(tag) => Part::Items(Self::Details),
             (Self::Groups, tag) if is_functional_group_field_sequence(tag) => {
                 Part::Items(Self::Groups)
             }
@@ -89,6 +93,7 @@ impl Keep {
             (Self::SeriesUid, tag) => value(tag == TAG_SERIES_UID),
             (Self::Directory, TAG_DIRECTORY_RECORD_SEQUENCE) => Part::Items(Self::Records),
             (Self::Dimensions, tag) => value(is_dimension_element(tag)),
+            (Self::Details, tag) => value(is_detail_item_element(tag)),
             (Self::Records, tag) => value(is_record_element(tag)),
             _ => Part::Unused,
         }
@@ -354,7 +359,21 @@ impl<'a> Reducer<'a> {
         depth: usize,
     ) -> Result<(), Error> {
         let undefined = header.length == UNDEFINED_LENGTH;
-        let part = keep.part(header.tag);
+        let mut part = keep.part(header.tag);
+        if keep == Keep::Image && is_detail_sequence(header.tag) {
+            if !undefined && header.length as usize <= LARGEST_TEXT {
+                // Whole, for the parser to say whether it is well formed.
+                self.charge_element(keep)?;
+                let count =
+                    self.value_end(header.tag, header.length, end)? - self.source.position();
+                self.charge(count)?;
+                self.put_header(header.tag, header.vr, header.length);
+                return self.copy(count);
+            }
+            if !undefined || !implicit && header.vr != Some(*b"SQ") {
+                part = Part::Unused;
+            }
+        }
         if !matches!(part, Part::Unused) {
             self.charge_element(keep)?;
         }

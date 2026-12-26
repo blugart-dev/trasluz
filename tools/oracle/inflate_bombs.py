@@ -327,7 +327,7 @@ def run(args, stdin=b""):
 
 
 def outcome(code, out, err):
-    text = (out if code == 0 else err).decode(errors="replace")
+    text = (err if code == 1 else out).decode(errors="replace")
     try:
         data = json.loads(text)
         if "verdict_code" in data:
@@ -336,7 +336,7 @@ def outcome(code, out, err):
             return f"{len(data['series'])} series, {len(data['skipped'])} skipped"
     except ValueError:
         pass
-    return "ok" if code == 0 else text.strip().splitlines()[-1][:150]
+    return "ok" if code != 1 else text.strip().splitlines()[-1][:150]
 
 
 def main():
@@ -353,7 +353,7 @@ def main():
         print(f"{name}: {len(files)} file(s), {size / 1e6:.2f} MB", flush=True)
         for args in commands(work, path):
             code, seconds, peak, out, err = run([trasluz,*args])
-            if args[0] == "doctor" and code == 0:
+            if args[0] == "doctor" and code != 1:
                 out = pathlib.Path(args[-1]).read_bytes()
             print(f"  {args[0]:18} {peak:6.0f} MB {seconds:6.1f} s  "
                   f"{outcome(code, out, err)}", flush=True)

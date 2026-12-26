@@ -1,3 +1,5 @@
+use super::details::is_detail;
+
 pub(super) type Tag = (u16, u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +206,7 @@ pub(super) const fn largest_value(tag: Tag) -> Option<usize> {
         | TAG_PALETTE_BLUE_DATA
         | TAG_CSA_IMAGE_HEADER
         | TAG_CSA_SERIES_HEADER => Some(LARGEST_TABLE),
+        _ if is_detail(tag) => Some(LARGEST_TEXT),
         _ => None,
     }
 }

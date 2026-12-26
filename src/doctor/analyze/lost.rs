@@ -5,7 +5,8 @@
 //! DICOM has no checksums, so the only trace is the zeros themselves, and
 //! black areas are zeros too. A run of zeros is taken for lost data only if
 //! its ends are where storage devices cut, not where images do, or if the
-//! slices on both sides have content exactly there.
+//! slices on both sides have content exactly there. A band across the picture is
+//! one of these, wherever it is.
 
 use std::ops::Range;
 
@@ -19,6 +20,8 @@ const DISC_SECTOR: usize = 2048;
 const BLOCK: usize = 128;
 /// Neighbours lost in the same way are skipped, up to this distance.
 const MAX_REACH: usize = 8;
+/// Rows of zeros that make a band across a picture, not a part of one.
+const BAND_ROWS: usize = 8;
 /// Blocks next to a cut that must have content in the neighbours.
 const NEAR_CUT: usize = 3;
 const NEAR_LONE_CUT: usize = 8;
@@ -211,12 +214,13 @@ fn plain_zeros(
                     bytes,
                 };
                 let cut = gap.start == Edge::Cut || gap.end == Edge::Cut;
+                let band = is_band(&gap, row_bytes) || is_top(&gap, row_bytes);
                 if cut && gap.start != Edge::Other && gap.end != Edge::Other {
                     in_gaps += gap.bytes.len() / sample_bytes;
                 } else {
                     natural = true;
                 }
-                if cut || gap.end == Edge::Frame {
+                if cut || band || gap.end == Edge::Frame {
                     gaps.push(gap);
                 }
             }
@@ -243,6 +247,20 @@ fn plain_zeros(
         frames,
         lost,
     }
+}
+
+/// Whether the zeros go from side to side, with something above and below.
+fn is_band(gap: &Gap, row_bytes: usize) -> bool {
+    let rows = gap.bytes.start.div_ceil(row_bytes)..gap.bytes.end / row_bytes;
+    rows.len() >= BAND_ROWS && gap.start != Edge::Frame && gap.end != Edge::Frame
+}
+
+/// Whether they go from the top to the end of a row, and no further.
+fn is_top(gap: &Gap, row_bytes: usize) -> bool {
+    gap.start == Edge::Frame
+        && gap.end != Edge::Frame
+        && gap.bytes.end >= BAND_ROWS * row_bytes
+        && gap.bytes.end.is_multiple_of(row_bytes)
 }
 
 /// Compressed data are never zero for long, except where they end and where
@@ -332,6 +350,8 @@ fn contradicted(gap: &Gap, frame: (usize, usize), sides: [Option<&FrameZeros>; 2
     let part_missing = |of: usize| both && missing * BLOCK >= frame_bytes / of;
     match (gap.start, gap.end) {
         (Edge::Cut, Edge::Cut) => share >= 0.5,
+        // The body goes on in the slices before and after.
+        _ if both && is_band(gap, row_bytes) && share >= 0.25 => true,
         // The copy stopped here, wherever that was.
         (_, Edge::Frame) if whole_rows => all_missing(5),
         (Edge::Cut, Edge::Frame) => {
@@ -339,6 +359,7 @@ fn contradicted(gap: &Gap, frame: (usize, usize), sides: [Option<&FrameZeros>; 2
                 || part_missing(20) && from_start(NEAR_LONE_CUT)
         }
         (_, Edge::Frame) => all_missing(20) || part_missing(5) && from_start(NEAR_LONE_CUT),
+        _ if is_top(gap, row_bytes) => all_missing(5),
         // It began in the frame before.
         (Edge::Frame, Edge::Cut) if whole_rows => all_missing(5),
         (Edge::Frame, Edge::Cut) => all_missing(frame_bytes) && from_end(NEAR_CUT),

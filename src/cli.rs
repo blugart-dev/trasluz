@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::doctor::Status;
 use crate::error::Error;
 use crate::i18n::Language;
 use crate::render::{
     RenderedImage, render_mip, render_slice, slice_required_native_slices, write_png,
 };
 use crate::volume::{
-    SeriesSummary, SkippedEntry, Volume, load_selected_series_metadata, scan_series_metadata,
+    SeriesSummary, SkippedEntry, Volume, load_selected_series_everywhere, scan_series_everywhere,
 };
 
 mod doctor;
@@ -65,16 +66,21 @@ fn save_image(lang: Language, image: &RenderedImage, path: &Path) -> Result<(), 
     })
 }
 
-fn command_series(dir: &Path) -> Result<(), Error> {
-    let scan = scan_series_metadata(dir)?;
-    let series = scan.volumes.iter().map(Volume::summary).collect();
+fn command_series(dir: &Path) -> Result<u8, Error> {
+    let scan = scan_series_everywhere(dir)?;
+    let series: Vec<_> = scan.volumes.iter().map(Volume::summary).collect();
+    // As the check says it.
+    let code = match series.is_empty() {
+        true => doctor::exit_code(Status::NoStudies),
+        false => 0,
+    };
     let payload = SeriesJson {
         series,
         skipped: scan.skipped,
     };
     let json = serde_json::to_string(&payload)
         .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
-    write_json(&json)
+    write_json(&json).map(|()| code)
 }
 
 fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
@@ -85,7 +91,7 @@ fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     let out = options.required("out")?;
     options.finish()?;
 
-    let mut selected = load_selected_series_metadata(dir, &series_uid)?;
+    let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
     let required = slice_required_native_slices(&selected.volume, plane, index)?;
     selected.load_native_slices(&required)?;
     let image = render_slice(&selected.volume, plane, index, window)?;
@@ -100,7 +106,7 @@ fn command_mip(dir: &Path, lang: Language, options: &mut Options) -> Result<(), 
     let out = options.required("out")?;
     options.finish()?;
 
-    let mut selected = load_selected_series_metadata(dir, &series_uid)?;
+    let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
     if selected.volume.color {
         return Err(said(lang.texts().cli.no_color_mip.to_string()));
     }
@@ -116,7 +122,7 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     let [x, y, z] = options.voxel()?;
     options.finish()?;
 
-    let mut selected = load_selected_series_metadata(dir, &series_uid)?;
+    let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
     let volume = &selected.volume;
     if x >= volume.cols || y >= volume.rows || z >= volume.slices {
         return Err(said((lang.texts().cli.outside)(
@@ -219,9 +225,15 @@ fn command_mcp(args: &[OsString], lang: Language) -> Result<(), Error> {
 
 /// The folder after the name of the command.
 fn folder_argument(args: &[OsString], lang: Language) -> Result<&OsString, Error> {
-    args.get(1)
+    let folder = args
+        .get(1)
         .filter(|folder| !folder.to_string_lossy().starts_with("--"))
-        .ok_or_else(|| needs_a_folder(args, lang))
+        .ok_or_else(|| needs_a_folder(args, lang))?;
+    if Path::new(folder).is_file() {
+        let command = args[0].to_string_lossy();
+        return Err(said((lang.texts().cli.only_folders)(&command)));
+    }
+    Ok(folder)
 }
 
 fn needs_a_folder(args: &[OsString], lang: Language) -> Error {
@@ -238,26 +250,28 @@ fn is_command(text: &str) -> bool {
     )
 }
 
-fn run_command(args: &[OsString], lang: Language) -> Result<(), Error> {
+fn run_command(args: &[OsString], lang: Language) -> Result<u8, Error> {
     let Some(command) = args.first().filter(|_| !doctor::is_by_hand(args)) else {
-        return doctor::by_hand(args, lang);
+        return doctor::by_hand(args, lang).map(|()| 0);
     };
     let command = command.to_string_lossy();
     let with_folder = |run: fn(&Path, Language, &mut Options) -> Result<(), Error>| {
         let folder = folder_argument(args, lang)?;
         let mut options = Options::parse(lang, &args[2..])?;
-        run(Path::new(folder), lang, &mut options)
+        run(Path::new(folder), lang, &mut options).map(|()| 0)
     };
     match command.as_ref() {
-        "series" if args.len() == 2 => command_series(Path::new(&args[1])),
+        "series" if args.len() == 2 => command_series(Path::new(folder_argument(args, lang)?)),
         "series" => Err(needs_a_folder(args, lang)),
         "slice" => with_folder(command_slice),
         "mip" => with_folder(command_mip),
         "probe" => with_folder(command_probe),
         "doctor" => doctor::command(&args[1..], lang),
-        "help" | "--help" | "-h" => write_stdout_line(&help(lang)),
-        "--version" | "-V" => write_stdout_line(concat!("trasluz ", env!("CARGO_PKG_VERSION"))),
-        "mcp" => command_mcp(args, lang),
+        "help" | "--help" | "-h" => write_stdout_line(&help(lang)).map(|()| 0),
+        "--version" | "-V" => {
+            write_stdout_line(concat!("trasluz ", env!("CARGO_PKG_VERSION"))).map(|()| 0)
+        }
+        "mcp" => command_mcp(args, lang).map(|()| 0),
         other => {
             let mistake = (lang.texts().cli.no_such_command)(other);
             Err(with_help(lang, mistake))
@@ -268,6 +282,12 @@ fn run_command(args: &[OsString], lang: Language) -> Result<(), Error> {
 /// Run the `trasluz` CLI with arguments excluding the program name. Errors are
 /// sentences for the user, in their language.
 pub fn run(args: &[OsString]) -> Result<(), Error> {
+    run_for_code(args).map(|_| ())
+}
+
+/// The same, with the exit code of the program: what `doctor` found, or that
+/// `series` found nothing. Zero for the rest, if they could be done.
+pub fn run_for_code(args: &[OsString]) -> Result<u8, Error> {
     let (lang, args, problem) = take_language(args);
     match problem {
         Some(problem) => Err(problem),

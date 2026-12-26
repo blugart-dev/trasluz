@@ -1,16 +1,16 @@
 //! The readable images of a series, as the sets that the report shows apart.
 
+use std::collections::BTreeSet;
+
 use crate::dicom::DicomImage;
 use crate::doctor::{Issue, Language, Severity};
 use crate::error::Error;
-use crate::volume::{Volume, assemble_volumes_from_images};
+use crate::volume::{
+    EVEN_SPACING_TOLERANCE, Volume, assemble_volumes_from_images, on_another_scale,
+};
 
 use super::series::{FEW_SLICES, Role, SeriesDraft, counted};
 
-/// Slice positions are written with few decimals and some scanners jitter by
-/// a few hundredths of a millimetre. Gaps this close to the nominal one, as a
-/// part of it, are even for any practical use.
-const EVEN_SPACING_TOLERANCE: f64 = 0.05;
 pub(super) const LOCALIZER_TYPES: &[&str] =
     &["LOCALIZER", "SCOUT", "TOPOGRAM", "SURVIEW", "SCANOGRAM"];
 
@@ -133,6 +133,40 @@ fn assembly_notes(volume: &Volume, lang: Language) -> Vec<Issue> {
     notes
 }
 
+/// Whether the values of a CT are Hounsfield units, as everyone expects.
+fn rescale_issues<'a, I: Iterator<Item = &'a DicomImage>>(
+    slices: impl Fn() -> I,
+    lang: Language,
+) -> Vec<Issue> {
+    let texts = &lang.texts().findings;
+    let silent = slices().filter(|image| !image.details.has_rescale).count();
+    [
+        ("no_rescale", silent, &texts.no_rescale),
+        (
+            "uneven_rescale",
+            on_another_scale(slices()),
+            &texts.uneven_rescale,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(code, n, text)| counted(lang, code, Severity::Notice, n, text))
+    .collect()
+}
+
+/// Positions are only comparable from one point of reference.
+fn reference_issue<'a>(
+    slices: impl Iterator<Item = &'a DicomImage>,
+    lang: Language,
+) -> Option<Issue> {
+    let references: BTreeSet<&str> = slices
+        .filter_map(|image| image.details.frame_of_reference_uid.as_deref())
+        .collect();
+    (references.len() > 1).then(|| {
+        let text = lang.texts().findings.several_references.to_string();
+        Issue::new("several_references", Severity::Notice, text)
+    })
+}
+
 /// A set of readable images that the report shows as one card.
 pub(super) struct Stack {
     pub(super) role: Role,
@@ -181,6 +215,11 @@ pub(super) fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) 
                 for (volume, sources) in volumes {
                     let role = classify_role(draft, volume.color, volume.slices, only_secondary);
                     let mut issues = assembly_notes(&volume, lang);
+                    let sliced = || sources.iter().map(|&(image, _)| &images[image]);
+                    if matches!(role, Role::Volume | Role::Single) && volume.modality == "CT" {
+                        issues.extend(rescale_issues(sliced, lang));
+                    }
+                    issues.extend(reference_issue(sliced(), lang));
                     if role == Role::Volume {
                         issues.extend(spacing_issues(&volume, lang));
                     }

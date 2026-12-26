@@ -5,79 +5,19 @@ use crate::error::Error;
 
 use super::elements::defined_pixel_bytes;
 use super::metadata::{
-    describes_an_image, frame_metadata_from_group, hash_digest_bytes, is_known_non_image_sop_class,
-    is_non_image_object, is_standard_image_sop_class, raw_metadata_heap_bytes,
-    resolve_enhanced_frames, top_level_functional_group, validate_uncompressed_pixel_data,
+    all_have_rescale, describes_an_image, frame_metadata_from_group, hash_digest_bytes,
+    is_known_non_image_sop_class, is_non_image_object, is_standard_image_sop_class,
+    raw_metadata_heap_bytes, resolve_enhanced_frames, top_level_functional_group,
+    validate_uncompressed_pixel_data,
 };
 use super::mosaic::{detect_mosaic, offset_position};
+use super::palette::build_palette;
 use super::primitives::parse_error;
 use super::tags::*;
 use super::types::{
-    FrameMetadata, PaletteChannel, PaletteColorLut, PhotometricInterpretation, PixelDataRaw,
-    RawFields, TransferSyntax, ValidatedImage,
+    FrameMetadata, PhotometricInterpretation, PixelDataRaw, RawFields, TransferSyntax,
+    ValidatedImage,
 };
-
-fn build_palette_channel(
-    descriptor: Option<[u16; 3]>,
-    data: Option<Vec<u16>>,
-    name: &str,
-) -> Result<PaletteChannel, Error> {
-    let descriptor = descriptor.ok_or_else(|| {
-        Error::Unsupported(format!(
-            "PALETTE COLOR {name} Palette Color Lookup Table Descriptor is missing; PALETTE COLOR without complete palette LUT metadata is not supported"
-        ))
-    })?;
-    let data = data.ok_or_else(|| {
-        Error::Unsupported(format!(
-            "PALETTE COLOR {name} Palette Color Lookup Table Data is missing; PALETTE COLOR without LUT data is not supported"
-        ))
-    })?;
-    let declared_entries = usize::from(descriptor[0]);
-    let entry_count = if declared_entries == 0 {
-        65_536
-    } else {
-        declared_entries
-    };
-    let bits_per_entry = descriptor[2];
-    if bits_per_entry != 8 && bits_per_entry != 16 {
-        return Err(Error::Unsupported(format!(
-            "PALETTE COLOR {name} palette LUT bits per entry {bits_per_entry} is not supported; only 8 and 16 bits per entry are supported"
-        )));
-    }
-    if data.len() < entry_count {
-        return Err(parse_error(format!(
-            "PALETTE COLOR {name} palette LUT has {} entries, descriptor declares {entry_count}",
-            data.len()
-        )));
-    }
-    let mut values = data;
-    values.truncate(entry_count);
-    Ok(PaletteChannel {
-        first_mapped_value: i32::from(descriptor[1]),
-        bits_per_entry: bits_per_entry as u8,
-        values,
-    })
-}
-
-fn build_palette(fields: &RawFields) -> Result<PaletteColorLut, Error> {
-    Ok(PaletteColorLut {
-        red: build_palette_channel(
-            fields.palette_red_descriptor,
-            fields.palette_red_data.clone(),
-            "Red",
-        )?,
-        green: build_palette_channel(
-            fields.palette_green_descriptor,
-            fields.palette_green_data.clone(),
-            "Green",
-        )?,
-        blue: build_palette_channel(
-            fields.palette_blue_descriptor,
-            fields.palette_blue_data.clone(),
-            "Blue",
-        )?,
-    })
-}
 
 /// Begins the error of a file that says that it is an image and has nothing of
 /// one: it is not that a part of it has been lost.
@@ -128,7 +68,7 @@ impl Reading {
 /// they have no digests.
 pub(super) fn validate_image_fields(
     transfer_syntax: TransferSyntax,
-    fields: RawFields,
+    mut fields: RawFields,
     validate_payload_structure: bool,
     geometry: Geometry,
     memory_budget_bytes: usize,
@@ -742,6 +682,8 @@ pub(super) fn validate_image_fields(
             );
         }
     }
+    let has_rescale = all_have_rescale(&fields);
+    let details = fields.shared_details(has_rescale);
     let pixel_data = fields
         .pixel_data
         .ok_or_else(|| parse_error("missing PixelData (7FE0,0010)"))?;
@@ -794,6 +736,7 @@ pub(super) fn validate_image_fields(
         warnings,
         pixel_digests,
         frames_per_second: fields.frames_per_second,
+        details,
         mosaic,
         pixel_data,
         swap_8bit_ow,

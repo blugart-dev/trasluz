@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::cli::{dir_arg, trasluz};
+use super::cli::{dir_arg, trasluz, was_done};
 use super::*;
 
 pub const TAG_STUDY_UID: Tag = (0x0020, 0x000D);
@@ -185,11 +185,20 @@ pub fn doctor_with(path: &Path, extra: &[&str]) -> Value {
     let output = trasluz(&args);
     let _ = std::fs::remove_file(&report);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("doctor JSON")
+    let json: Value = serde_json::from_slice(&output.stdout).expect("doctor JSON");
+    let expected = match json["verdict_code"].as_str().unwrap() {
+        "ok" | "notice" => 0,
+        "problem" => 2,
+        "unusable" => 3,
+        "unchecked" => 4,
+        _ => 5,
+    };
+    assert_eq!(output.status.code(), Some(expected));
+    json
 }
 
 pub fn doctor(path: &Path) -> Value {

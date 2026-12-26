@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use common::cli::dir_arg;
+use common::cli::{dir_arg, was_done};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -91,7 +91,7 @@ fn check(path: &Path, lang: &str) -> (Value, String) {
     let html = out.path().join("report.html");
     let (path, report) = (dir_arg(path), dir_arg(&html));
     let output = trasluz(&["doctor", &path, "--lang", lang, "--out", &report]);
-    assert!(output.status.success(), "{lang}: {}", stderr(&output));
+    assert!(was_done(&output), "{lang}: {}", stderr(&output));
     (
         serde_json::from_slice(&output.stdout).unwrap(),
         std::fs::read_to_string(html).unwrap(),
@@ -204,7 +204,7 @@ fn free_text_is_escaped_in_every_language() {
             "--out",
             &dir_arg(&html),
         ]);
-        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(was_done(&output), "{}", stderr(&output));
         let html = std::fs::read_to_string(html).unwrap();
         assert!(!html.contains("<script>alert"), "{lang}");
         assert!(html.contains("&lt;script&gt;alert(1)"), "{lang}");
@@ -364,7 +364,7 @@ fn the_language_may_be_given_anywhere_and_is_checked() {
         &["series", "--language", "DE_at.UTF-8", &folder],
     ] {
         let output = trasluz(args);
-        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        assert!(was_done(&output), "{args:?}: {}", stderr(&output));
         // Data for programs does not change with the language.
         let json: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(json["series"].is_array());

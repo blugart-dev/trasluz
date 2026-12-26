@@ -52,10 +52,16 @@ pub fn dir_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Whether it did what it was asked, whatever it found: one is for what could
+/// not be done.
+pub fn was_done(output: &Output) -> bool {
+    matches!(output.status.code(), Some(0 | 2..=5))
+}
+
 pub fn series_json(dir: &Path) -> Value {
     let output = trasluz(&["series".to_string(), dir_arg(dir)]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "series failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );

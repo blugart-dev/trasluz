@@ -202,6 +202,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         but_blank: plural!(unnumbered ", ma è vuota", ", ma sono vuote"),
         nothing_opens: "Non si apre nessuna immagine dell'esame.",
         unchecked: "Trasluz non è riuscito ad aprire le immagini, ma la copia potrebbe essere buona.",
+        no_images: "Questa copia non contiene immagini da controllare.",
     },
     findings: Findings {
         truncated: plural!(
@@ -286,6 +287,15 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} immagine non indica la sua posizione nel corpo; si può guardare, ma non serve per il 3D.",
             "{n} immagini non indicano la loro posizione nel corpo; si possono guardare, ma non servono per il 3D."
         ),
+        no_rescale: plural!(
+            "{n} immagine TAC non dice come convertire i suoi valori in unità Hounsfield; le densità misurate su di essa possono essere sbagliate.",
+            "{n} immagini TAC non dicono come convertire i loro valori in unità Hounsfield; le densità misurate su di esse possono essere sbagliate."
+        ),
+        uneven_rescale: plural!(
+            "{n} immagine usa un'altra scala di valori rispetto al resto della serie; le sue densità possono essere sbagliate.",
+            "{n} immagini usano un'altra scala di valori rispetto al resto della serie; le loro densità possono essere sbagliate."
+        ),
+        several_references: "Le immagini della serie indicano punti di riferimento diversi; potrebbero non essere allineate tra loro.",
         same_position: "Ci sono più immagini diverse nella stessa posizione.",
         several_sizes: "Le immagini hanno dimensioni diverse.",
         several_directions: "Le immagini sono state prese in direzioni diverse.",
@@ -325,7 +335,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} file DICOM che non è un'immagine (un referto o delle annotazioni) è danneggiato.",
             "{n} file DICOM che non sono immagini (referti o annotazioni) sono danneggiati."
         ),
-        no_images: "Ci sono file di un esame, ma nessuna immagine.",
+        no_images: "Ci sono file di un esame, ma nessuna immagine: solo referti, annotazioni, piani o dosi, che Trasluz non controlla.",
         index_corrupt: plural!(only
             "L'indice del disco (DICOMDIR) è danneggiato; alcuni visualizzatori non apriranno il disco.",
             "{n} indici del disco (DICOMDIR) sono danneggiati; alcuni visualizzatori non apriranno il disco."
@@ -385,6 +395,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         lossy: "sono state salvate con una compressione che perde dettagli.",
         unsupported: "usano un formato che Trasluz non sa leggere; potrebbero essere buone.",
         unordered: "i file si leggono, ma non formano una serie ordinata.",
+        no_rescale: "ci sono immagini TAC che non dicono come convertire i loro valori in unità Hounsfield.",
+        uneven_rescale: "ci sono immagini con un'altra scala di valori rispetto al resto della loro serie.",
         other: "hanno lo stesso avviso; guardi ogni serie.",
     },
     impact: Impact {
@@ -411,6 +423,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     advice: Advice {
         try_another_program: "Provi ad aprire la copia con un altro programma (vedi sotto) prima di chiederne un'altra.",
+        expected_images: "Se si aspettava delle immagini, controlli di aver dato la cartella, il disco o lo ZIP intero. Se è così, chieda all'ospedale anche le immagini.",
         someone_else: "Ci sono immagini di un'altra persona: non condivida questa copia e avvisi chi gliel'ha data.",
         clean_the_disc: "Se è un disco, lo pulisca e riprovi, oppure provi su un altro computer.",
         ask_for_another: "Chieda un'altra copia alla clinica o all'ospedale che gliel'ha data. Può inviare questo testo:",
@@ -581,6 +594,7 @@ e prema Invio. Per finire, prema di nuovo Invio.",
         required: say!(option; "Manca l'opzione {option}."),
         no_such_command: say!(command; "Il comando «{command}» non esiste."),
         needs_a_folder: say!(command; "«{command}» ha bisogno di una cartella, e una sola."),
+        only_folders: say!(command; "«{command}» legge solo cartelle. Se quello è uno ZIP, lo decomprima prima, oppure lo controlli intero con «trasluz doctor»."),
         whole_number: say!(option, text; "{option} deve essere un numero intero, 0 o più, non «{text}»."),
         positive_number: say!(option, text; "{option} deve essere un numero intero, 1 o più, non «{text}»."),
         at_most: say!(option, limit; "{option} accetta al massimo {limit}."),
@@ -610,5 +624,7 @@ e prema Invio. Per finire, prema di nuovo Invio.",
         probe: "Dà il valore e la posizione di un punto, in JSON.",
         mcp: "Offre la cartella ad assistenti di IA tramite MCP, in inglese.",
         lang: "Lingua dei messaggi. Senza, quella del sistema.",
+        exit_codes: "Codice di uscita di «doctor»",
+        not_done: "Non è stato possibile fare il controllo",
     },
 };

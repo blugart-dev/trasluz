@@ -104,6 +104,7 @@ pub(crate) fn verdict(findings: &Findings<'_>) -> String {
             format!("{opens}{}.", lang.count(&texts.but_blank, opened))
         }
         Status::Unusable => texts.nothing_opens.to_string(),
+        Status::Unchecked if findings.has("no_images") => texts.no_images.to_string(),
         Status::Unchecked => texts.unchecked.to_string(),
     }
 }
@@ -191,6 +192,8 @@ fn general_message(lang: Language, issue: &Issue) -> String {
         "lossy_compression" => texts.lossy,
         "unsupported_compression" | "unsupported_image" => texts.unsupported,
         "unordered_series" => texts.unordered,
+        "no_rescale" => texts.no_rescale,
+        "uneven_rescale" => texts.uneven_rescale,
         // The numbers of one series would be wrong for the others.
         _ if issue.count.is_some() => texts.other,
         _ => return issue.message.clone(),
@@ -405,6 +408,7 @@ pub(crate) fn what_to_do(findings: &Findings<'_>) -> Vec<String> {
     let texts = &findings.lang.texts().advice;
     let mut advice = Vec::new();
     match findings.status {
+        Status::Unchecked if findings.has("no_images") => advice.push(texts.expected_images),
         Status::Unchecked => advice.push(texts.try_another_program),
         Status::Problem | Status::Unusable => {
             if findings.has("multiple_patients") {
@@ -443,6 +447,7 @@ pub(crate) fn request_text(findings: &Findings<'_>) -> String {
 pub(crate) fn how_to_view(findings: &Findings<'_>, has_viewer: bool) -> Vec<String> {
     // Blank images open, but there is nothing to see in them.
     if findings.status == Status::Unusable
+        || findings.has("no_images")
         || findings.opened == 0 && findings.status != Status::Unchecked
     {
         return Vec::new();

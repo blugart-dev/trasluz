@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, trasluz};
+use common::cli::{dir_arg, trasluz, was_done};
 use common::doctor::*;
 use common::*;
 use serde_json::Value;
@@ -63,7 +63,7 @@ fn check(path: &Path, lang: &str) -> (Value, String) {
         dir_arg(&html_path),
     ]);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

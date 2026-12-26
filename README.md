@@ -200,8 +200,23 @@ All accept `--lang en|es|fr|de|pt|it` ([languages](#languages)).
 
 Flags may be given in any order after `<dir>`, as `--flag value` or
 `--flag=value`. Missing, duplicate, unknown, or invalid options are errors.
-Failures exit non-zero with a diagnostic on stderr and write no partial JSON or
+What could not be done exits with 1, a diagnostic on stderr and no partial JSON or
 PNG. `slice`/`mip` do not create missing parent directories for `--out`.
+
+| Exit code | |
+| --- | --- |
+| `0` | done; for `doctor`, the verdict is `ok` or `notice` |
+| `1` | it could not be done: wrong options, or something that cannot be read |
+| `2` | `doctor`: `problem` |
+| `3` | `doctor`: `unusable` |
+| `4` | `doctor`: `unchecked` |
+| `5` | `doctor`: `no_studies`; `series`: no series can be listed |
+
+With 2 to 5 the JSON and the report are written as always. Dropping a copy on the
+program ends with 0 whatever it has: it is for people.
+
+`series`, `slice`, `mip` and `probe` read folders. A ZIP has to be unpacked first,
+or checked whole with `doctor`.
 
 ### `trasluz series <dir>`
 
@@ -211,8 +226,9 @@ Writes compact JSON (one line, trailing newline):
 {"series":[{"uid":"...","modality":"CT","rows":512,"cols":512,"slices":100,"spacing_mm":[2.0,0.7,0.7],"warnings":[]}],"skipped":[]}
 ```
 
-- Scans `<dir>` non-recursively and groups images by `SeriesInstanceUID`,
-  listing series in ascending UID order. `spacing_mm` is `[z, y, x]`: nominal
+- Scans `<dir>` and the folders inside, and groups images by `SeriesInstanceUID`
+  wherever they are, as `doctor` and the viewer do. Series are listed in ascending
+  UID order; the files of `skipped` have their path from `<dir>`. `spacing_mm` is `[z, y, x]`: nominal
   slice spacing, row spacing, column spacing. Nominal z spacing uses a
   consistent positive `SpacingBetweenSlices` hint, otherwise the median actual
   gap; true slice positions are always used for geometry.
@@ -222,8 +238,7 @@ Writes compact JSON (one line, trailing newline):
     (`DICOMDIR`, structured reports, etc.), invalid palette LUTs, unsupported
  transfer syntaxes, invalid JPEG/JPEG-LS/JPEG Lossless/JPEG 2000 streams, unsupported
     photometric interpretations, Modality LUT Sequence, oversized files,
-    deflated files over the limits, and subdirectories (scanning is
-    flat).
+    deflated files over the limits, links, and folders that cannot be read.
   - Series-level entries `{"uid":"...","reason":"..."}` cover parsed series
     refused during assembly (irregular offsets that do not fit one gantry-tilt
     shear, differing duplicate slices, inconsistent geometry/modality, legacy
@@ -241,8 +256,9 @@ Writes compact JSON (one line, trailing newline):
   derived UIDs.
 - Splitting is geometry-first: unique positions with one consistent orientation
   stay one volume regardless of slice-varying attributes. Exact duplicate
-  slices (identical pixels, full 3-D position within 0.01 mm, orientation,
-  geometry, and acquisition/temporal identity including `InstanceNumber`,
+  slices (identical pixels, however they are compressed, full 3-D position within
+  0.01 mm, orientation, geometry, and, unless they have the same
+  `SOPInstanceUID`, acquisition/temporal identity including `InstanceNumber`,
   `AcquisitionNumber`/`AcquisitionTime`, `ContentTime`, temporal fields, and
   echo/diffusion/inversion descriptors) are dropped with a warning. Differing
   pixels at the same position are never merged; true duplicates are refused.
@@ -253,12 +269,17 @@ Writes compact JSON (one line, trailing newline):
   pixels. Full entropy decoding errors surface lazily when `slice`/`mip`/
   `probe` decode the needed frames.
 - Missing slices and non-uniform spacing are reported in `warnings` with real
-  slice positions preserved (gaps are not compressed). Invalid or conflicting
+  slice positions preserved (gaps are not compressed). Gaps within 5 % of the
+  nominal one only "vary slightly", as for `doctor`.
+- A CT that does not say `RescaleSlope` and `RescaleIntercept`, or has another in
+  some slices, has a warning: its values may not be Hounsfield units. Invalid or conflicting
   spacing hints are ignored with a warning. A series tilted more than 0.5
   degrees from patient axes gets a tilt warning; a linear in-plane shear
   (gantry tilt) gets a signed tilt/shear warning.
 - A nonexistent/non-directory `<dir>` is an error. An empty or all-unusable
-  readable directory succeeds with `"series":[]` and appropriate `skipped`.
+  readable directory gives `"series":[]`, appropriate `skipped` and exit code 5.
+- The UIDs are the real ones. `doctor` replaces them, as they may hold a number of
+  the patient: with `--show-free-text` it writes the same ones as `series`.
 - Non-image objects and single-volume/split details follow the rules above;
   real hospital folders with junk files still expose good series.
 
@@ -325,7 +346,7 @@ plain words what is inside and what is wrong.
 Writes compact JSON to stdout, or to `--json-out FILE`, and a self-contained
 HTML report to `--out`, or to the user's folder described above, whose path is
 then printed on stderr. Without studies, only `--out` writes it. When stdout is a terminal a short summary is printed
-instead of the JSON. Progress goes to stderr. Failures exit non-zero, write no
+instead of the JSON. Progress goes to stderr. Failures exit with 1, write no
 JSON, and are explained in one sentence in the chosen language.
 
 Every finding has a severity, and the verdict (`verdict_code`) follows from the
@@ -334,17 +355,17 @@ worst one:
 | `severity` | Meaning | Examples |
 | --- | --- | --- |
 | `defect` | the copy is bad | truncated, corrupt or blank images; files that say they are images and have none inside; damaged files of other kinds, such as reports; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
-| `notice` | worth knowing | lossy compression; a format Trasluz cannot read; patient data that may be of one person or of two; images that do not form one ordered series; images missing from the `DICOMDIR` |
-| `info` | normal | identical duplicates; tilted scanner; reports among the images; blank slices at the ends |
+| `notice` | worth knowing | lossy compression; a format Trasluz cannot read; patient data that may be of one person or of two; images that do not form one ordered series; a CT that does not say how to get Hounsfield units, or not the same way in every slice; slices with different points of reference; only files that are not images; images missing from the `DICOMDIR` |
+| `info` | normal | identical duplicates, also if one is compressed or has its positions rounded; tilted scanner; reports among the images; blank slices at the ends |
 
-| `verdict_code` | |
-| --- | --- |
-| `ok` | no problems found in what can be checked |
-| `notice` | usable, with notices only |
-| `problem` | usable, with defects |
-| `unusable` | nothing opens, or all that opens is blank, because the copy is bad |
-| `unchecked` | nothing opens, but the reason may be Trasluz and not the copy |
-| `no_studies` | nothing here looks like a study; the report says only that, and what to give instead |
+| `verdict_code` | Exit code | |
+| --- | --- | --- |
+| `ok` | 0 | no problems found in what can be checked |
+| `notice` | 0 | usable, with notices only |
+| `problem` | 2 | usable, with defects |
+| `unusable` | 3 | nothing opens, or all that opens is blank, because the copy is bad |
+| `unchecked` | 4 | nothing opens, but the reason may be Trasluz and not the copy; or there are only segmentations, doses, plans or reports, which it does not check |
+| `no_studies` | 5 | nothing here looks like a study; the report says only that, and what to give instead |
 
 The console, the report and the viewer use the same colours, always with a
 symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
@@ -352,7 +373,7 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
 
 - An image that opens may still not be intact: DICOM has no checksum. The
   check looks for the gaps of zeros that interrupted copies and bad discs
-  leave, and the report says next to the verdict what it cannot see: gaps
+  leave, and for black bands across a slice whose neighbours have content there, and the report says next to the verdict what it cannot see: gaps
   where the image was black anyway, and data replaced by other data.
 - `role_code` says what each series is for: `primary_volume`, `localizer`,
   `derived`, `single_image`, `color`, `separate_images`, `unordered`, `blank`
@@ -741,9 +762,9 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   is never interpreted or redacted.
 - **DICOM structure:** `trasluz doctor` reads `DICOMDIR` indexes to audit missing
   and unreferenced files, but `series`/`slice`/`mip`/`probe` still do not use
-  `DICOMDIR` for selection (`DICOMDIR` is reported skipped by flat scans). The
-  doctor's folder/ZIP input is recursive and link-safe; selected-series loading
-  remains flat. MCP recursive discovery traverses directories without following
+  `DICOMDIR` for selection (`DICOMDIR` is reported skipped). The doctor's folder/ZIP input and the
+  other commands are recursive and link-safe; MCP tools load the folder they
+  are given. MCP recursive discovery traverses directories without following
   links and groups/assembles per folder. The
   doctor does not read password-protected or split ZIP files, or methods other
   than stored and DEFLATE.

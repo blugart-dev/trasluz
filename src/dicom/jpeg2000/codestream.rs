@@ -326,12 +326,8 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
         let (tile_index, psot, tpsot, tnsot) = parse_sot(sot_payload)?;
         current_sot = (marker_start, tile_index, psot, tpsot, tnsot);
     }
-    if codestream.get(pos..).is_some_and(|rest| !rest.is_empty()) {
-        // Allow DICOM/JP2 zero padding after EOC; non-zero trailing bytes are
-        // rejected here.
-        if codestream[pos..].iter().any(|&byte| byte != 0) {
-            return Err(j2k_error("trailing data after EOC marker"));
-        }
+    if !super::only_padding(&codestream[pos..]) {
+        return Err(j2k_error("trailing data after EOC marker"));
     }
     for tile in &mut tiles {
         if tile.parts.is_empty() {
@@ -425,9 +421,10 @@ pub(crate) fn validate_against_dicom(
                 component.bits, info.bits_allocated
             )));
         }
-        if component.signed != info.signed {
-            return Err(j2k_error(format!(
-                "codestream component {index} signedness does not match DICOM PixelRepresentation"
+        // The opposite is told apart in `frame_from_slices`.
+        if component.signed && !info.signed {
+            return Err(j2k_unsupported(format!(
+                "codestream component {index} has a sign and DICOM PixelRepresentation says that it has none"
             )));
         }
     }

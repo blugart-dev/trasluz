@@ -52,7 +52,10 @@ def try_one(exe, work, seed, job):
             os.link(path, target)
     html = work / f"{copy.name}.html"
     done = subprocess.run([exe, "doctor", str(copy), "--out", str(html)],
-                          capture_output=True, encoding="utf8", check=True)
+                          capture_output=True, encoding="utf8")
+    # The others are verdicts.
+    if done.returncode == 1:
+        raise RuntimeError(done.stderr)
     shutil.rmtree(copy)
     report = json.loads(done.stdout)
     issues = list(report["issues"])

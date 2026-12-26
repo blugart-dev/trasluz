@@ -201,8 +201,20 @@ fn tell_result(lang: Language, report: &DoctorReport, path: Option<&Path>) {
     tell(&format!("\n{verdict}"));
 }
 
-/// `trasluz doctor <path> [options]`.
-pub(super) fn command(args: &[OsString], lang: Language) -> Result<(), Error> {
+/// What the program ends with after a check: whoever runs it from another
+/// program does not have to read the report. One is for what could not be done.
+pub(super) const fn exit_code(verdict: Status) -> u8 {
+    match verdict {
+        Status::Ok | Status::Notice => 0,
+        Status::Problem => 2,
+        Status::Unusable => 3,
+        Status::Unchecked => 4,
+        Status::NoStudies => 5,
+    }
+}
+
+/// `trasluz doctor <path> [options]`. Gives the exit code.
+pub(super) fn command(args: &[OsString], lang: Language) -> Result<u8, Error> {
     let Some((input, rest)) = args
         .split_first()
         .filter(|(input, _)| !input.to_string_lossy().starts_with("--"))
@@ -220,7 +232,7 @@ pub(super) fn command(args: &[OsString], lang: Language) -> Result<(), Error> {
     if options.out.is_none() || io::stdout().is_terminal() {
         tell_result(options.lang, &report, path.as_deref());
     }
-    Ok(())
+    Ok(exit_code(report.verdict_code))
 }
 
 /// Undoes what consoles do to dropped paths: quotes around them, and the

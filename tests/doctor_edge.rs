@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::cli::{dir_arg, trasluz};
+use common::cli::{dir_arg, trasluz, was_done};
 use common::doctor::*;
 use common::*;
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn run_doctor(path: &Path, extra: &[&str]) -> (Value, String) {
     args.push(dir_arg(&report));
     let output = trasluz(&args);
     assert!(
-        output.status.success(),
+        was_done(&output),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );

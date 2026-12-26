@@ -201,6 +201,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         but_blank: plural!(unnumbered ", ist aber leer", ", sind aber leer"),
         nothing_opens: "Kein Bild der Untersuchung lässt sich öffnen.",
         unchecked: "Trasluz konnte die Bilder nicht öffnen, aber die Kopie ist vielleicht in Ordnung.",
+        no_images: "Diese Kopie enthält keine Bilder, die zu prüfen wären.",
     },
     findings: Findings {
         truncated: plural!(
@@ -285,6 +286,15 @@ pub(super) static CATALOG: Catalog = Catalog {
             "Bei {n} Bild ist die Lage im Körper nicht angegeben; man kann es ansehen, aber nicht in 3D verwenden.",
             "Bei {n} Bildern ist die Lage im Körper nicht angegeben; man kann sie ansehen, aber nicht in 3D verwenden."
         ),
+        no_rescale: plural!(
+            "{n} CT-Bild sagt nicht, wie seine Werte in Hounsfield-Einheiten umzurechnen sind; darin gemessene Dichten können falsch sein.",
+            "{n} CT-Bilder sagen nicht, wie ihre Werte in Hounsfield-Einheiten umzurechnen sind; darin gemessene Dichten können falsch sein."
+        ),
+        uneven_rescale: plural!(
+            "{n} Bild hat eine andere Werteskala als der Rest der Serie; seine Dichten können falsch sein.",
+            "{n} Bilder haben eine andere Werteskala als der Rest der Serie; ihre Dichten können falsch sein."
+        ),
+        several_references: "Die Bilder der Serie nennen verschiedene Bezugspunkte; vielleicht liegen sie nicht genau übereinander.",
         same_position: "Mehrere verschiedene Bilder liegen an derselben Stelle.",
         several_sizes: "Die Bilder sind verschieden groß.",
         several_directions: "Die Bilder wurden in verschiedenen Richtungen aufgenommen.",
@@ -324,7 +334,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} DICOM-Datei, die kein Bild ist (ein Bericht oder Markierungen), ist beschädigt.",
             "{n} DICOM-Dateien, die keine Bilder sind (Berichte oder Markierungen), sind beschädigt."
         ),
-        no_images: "Es gibt Dateien einer Untersuchung, aber kein Bild.",
+        no_images: "Es gibt Dateien einer Untersuchung, aber kein Bild: nur Befunde, Markierungen, Pläne oder Dosen, die Trasluz nicht prüft.",
         index_corrupt: plural!(only
             "Das Verzeichnis der CD (DICOMDIR) ist beschädigt; manche Bildbetrachter öffnen die CD dann nicht.",
             "{n} Verzeichnisse der CD (DICOMDIR) sind beschädigt; manche Bildbetrachter öffnen die CD dann nicht."
@@ -384,6 +394,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         lossy: "sie wurden mit einer Komprimierung gespeichert, bei der Details verloren gehen.",
         unsupported: "sie haben ein Format, das Trasluz nicht lesen kann; sie sind vielleicht in Ordnung.",
         unordered: "die Dateien sind lesbar, bilden aber keine geordnete Serie.",
+        no_rescale: "CT-Bilder sagen nicht, wie ihre Werte in Hounsfield-Einheiten umzurechnen sind.",
+        uneven_rescale: "einige Bilder haben eine andere Werteskala als der Rest ihrer Serie.",
         other: "sie haben denselben Hinweis; sehen Sie bei jeder Serie nach.",
     },
     impact: Impact {
@@ -413,6 +425,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     advice: Advice {
         try_another_program: "Versuchen Sie, die Kopie mit einem anderen Programm zu öffnen (siehe unten), bevor Sie eine neue verlangen.",
+        expected_images: "Wenn Sie Bilder erwartet haben, prüfen Sie, ob Sie den ganzen Ordner, die ganze CD oder das ganze ZIP genommen haben. Wenn ja, bitten Sie das Krankenhaus auch um die Bilder.",
         someone_else: "Es gibt Bilder einer anderen Person: Geben Sie diese Kopie nicht weiter und sagen Sie der Stelle Bescheid, von der Sie sie haben.",
         clean_the_disc: "Wenn es eine CD ist, reinigen Sie sie und versuchen Sie es noch einmal, oder versuchen Sie es an einem anderen Computer.",
         ask_for_another: "Bitten Sie die Praxis oder das Krankenhaus, von dem Sie die Kopie haben, um eine neue. Sie können diesen Text schicken:",
@@ -584,6 +597,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         required: say!(option; "Die Option {option} fehlt."),
         no_such_command: say!(command; "Den Befehl „{command}“ gibt es nicht."),
         needs_a_folder: say!(command; "„{command}“ braucht genau einen Ordner."),
+        only_folders: say!(command; "„{command}“ liest nur Ordner. Wenn das ein ZIP ist, entpacken Sie es zuerst, oder prüfen Sie es ganz mit „trasluz doctor“."),
         whole_number: say!(option, text; "{option} muss eine ganze Zahl ab 0 sein, nicht „{text}“."),
         positive_number: say!(option, text; "{option} muss eine ganze Zahl ab 1 sein, nicht „{text}“."),
         at_most: say!(option, limit; "{option} darf höchstens {limit} sein."),
@@ -613,5 +627,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         probe: "Gibt Wert und Lage eines Punktes als JSON aus.",
         mcp: "Stellt den Ordner KI-Assistenten über MCP bereit, auf Englisch.",
         lang: "Sprache der Meldungen. Ohne sie gilt die des Systems.",
+        exit_codes: "Exit-Code von „doctor“",
+        not_done: "Die Prüfung konnte nicht durchgeführt werden",
     },
 };

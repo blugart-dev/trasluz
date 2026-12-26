@@ -300,6 +300,46 @@ fn jp2_stream_with_trailing_dicom_pad_byte_decodes() {
     check_samples(&actual, &raw_samples(&raw, 8, false), 0, "jp2-padded");
 }
 
+/// Data Elements have an even length, and not everyone fills it up with a zero:
+/// `US1_J2KR` of pydicom has a 0xFF.
+#[test]
+fn a_codestream_with_any_padding_after_its_end_decodes() {
+    let (stream, raw) = fixture("08_rgb_40.j2k");
+    let mut vector = color("08_rgb_40.j2k", 40, 40, TS_JPEG2000_LOSSLESS, 0);
+    vector.photometric = Some("YBR_RCT");
+    for padding in [&[0xFF][..], &[0xFF, 0xFF], &[0x00, 0xFF]] {
+        let padded = [&stream, padding].concat();
+        let actual = parse_fixture(&vector, &padded);
+        check_samples(&actual, &raw_samples(&raw, 8, false), 0, "padded");
+    }
+}
+
+/// What is not padding still tells that the file is not as it was written.
+#[test]
+fn something_else_after_the_end_is_refused() {
+    let (stream, _) = fixture("01_flat_8x8.j2k");
+    let mut spec = ImageSpec::new("1.2.3.902", 8, 8, Vec::new());
+    spec.bits_allocated = 8;
+    for rest in [&stream[..], &[0x12, 0x34]] {
+        let file = j2k_dicom_file(&spec, TS_JPEG2000_LOSSLESS, &[&stream, rest].concat());
+        assert!(parse_dicom(&file).is_err());
+    }
+}
+
+/// The codestream says that its samples have no sign and the file that they
+/// have: the bits are those of the file, in two's complement, as in
+/// `J2K_pixelrep_mismatch` of pydicom.
+#[test]
+fn samples_without_sign_take_that_of_the_file() {
+    let (stream, raw) = fixture("03_levels_64x48.j2k");
+    assert_eq!(stream[42], 7, "eight bits without sign");
+    // In a file with room for more, the sign is still in the eighth bit.
+    let vector = lossless("03_levels_64x48.j2k", 48, 64, 16, 8, true);
+    let expected = raw_samples(&raw, 8, true);
+    assert!(expected.iter().any(|value| *value < 0));
+    check_samples(&parse_fixture(&vector, &stream), &expected, 0, "signed");
+}
+
 fn check_gradient_precinct(name: &str, rows: u16, cols: u16) {
     let stream = std::fs::read(format!("tests/fixtures/j2k/{name}")).expect("read fixture");
     let vector = lossless("precinct", rows, cols, 8, 8, false);

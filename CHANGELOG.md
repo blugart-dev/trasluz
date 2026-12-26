@@ -3,6 +3,26 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## Unreleased
+
+- The exit code of `doctor` says its verdict: 0 for `ok` and `notice`, 2 `problem`, 3
+  `unusable`, 4 `unchecked`, 5 `no_studies`; 1 is for what could not be done. **It was
+  always 0 before**: scripts that took any other code for a failure have to change.
+- `series`, `slice`, `mip` and `probe` look in the folders inside, as `doctor` and the
+  viewer do, and take a series in several folders as one. `series` exits with 5 if
+  there is none to list. Given a ZIP, they say what to do with it.
+- JPEG 2000 with one more byte at its end, which the standard asks for, is no longer
+  taken for damaged (`US1_J2KR` of pydicom among others).
+- A CT that does not say how to get Hounsfield units, or not the same way in every
+  slice, has a notice. So do slices with different points of reference.
+- The same series twice, compressed and not, or with its positions rounded, is one
+  series with its duplicates, and not images without order or missing slices.
+- `series` and `doctor` agree on when the spacing is uneven.
+- A copy with only segmentations, doses, plans or reports is `unchecked`, not
+  `unusable`, and no text to ask for another one is offered.
+- A black band across a slice, where the slices next to it have content, is lost data
+  wherever it is.
+
 ## 0.1.0-beta.3
 
 - The list of series of the viewer is short: the single images of a study (those to

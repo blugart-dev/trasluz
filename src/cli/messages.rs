@@ -3,10 +3,11 @@
 
 use std::ffi::OsString;
 
-use crate::doctor::InputProblem;
+use crate::doctor::{InputProblem, Status};
 use crate::error::{Error, SeriesProblem};
 use crate::i18n::{Catalog, Language};
 
+use super::doctor::exit_code;
 use super::tone::harmless;
 
 /// A finished sentence, as an error.
@@ -103,6 +104,15 @@ pub(super) fn help(lang: Language) -> String {
     }
     let codes = Language::ALL.map(Language::code).join("|");
     out.push_str(&format!("\n  --lang {codes}\n      {}", texts.lang));
+    let mut exit_codes = vec![(1, texts.not_done)];
+    exit_codes.extend(Status::ALL.map(|status| (exit_code(status), status.label(lang))));
+    // Those of one code stay in the order of the verdicts.
+    exit_codes.sort_by_key(|(code, _)| *code);
+    let heading = lang.labelled(texts.exit_codes, "");
+    out.push_str(&format!("\n\n{}", heading.trim_end()));
+    for (code, meaning) in exit_codes {
+        out.push_str(&format!("\n  {code}  {meaning}"));
+    }
     out
 }
 
