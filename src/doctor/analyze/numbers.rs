@@ -5,6 +5,7 @@
 //! They are only a hint, as hospitals discard images and number them as they
 //! like.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::doctor::{Issue, Language, Severity};
@@ -16,6 +17,9 @@ const MIN_FOR_STEP: usize = 4;
 /// With more missing numbers than this for each image, they are not a count.
 const MAX_MISSING_PER_IMAGE: usize = 10;
 const MAX_LISTED: usize = 3;
+/// In a study of more series than this, those that share a count are not
+/// looked for: each would have to be compared with all the others.
+const MAX_SERIES_COMPARED: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Numbering {
@@ -33,13 +37,15 @@ fn greatest_common_divisor(a: i64, b: i64) -> i64 {
     }
 }
 
-/// `elsewhere` are the numbers of other series that share the count;
-/// `neighbours`, pairs of numbers whose slices touch.
+/// `elsewhere` gives the numbers of other series that share the count;
+/// they are only asked for if something seems to be missing. `neighbours` are
+/// pairs of numbers whose slices touch.
 pub(super) fn check_numbers(
     present: &BTreeSet<i32>,
-    elsewhere: &BTreeSet<i32>,
+    elsewhere: impl FnOnce() -> BTreeSet<i32>,
     neighbours: &BTreeSet<(i32, i32)>,
 ) -> Option<Numbering> {
+    let elsewhere = LazyCell::new(elsewhere);
     let numbers: Vec<i32> = present.iter().copied().collect();
     let distance = |a: i32, b: i32| i64::from(b) - i64::from(a);
     let step = if numbers.len() < MIN_FOR_STEP {
@@ -91,17 +97,22 @@ impl SeriesNumbers {
         }
     }
 
-    pub(super) fn of(&self, series_uid: &str) -> BTreeSet<i32> {
-        self.0.get(series_uid).cloned().unwrap_or_default()
+    pub(super) fn of(&self, series_uid: &str) -> Option<&BTreeSet<i32>> {
+        self.0.get(series_uid)
     }
 
     /// Numbers of the other series that share the count with this one: those
     /// without a number in common.
     pub(super) fn sharing_count_with(&self, series_uid: &str) -> BTreeSet<i32> {
-        let own = self.of(series_uid);
+        let Some(own) = self.of(series_uid) else {
+            return BTreeSet::new();
+        };
+        if self.0.len() > MAX_SERIES_COMPARED {
+            return BTreeSet::new();
+        }
         self.0
             .iter()
-            .filter(|(uid, numbers)| *uid != series_uid && numbers.is_disjoint(&own))
+            .filter(|(uid, numbers)| *uid != series_uid && numbers.is_disjoint(own))
             .flat_map(|(_, numbers)| numbers)
             .copied()
             .collect()
@@ -159,7 +170,7 @@ mod tests {
     fn check(present: &[i32], elsewhere: &[i32], neighbours: &[(i32, i32)]) -> Option<Numbering> {
         check_numbers(
             &present.iter().copied().collect(),
-            &elsewhere.iter().copied().collect(),
+            || elsewhere.iter().copied().collect(),
             &neighbours.iter().copied().collect(),
         )
     }

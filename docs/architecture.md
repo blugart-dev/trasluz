@@ -35,6 +35,8 @@ into focused modules.
     compressed payloads, including selected frames.
   - `reduce.rs` reads compressed data sets from start to end and keeps only
     what the parser uses: deflated files, and large entries of a ZIP.
+  - `cost.rs` counts what the parser will take for the other data sets, so that
+    large ones wait for each other.
   - `api.rs` implements the public parse/read entry points and best-effort UID
     extraction.
   - `charset.rs` reads names and descriptions in the character set that the

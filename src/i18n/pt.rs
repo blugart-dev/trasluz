@@ -46,6 +46,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Série em cores",
         loose: "Imagens avulsas",
         unordered: "Imagens sem ordem 3D",
+        blank: "Vazia",
         unusable: "Não abre",
     },
     not_for_3d: NotFor3d {
@@ -55,6 +56,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "São imagens em cores; são vistas uma a uma, não em 3D.",
         loose: "São vistas uma a uma. Não informam sua posição no corpo, por isso não servem para 3D.",
         unordered: "Os arquivos podem ser lidos, mas não formam uma série ordenada; do jeito que está, não serve para 3D.",
+        blank: "Está vazia, por isso não serve para 3D.",
         unusable: "Não pode ser usada em 3D.",
     },
     modalities: Modalities {
@@ -181,6 +183,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         ),
         but_some_3d: "; alguma série pode sair errada em 3D",
         but_3d: "; a reconstrução em 3D pode sair errada",
+        but_blank: plural!(unnumbered ", mas está vazia", ", mas estão vazias"),
         nothing_opens: "Nenhuma imagem do exame abre.",
         unchecked: "O Trasluz não conseguiu abrir as imagens, mas a cópia pode estar boa.",
     },
@@ -370,6 +373,10 @@ pub(super) static CATALOG: Catalog = Catalog {
     study: StudyTexts {
         fine: "Não encontrei problemas neste exame.",
         nothing_opens: "Nenhuma imagem deste exame abre.",
+        blank: plural!(unnumbered
+            "A única imagem deste exame que abre está vazia.",
+            "As imagens deste exame que abrem estão vazias."
+        ),
         see_notes: "Pode ser usado; veja os avisos de cada série.",
     },
     advice: Advice {
@@ -456,6 +463,7 @@ Agradeço desde já."),
         looking: "Procurando os arquivos…",
         checking: say!(done, total, percent; "Verificando {done}/{total} ({percent})"),
         time_left: say!(seconds; ", faltam uns {seconds} s"),
+        preparing: "Preparando o relatório…",
         saved_in: "Relatório salvo em:",
         keep_private: "Ele contém imagens do paciente: guarde-o e compartilhe-o como um documento médico.",
         cannot_open: "Não consegui abri-lo: procure-o nessa pasta e dê um clique duplo.",

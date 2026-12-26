@@ -49,6 +49,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Série en couleur",
         loose: "Images séparées",
         unordered: "Images sans ordre 3D",
+        blank: "Vide",
         unusable: "Ne s'ouvre pas",
     },
     not_for_3d: NotFor3d {
@@ -58,6 +59,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Ce sont des images en couleur\u{a0}; elles se regardent une par une, pas en 3D.",
         loose: "Elles se regardent une par une. Elles n'indiquent pas leur position dans le corps et ne servent donc pas pour la 3D.",
         unordered: "Les fichiers se lisent, mais ils ne forment pas une série ordonnée\u{a0}; en l'état, elle ne sert pas pour la 3D.",
+        blank: "Elle est vide et ne sert donc pas pour la 3D.",
         unusable: "Elle ne peut pas être utilisée en 3D.",
     },
     modalities: Modalities {
@@ -147,7 +149,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         other: "autre fichier",
         empty: "fichier vide",
         truncated: "fichier tronqué",
-        zeroed: "fichier effacé",
+        zeroed: "fichier vierge",
         unrecognized: "fichier non reconnu",
         is_empty: "Il est vide\u{a0}; ce devrait être une image.",
         is_cut: "Il est tronqué\u{a0}; ce devrait être une image.",
@@ -184,6 +186,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         ),
         but_some_3d: "\u{a0}; certaines séries peuvent donner un mauvais résultat en 3D",
         but_3d: "\u{a0}; la reconstruction en 3D peut être fausse",
+        but_blank: plural!(unnumbered ", mais elle est vide", ", mais elles sont vides"),
         nothing_opens: "Aucune image de l'examen ne s'ouvre.",
         unchecked: "Trasluz n'a pas pu ouvrir les images, mais la copie est peut-être bonne.",
     },
@@ -373,6 +376,10 @@ pub(super) static CATALOG: Catalog = Catalog {
     study: StudyTexts {
         fine: "Je n'ai trouvé aucun problème dans cet examen.",
         nothing_opens: "Aucune image de cet examen ne s'ouvre.",
+        blank: plural!(unnumbered
+            "La seule image de cet examen qui s'ouvre est vide.",
+            "Les images de cet examen qui s'ouvrent sont vides."
+        ),
         see_notes: "Il est utilisable\u{a0}; voyez les remarques de chaque série.",
     },
     advice: Advice {
@@ -459,6 +466,7 @@ Merci."),
         looking: "Recherche des fichiers…",
         checking: say!(done, total, percent; "Vérification {done}/{total} ({percent})"),
         time_left: say!(seconds; ", encore {seconds} s"),
+        preparing: "Préparation du rapport…",
         saved_in: "Rapport enregistré dans\u{a0}:",
         keep_private: "Il contient des images du patient\u{a0}: conservez-le et partagez-le comme un document médical.",
         cannot_open: "Je n'ai pas pu l'ouvrir\u{a0}: cherchez-le dans ce dossier et faites un double-clic dessus.",

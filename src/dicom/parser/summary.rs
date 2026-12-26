@@ -19,6 +19,44 @@ pub(crate) struct DicomSummary {
     pub(crate) instance_number: Option<i32>,
 }
 
+impl DicomSummary {
+    /// Longer texts than this are neither identifiers nor names as the
+    /// standard has them.
+    const USUAL_LENGTH: usize = 64;
+
+    fn texts(&mut self) -> [&mut Option<String>; 8] {
+        [
+            &mut self.series_uid,
+            &mut self.study_uid,
+            &mut self.modality,
+            &mut self.transfer_syntax_uid,
+            &mut self.patient_name,
+            &mut self.patient_id,
+            &mut self.patient_birth_date,
+            &mut self.accession_number,
+        ]
+    }
+
+    /// Memory that its texts take.
+    pub(crate) fn memory(&mut self) -> usize {
+        let list = self.image_type.iter().map(|text| {
+            // Each has a place of its own, of at least some 32 bytes.
+            size_of::<String>() + text.len().max(32)
+        });
+        let list: usize = list.sum();
+        let texts = self.texts().into_iter().flatten();
+        list + texts.map(|text| text.len()).sum::<usize>()
+    }
+
+    /// Forgets the texts that are longer than they should be.
+    pub(crate) fn drop_long_texts(&mut self) {
+        self.image_type = Vec::new();
+        for text in self.texts() {
+            text.take_if(|text| text.len() > Self::USUAL_LENGTH);
+        }
+    }
+}
+
 fn decode_optional_text(value: &[u8]) -> Option<String> {
     decode_text(value).ok().filter(|text| !text.is_empty())
 }

@@ -1,10 +1,10 @@
 //! One small preview per series: a middle slice, with the window the file
 //! asks for, or one taken from its own values when that shows nothing.
 
-use crate::dicom::{DicomImage, Reading, parse_selected_frames_with};
-use crate::render::{RenderedImage, encode_png};
+use std::collections::BTreeMap;
 
-use super::media::MediaInput;
+use crate::dicom::{DicomImage, Reading, read_frames};
+use crate::render::{RenderedImage, encode_png};
 
 /// A preview needs at least this difference between its dark and light
 /// parts, in grey levels, to show anything.
@@ -177,21 +177,30 @@ fn render(image: &DicomImage, frame: usize, samples: &[u16], max_side: usize) ->
     .ok()
 }
 
-/// The first of `candidates` (file index, frame) that shows something, as a
-/// PNG data URI.
-pub(crate) fn preview(
-    media: &MediaInput,
-    candidates: &[(usize, usize)],
+/// Those of `frames` that show something, as PNG data URIs. The file is read
+/// only once.
+pub(crate) fn previews_of(
+    file: &[u8],
+    frames: &[usize],
     max_side: usize,
-) -> Option<String> {
-    candidates.iter().find_map(|&(file, frame)| {
-        let bytes = media.read_dicom(&media.files[file]).ok()?;
-        let (image, frames) = Reading::ALL
-            .iter()
-            .find_map(|reading| parse_selected_frames_with(&bytes, &[frame], *reading).ok())?;
-        let png = render(&image, frame, &frames.first()?.1, max_side)?;
-        Some(format!("data:image/png;base64,{}", base64_encode(&png)))
-    })
+) -> BTreeMap<usize, String> {
+    let mut found = BTreeMap::new();
+    for reading in Reading::ALL {
+        let read = read_frames(file, frames, reading, |image, frame, samples| {
+            let png = samples
+                .ok()
+                .and_then(|samples| render(image, frame, &samples, max_side));
+            if let Some(png) = png {
+                let uri = format!("data:image/png;base64,{}", base64_encode(&png));
+                found.insert(frame, uri);
+            }
+            Ok(())
+        });
+        if read.is_ok() || !found.is_empty() {
+            break;
+        }
+    }
+    found
 }
 
 #[cfg(test)]

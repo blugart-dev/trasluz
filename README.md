@@ -238,7 +238,7 @@ worst one:
 | `ok` | no problems found in what can be checked |
 | `notice` | usable, with notices only |
 | `problem` | usable, with defects |
-| `unusable` | nothing opens, because the copy is bad |
+| `unusable` | nothing opens, or all that opens is blank, because the copy is bad |
 | `unchecked` | nothing opens, but the reason may be Trasluz and not the copy |
 | `no_studies` | nothing here looks like a study; the report says only that |
 
@@ -246,6 +246,9 @@ worst one:
   check looks for the gaps of zeros that interrupted copies and bad discs
   leave, and the report says next to the verdict what it cannot see: gaps
   where the image was black anyway, and data replaced by other data.
+- `role_code` says what each series is for: `primary_volume`, `localizer`,
+  `derived`, `single_image`, `color`, `separate_images`, `unordered`, `blank`
+  (its images open and have nothing in them) or `unusable` (they do not open).
 - `request_text`, the message to ask for another copy, is empty unless there is
   a defect. It has blanks for the name and date, and no patient data.
 - Files without extension, or listed in the `DICOMDIR`, that are empty, cut,
@@ -485,7 +488,8 @@ no authentication/TLS. It has no write tool.
   decoded-memory budget (default 2 GiB via `TRASLUZ_DECODE_MEMORY_MB` and
   aliases, also `parse_dicom_with_memory_limit`). Color
   RGB channels are bounded by the same memory budget. Deflated files are read
-  in pieces: whatever they expand to, only the image takes memory. Compact
+  in pieces: whatever they expand to, only the image takes memory. Files that
+  describe tens of thousands of frames wait for each other. Compact
   16-bit raw slice storage and frame-selective decoding avoid decoding
   unneeded frames.
 - JPEG Lossless supports SOF3 with one component, or three of the same size

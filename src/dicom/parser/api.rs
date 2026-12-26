@@ -3,8 +3,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::Error;
-use crate::limits::DECODING;
+use crate::limits::{DECODING, Permit};
 
+use super::cost::wait_for_room;
 use super::decode::{
     decode_compact_frames, decode_frame_bytes, decode_frame_bytes_compact, decode_frames,
 };
@@ -29,6 +30,8 @@ pub(super) struct ParsedPart10<'a> {
     pub(super) transfer_syntax: TransferSyntax,
     pub(super) fields: RawFields,
     source: Source<'a>,
+    /// Room for what was read of a file that is not deflated.
+    _permit: Option<Permit<'static>>,
 }
 
 /// Where the pixels are.
@@ -79,18 +82,21 @@ pub(super) fn parse_part10_fields(
     memory_budget_bytes: usize,
 ) -> Result<ParsedPart10<'_>, Error> {
     let (transfer_syntax, start) = part10_syntax(data)?;
-    let (fields, source) = if transfer_syntax.is_deflated() {
+    let (fields, source, permit) = if transfer_syntax.is_deflated() {
         let (fields, rest) = Deflated::open(&data[start..], memory_budget_bytes)?;
-        (fields, Source::Deflated(Box::new(rest)))
+        (fields, Source::Deflated(Box::new(rest)), None)
     } else {
         let implicit = transfer_syntax == TransferSyntax::ImplicitVrLittleEndian;
-        let fields = parse_dataset(data, start, implicit, transfer_syntax.byte_order())?;
-        (fields, Source::File(data))
+        let order = transfer_syntax.byte_order();
+        let permit = wait_for_room(data, start, implicit, order, memory_budget_bytes)?;
+        let fields = parse_dataset(data, start, implicit, order)?;
+        (fields, Source::File(data), permit)
     };
     Ok(ParsedPart10 {
         transfer_syntax,
         fields,
         source,
+        _permit: permit,
     })
 }
 
@@ -196,30 +202,22 @@ pub(crate) fn parse_dicom_selected_frames(
     data: &[u8],
     requested: &[usize],
 ) -> Result<(DicomImage, CompactDecodedFrames), Error> {
-    parse_selected_frames_with(data, requested, Reading::STRICT)
-}
-
-pub(crate) fn parse_selected_frames_with(
-    data: &[u8],
-    requested: &[usize],
-    reading: Reading,
-) -> Result<(DicomImage, CompactDecodedFrames), Error> {
     let mut frames = Vec::with_capacity(requested.len());
-    let image = read_frames(data, requested, reading, |frame, samples| {
+    let image = read_frames(data, requested, Reading::STRICT, |_, frame, samples| {
         frames.push((frame, samples?));
         Ok(())
     })?;
     Ok((image, frames))
 }
 
-/// Gives each frame of `requested`, in increasing order, to `emit`, or why it
-/// could not be read: those next to it may be fine. An error of `emit` stops
-/// it. With no frames requested, it only reads the rest of the file.
+/// Gives each frame of `requested`, in increasing order, to `emit`, with what
+/// the file says of it, or why it could not be read: those next to it may be
+/// fine. An error of `emit` stops it. With no frames requested, it only reads the rest of the file.
 pub(crate) fn read_frames(
     data: &[u8],
     requested: &[usize],
     reading: Reading,
-    mut emit: impl FnMut(usize, Result<Vec<u16>, Error>) -> Result<(), Error>,
+    mut emit: impl FnMut(&DicomImage, usize, Result<Vec<u16>, Error>) -> Result<(), Error>,
 ) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
     let mut parsed = parse_part10_fields(data, memory_budget_bytes)?;
@@ -265,13 +263,16 @@ pub(crate) fn read_frames(
     let image = validated.metadata_image();
     let _permit = DECODING.enter(validated.decoding_memory(), memory_budget_bytes);
     let Some(spec) = &validated.mosaic else {
-        decode_stored_frames(&validated, &mut source, &sorted, emit)?;
+        decode_stored_frames(&validated, &mut source, &sorted, |frame, samples| {
+            emit(&image, frame, samples)
+        })?;
         return Ok(image);
     };
     decode_stored_frames(&validated, &mut source, &[0], |_, source| {
         let source = source?;
         for &slice_index in &sorted {
             emit(
+                &image,
                 slice_index,
                 extract_mosaic_tile(&source, validated.cols, spec, slice_index),
             )?;

@@ -431,7 +431,7 @@ pub(crate) fn render_html(report: &DoctorReport) -> String {
         &format!("{icon} {}", report.verdict_level),
     );
     page.element("p class=\"verdict\"", &report.verdict);
-    if report.summary.open_image_count > 0 {
+    if report.summary.open_image_count > 0 && report.verdict_code != Status::Unusable {
         page.element("p class=\"limits\"", &report.disclaimers.integrity);
     }
     page.raw("</section>\n");

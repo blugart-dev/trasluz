@@ -46,6 +46,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Colour series",
         loose: "Separate images",
         unordered: "Images without 3D order",
+        blank: "Blank",
         unusable: "Does not open",
     },
     not_for_3d: NotFor3d {
@@ -55,6 +56,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "These are colour images; they are viewed one by one, not in 3D.",
         loose: "They are viewed one by one. They carry no position in the body (geometry), so they are not for 3D.",
         unordered: "The files can be read, but they do not form one ordered series; it is not for 3D as it is.",
+        blank: "It is blank, so it is not for 3D.",
         unusable: "It cannot be used in 3D.",
     },
     modalities: Modalities {
@@ -181,6 +183,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         ),
         but_some_3d: "; some series may come out wrong in 3D",
         but_3d: "; the 3D model may come out wrong",
+        but_blank: plural!(unnumbered ", but is blank", ", but are blank"),
         nothing_opens: "No image of the study can be opened.",
         unchecked: "Trasluz could not open the images, but the copy may be fine.",
     },
@@ -367,6 +370,10 @@ pub(super) static CATALOG: Catalog = Catalog {
     study: StudyTexts {
         fine: "I found no problems in this study.",
         nothing_opens: "No image of this study can be opened.",
+        blank: plural!(unnumbered
+            "The only image of this study that opens is blank.",
+            "The images of this study that open are blank."
+        ),
         see_notes: "It can be used; see the notes of each series.",
     },
     advice: Advice {
@@ -427,7 +434,7 @@ Thank you."),
         index_counts: say!(named, present; "the DICOMDIR names {named}, of which {present} are present"),
         missing: "Missing (by the DICOMDIR):",
         unlisted: "Present, but not in the DICOMDIR:",
-        zip_not_opened: "ZIP files not opened:",
+        zip_not_opened: "Files in the ZIP not opened:",
         not_dicom: "Files that are not DICOM:",
         keep_private: "This report contains images of the patient. Keep and share it as a medical document.",
     },
@@ -453,6 +460,7 @@ Thank you."),
         looking: "Looking for the files…",
         checking: say!(done, total, percent; "Checking {done}/{total} ({percent})"),
         time_left: say!(seconds; ", about {seconds} s left"),
+        preparing: "Preparing the report…",
         saved_in: "Report saved in:",
         keep_private: "It contains images of the patient: keep and share it as a medical document.",
         cannot_open: "I could not open it: find it in that folder and double-click it.",

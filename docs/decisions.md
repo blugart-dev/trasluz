@@ -64,6 +64,9 @@ by topic rather than by chronology.
   - Files of many threads share 256 MiB: each reserves 8 MiB, and starts again
     with the whole if that is not enough, as only files with tens of thousands
     of frames need more.
+  - The same 256 MiB are for files that are not deflated. Their frames and the
+    elements in them are counted first (`parser/cost.rs`), and those that need
+    over 4 MiB wait: a ZIP makes 65,535 empty frames as small as deflating does.
   - Sizes are checked before the pixels are read, so pixels that the image has
     no place for are never inflated.
   - Elements that describe the image must come before PixelData, as the
@@ -120,6 +123,8 @@ by topic rather than by chronology.
   its file, it counts towards 64 MiB for the whole folder; the files after that
   are skipped. Real images never come near. Of files that do not open, names
   and identifiers of over 1 KiB are not kept, and reasons are cut at 1000 bytes.
+  What they say of themselves counts towards the same 64 MiB if it is over
+  1 KiB; past the limit, texts of over 64 bytes are forgotten, not the file.
 - A file has at most 100 different warnings, and a text element 256 values.
 
 ## Pixel formats, frames, and compression
@@ -573,6 +578,8 @@ by topic rather than by chronology.
     the count or by a file that does not open, blocks that start at a round
     number (1001), and numbers that are not a count.
   - Even steps (4, 8, 12) are only information if the slices are contiguous.
+  - In studies of over 1000 series, which series share a count is not looked
+    for: every one would have to be compared with all the others.
     Of the 48 numbered series of the public studies, 3 have holes, all complete
     or known subsets; none gets a notice.
 - Lost data (`analyze/lost.rs`). An image that opens is not an intact image:
@@ -586,6 +593,9 @@ by topic rather than by chronology.
     are enough. Huffman-coded JPEG can write a flat area as zeros: there the
     ends must be at multiples of 2048 bytes.
   - A blank slice between others with content is a defect in a 3D volume.
+  - Images that open but are all blank are of no use, and the verdict is
+    `unusable`. It says that they open and are blank, not that they do not open:
+    whoever receives the request would open them and see no error.
   - Not noticed, and the report says so: losses where the image was black
     anyway, in the first and last slices or in loose images with black areas,
     in deflated files, and any data replaced by something other than zeros.
@@ -593,7 +603,8 @@ by topic rather than by chronology.
     to the rules must keep `doctor_public.py` free of false alarms.
 - Previews: the middle slice, then others, until one shows contrast; the
   file's window, or percentiles if that shows nothing. No picture is better
-  than a black square.
+  than a black square. The previews of all the series of a file are made in one
+  reading of it: an enhanced file may hold hundreds.
 - Privacy: the MCP allow-list applies: no descriptions, file names or paths
   unless `--show-free-text`; the identity fields never, but free text may
   repeat them, and the report says so.
@@ -691,7 +702,8 @@ by topic rather than by chronology.
   to avoid per-frame copies on large enhanced objects.
 - `tools/oracle/doctor_perf.py` measures the doctor on a synthetic study, and
   `tools/oracle/inflate_bombs.py` the memory of every command with small files
-  that expand to a lot. `tests/memory.rs` counts it in the tests.
+  that expand to a lot. `tests/memory.rs` and `tests/memory_many.rs` count it
+  in the tests.
 - Rendering, scanning, and MCP caches enforce explicit dimension, file-size,
   memory, and cache limits to keep hostile or large inputs bounded.
 

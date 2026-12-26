@@ -1,5 +1,6 @@
 //! Compares who the images belong to, without ever printing it.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use crate::dicom::is_unknown_character;
@@ -22,8 +23,8 @@ pub(super) enum Match {
     Different,
 }
 
-/// More distinct identities than this are compared only among the first ones;
-/// by then the answer is already known.
+/// More distinct identities than this are not even kept: by then the answer
+/// is already known.
 const MAX_COMPARED: usize = 200;
 
 fn fold(upper: char) -> char {
@@ -151,26 +152,45 @@ impl Person {
 
 #[derive(Debug, Default)]
 pub(super) struct Identities {
-    pub(super) people: BTreeSet<Person>,
+    people: BTreeSet<Person>,
     accession_numbers: BTreeSet<String>,
+    worst: OnceCell<Match>,
 }
 
 impl Identities {
     pub(super) fn add(&mut self, person: Person, accession_number: Option<&str>) {
-        self.people.insert(person);
-        self.accession_numbers
-            .extend(accession_number.and_then(normal_code));
+        self.worst.take();
+        if self.people.len() < MAX_COMPARED {
+            self.people.insert(person);
+        }
+        // Only whether there are several matters.
+        if self.accession_numbers.len() < 2 {
+            self.accession_numbers
+                .extend(accession_number.and_then(normal_code));
+        }
+    }
+
+    /// Adds the people of another study.
+    pub(super) fn add_people(&mut self, other: &Self) {
+        for person in &other.people {
+            self.add(person.clone(), None);
+        }
     }
 
     /// The most different pair within this set.
     pub(super) fn worst(&self) -> Match {
-        let people: Vec<&Person> = self.people.iter().take(MAX_COMPARED).collect();
-        people
-            .iter()
-            .enumerate()
-            .flat_map(|(index, a)| people[index + 1..].iter().map(move |b| a.compare(b)))
-            .max()
-            .unwrap_or(Match::Same)
+        *self.worst.get_or_init(|| {
+            let mut worst = Match::Same;
+            for (index, a) in self.people.iter().enumerate() {
+                for b in self.people.iter().skip(index + 1) {
+                    worst = worst.max(a.compare(b));
+                    if worst == Match::Different {
+                        return worst;
+                    }
+                }
+            }
+            worst
+        })
     }
 
     /// Names of the fields with more than one value.

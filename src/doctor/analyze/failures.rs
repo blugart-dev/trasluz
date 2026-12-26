@@ -1,6 +1,6 @@
 //! Files that are DICOM, or claim to be, but could not be read as images.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::dicom::{DicomSummary, TransferSyntax};
 use crate::doctor::media::ReadError;
@@ -201,17 +201,15 @@ pub(super) fn failure_issues(
         FailKind::Unsupported,
         &texts.unsupported,
     );
-    let names: BTreeSet<String> = failed
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for name in failed
         .iter()
         .filter(|record| record.kind == FailKind::UnsupportedCompression)
         .filter_map(|record| record.compression(lang, privacy))
-        .collect();
-    for name in names {
-        let n = failed
-            .iter()
-            .filter(|record| record.kind == FailKind::UnsupportedCompression)
-            .filter(|record| record.compression(lang, privacy).as_ref() == Some(&name))
-            .count();
+    {
+        *names.entry(name).or_default() += 1;
+    }
+    for (name, n) in names {
         let message = lang.count_with(&texts.compression, n, &name);
         issues.push(Issue::counted(
             "unsupported_compression",

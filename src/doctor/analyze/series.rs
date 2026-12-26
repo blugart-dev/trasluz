@@ -34,6 +34,8 @@ pub(super) enum Role {
     Single,
     Derived,
     Localizer,
+    /// All its images open, or some of them, and none has anything in it.
+    Blank,
     Unusable,
 }
 
@@ -47,6 +49,7 @@ impl Role {
             Self::Color => "color",
             Self::Loose => "separate_images",
             Self::Unordered => "unordered",
+            Self::Blank => "blank",
             Self::Unusable => "unusable",
         }
     }
@@ -61,6 +64,7 @@ impl Role {
             Self::Color => texts.color,
             Self::Loose => texts.loose,
             Self::Unordered => texts.unordered,
+            Self::Blank => texts.blank,
             Self::Unusable => texts.unusable,
         }
     }
@@ -75,6 +79,7 @@ impl Role {
             Self::Color => texts.color,
             Self::Loose => texts.loose,
             Self::Unordered => texts.unordered,
+            Self::Blank => texts.blank,
             Self::Unusable => texts.unusable,
         }
     }
@@ -195,8 +200,8 @@ fn missing_numbers(
     numbers: &SeriesNumbers,
 ) -> Option<Issue> {
     let found = check_numbers(
-        &numbers.of(raw_uid),
-        &numbers.sharing_count_with(raw_uid),
+        numbers.of(raw_uid)?,
+        || numbers.sharing_count_with(raw_uid),
         &neighbours(draft, stacks),
     )?;
     let without_number = draft
@@ -461,10 +466,10 @@ fn build_report(
     ));
     issues.extend(nonstandard_issue(lang, draft, &files));
     issues.extend(stack.issues);
-    let role = if readable > 0 && blank >= readable {
-        Role::Unusable
-    } else {
-        stack.role
+    let role = match readable {
+        0 => Role::Unusable,
+        readable if blank >= readable => Role::Blank,
+        _ => stack.role,
     };
     let spacing_mm = stack
         .volume
@@ -478,7 +483,7 @@ fn build_report(
     } else {
         (false, role.why_not_3d(lang).to_string())
     };
-    let usable = role != Role::Unusable;
+    let usable = !matches!(role, Role::Blank | Role::Unusable);
     let status = Status::new(&issues, usable);
     let modality = modality_name(lang, &draft.modality);
     let body_part = privacy.body_part(draft.body_part.as_deref());

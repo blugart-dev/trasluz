@@ -1,6 +1,7 @@
 //! Reads every file once and decodes every image, on all cores, without
 //! holding more than a bounded amount of data.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -11,7 +12,7 @@ use crate::dicom::{
     starts_with_data_set,
 };
 use crate::doctor::media::{MediaInput, ReadError};
-use crate::doctor::thumbnail::preview;
+use crate::doctor::thumbnail::previews_of;
 use crate::doctor::{Language, Progress};
 use crate::error::Error;
 use crate::limits::{Gate, KeptTally, Tally};
@@ -96,7 +97,7 @@ fn decode_all(bytes: &[u8], image: &DicomImage, reading: Reading) -> Result<Fram
     let channels = if image.is_color() { 3 } else { 1 };
     let mut frames = Frames::default();
     let mut first_error = None;
-    read_frames(bytes, &all, reading, |frame, samples| {
+    read_frames(bytes, &all, reading, |_, frame, samples| {
         match samples {
             Ok(samples) => {
                 // As long as it is equal to itself one pixel later.
@@ -126,7 +127,7 @@ fn parse_metadata(bytes: &[u8]) -> Result<(DicomImage, Reading), Error> {
         let read = |geometry| {
             let reading = Reading { geometry, lenient };
             // The pixels come later, frame by frame.
-            let image = read_frames(bytes, &[], reading, |_, _| Ok(()))?;
+            let image = read_frames(bytes, &[], reading, |_, _, _| Ok(()))?;
             Ok((image, reading))
         };
         match read(Geometry::Required) {
@@ -196,6 +197,7 @@ fn scan_file(media: &MediaInput, index: usize, limits: &Limits) -> Content {
             {
                 return Content::Other(prefix);
             }
+            let summary = limits.kept.admit_summary(summary);
             failed(FailedRecord::from_error(index, &error, summary))
         }
     }
@@ -220,23 +222,46 @@ pub(super) fn scan_files(
 }
 
 /// One preview per series, from its candidate slices: file and frame, best
-/// first.
+/// first. The best ones of all the series are tried first, and then the next
+/// ones of those that got none: a file with hundreds of series is read a few
+/// times and not hundreds.
 pub(super) fn previews(
     media: &MediaInput,
     candidates: &[Vec<(usize, usize)>],
     max_side: usize,
 ) -> Vec<Option<String>> {
     let limits = Limits::new();
-    let make = |position: usize| {
-        let slices = &candidates[position];
-        let largest = slices
-            .iter()
-            .map(|&(file, _)| media.size(&media.files[file]))
-            .max();
-        let _file_permit = limits.reading.enter(largest.unwrap_or(0), limits.budget);
-        preview(media, slices, max_side)
-    };
-    in_parallel(candidates.len(), make, |_| {})
+    let mut found: Vec<Option<String>> = vec![None; candidates.len()];
+    let most = candidates.iter().map(Vec::len).max().unwrap_or(0);
+    for round in 0..most {
+        // Frame and series of what is wanted of each file.
+        let mut wanted: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (series, slices) in candidates.iter().enumerate() {
+            if found[series].is_none()
+                && let Some(&(file, frame)) = slices.get(round)
+            {
+                wanted.entry(file).or_default().push((frame, series));
+            }
+        }
+        let wanted: Vec<_> = wanted.into_iter().collect();
+        let make = |position: usize| {
+            let (file, slices) = &wanted[position];
+            let file = &media.files[*file];
+            let _file_permit = limits.reading.enter(media.size(file), limits.budget);
+            let frames: Vec<usize> = slices.iter().map(|&(frame, _)| frame).collect();
+            media
+                .read_dicom(file)
+                .map(|bytes| previews_of(&bytes, &frames, max_side))
+                .unwrap_or_default()
+        };
+        let made = in_parallel(wanted.len(), make, |_| {});
+        for ((_, slices), images) in wanted.iter().zip(made) {
+            for (frame, series) in slices {
+                found[*series] = images.get(frame).cloned();
+            }
+        }
+    }
+    found
 }
 
 /// Runs `work(0..total)` on all cores and returns the results in order.

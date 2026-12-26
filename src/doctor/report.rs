@@ -90,6 +90,9 @@ pub(crate) fn verdict(findings: &Findings<'_>) -> String {
             };
             format!("{opens}{lost}{three_d}.")
         }
+        Status::Unusable if opened > 0 => {
+            format!("{opens}{}.", lang.count(&texts.but_blank, opened))
+        }
         Status::Unusable => texts.nothing_opens.to_string(),
         Status::Unchecked => texts.unchecked.to_string(),
     }
@@ -235,7 +238,10 @@ pub(crate) fn request_text(findings: &Findings<'_>) -> String {
 }
 
 pub(crate) fn how_to_view(findings: &Findings<'_>, has_viewer: bool) -> Vec<String> {
-    if findings.opened == 0 && findings.status != Status::Unchecked {
+    // Blank images open, but there is nothing to see in them.
+    if findings.status == Status::Unusable
+        || findings.opened == 0 && findings.status != Status::Unchecked
+    {
         return Vec::new();
     }
     let texts = &findings.lang.texts().viewing;

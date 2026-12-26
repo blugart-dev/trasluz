@@ -47,6 +47,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Serie en color",
         loose: "Imágenes sueltas",
         unordered: "Imágenes sin orden 3D",
+        blank: "Vacía",
         unusable: "No se abre",
     },
     not_for_3d: NotFor3d {
@@ -56,6 +57,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Son imágenes en color; se ven una a una, no en 3D.",
         loose: "Se ven una a una. No llevan su posición en el cuerpo, así que no sirven para 3D.",
         unordered: "Los archivos se leen, pero no forman una serie ordenada; no sirve para 3D tal como está.",
+        blank: "Está vacía, así que no sirve para 3D.",
         unusable: "No se puede usar en 3D.",
     },
     modalities: Modalities {
@@ -182,6 +184,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         ),
         but_some_3d: "; alguna serie puede salir mal en 3D",
         but_3d: "; la reconstrucción en 3D puede salir mal",
+        but_blank: plural!(unnumbered ", pero está vacía", ", pero están vacías"),
         nothing_opens: "No se abre ninguna imagen del estudio.",
         unchecked: "Trasluz no ha podido abrir las imágenes, pero puede que la copia esté bien.",
     },
@@ -371,6 +374,10 @@ pub(super) static CATALOG: Catalog = Catalog {
     study: StudyTexts {
         fine: "No he encontrado problemas en este estudio.",
         nothing_opens: "No se abre ninguna imagen de este estudio.",
+        blank: plural!(unnumbered
+            "La única imagen de este estudio que se abre está vacía.",
+            "Las imágenes de este estudio que se abren están vacías."
+        ),
         see_notes: "Se puede usar; mire los avisos de cada serie.",
     },
     advice: Advice {
@@ -457,6 +464,7 @@ Gracias."),
         looking: "Buscando los archivos…",
         checking: say!(done, total, percent; "Revisando {done}/{total} ({percent})"),
         time_left: say!(seconds; ", quedan unos {seconds} s"),
+        preparing: "Preparando el informe…",
         saved_in: "Informe guardado en:",
         keep_private: "Contiene imágenes del paciente: guárdelo y compártalo como un documento médico.",
         cannot_open: "No he podido abrirlo: búsquelo en esa carpeta y haga doble clic.",

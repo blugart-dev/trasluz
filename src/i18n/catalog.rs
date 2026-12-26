@@ -92,6 +92,7 @@ pub(crate) struct Roles {
     pub(crate) color: Text,
     pub(crate) loose: Text,
     pub(crate) unordered: Text,
+    pub(crate) blank: Text,
     pub(crate) unusable: Text,
 }
 
@@ -103,6 +104,7 @@ pub(crate) struct NotFor3d {
     pub(crate) color: Text,
     pub(crate) loose: Text,
     pub(crate) unordered: Text,
+    pub(crate) blank: Text,
     pub(crate) unusable: Text,
 }
 
@@ -241,6 +243,8 @@ pub(crate) struct Verdict {
     pub(crate) but_lost: Plural,
     pub(crate) but_some_3d: Text,
     pub(crate) but_3d: Text,
+    /// Of the images that open, as many as there are.
+    pub(crate) but_blank: Plural,
     pub(crate) nothing_opens: Text,
     pub(crate) unchecked: Text,
 }
@@ -358,6 +362,8 @@ pub(crate) struct Impact {
 pub(crate) struct StudyTexts {
     pub(crate) fine: Text,
     pub(crate) nothing_opens: Text,
+    /// Of the images that open, as many as there are.
+    pub(crate) blank: Plural,
     pub(crate) see_notes: Text,
 }
 
@@ -446,6 +452,8 @@ pub(crate) struct Console {
     /// Done, total and percentage. With `time_left`, at most 60 characters.
     pub(crate) checking: With3,
     pub(crate) time_left: With1,
+    /// While the previews are made, which may take a while.
+    pub(crate) preparing: Text,
     pub(crate) saved_in: Text,
     pub(crate) keep_private: Text,
     pub(crate) cannot_open: Text,

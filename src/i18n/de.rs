@@ -46,6 +46,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Farbserie",
         loose: "Einzelne Bilder",
         unordered: "Bilder ohne 3D-Reihenfolge",
+        blank: "Leer",
         unusable: "Lässt sich nicht öffnen",
     },
     not_for_3d: NotFor3d {
@@ -55,6 +56,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         color: "Das sind Farbbilder; man sieht sie einzeln an, nicht in 3D.",
         loose: "Man sieht sie einzeln an. Ihre Lage im Körper ist nicht angegeben, deshalb eignen sie sich nicht für 3D.",
         unordered: "Die Dateien sind lesbar, bilden aber keine geordnete Serie; so eignet sie sich nicht für 3D.",
+        blank: "Sie ist leer und eignet sich deshalb nicht für 3D.",
         unusable: "Sie lässt sich nicht in 3D verwenden.",
     },
     modalities: Modalities {
@@ -144,7 +146,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         other: "andere Datei",
         empty: "leere Datei",
         truncated: "abgeschnittene Datei",
-        zeroed: "gelöschte Datei",
+        zeroed: "mit Nullen gefüllte Datei",
         unrecognized: "nicht erkannte Datei",
         is_empty: "Sie ist leer; es sollte ein Bild sein.",
         is_cut: "Sie ist abgeschnitten; es sollte ein Bild sein.",
@@ -181,6 +183,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         ),
         but_some_3d: "; manche Serien können in 3D fehlerhaft werden",
         but_3d: "; das 3D-Modell kann fehlerhaft werden",
+        but_blank: plural!(unnumbered ", ist aber leer", ", sind aber leer"),
         nothing_opens: "Kein Bild der Untersuchung lässt sich öffnen.",
         unchecked: "Trasluz konnte die Bilder nicht öffnen, aber die Kopie ist vielleicht in Ordnung.",
     },
@@ -373,6 +376,10 @@ pub(super) static CATALOG: Catalog = Catalog {
     study: StudyTexts {
         fine: "Ich habe in dieser Untersuchung keine Probleme gefunden.",
         nothing_opens: "Kein Bild dieser Untersuchung lässt sich öffnen.",
+        blank: plural!(unnumbered
+            "Das einzige Bild dieser Untersuchung, das sich öffnen lässt, ist leer.",
+            "Die Bilder dieser Untersuchung, die sich öffnen lassen, sind leer."
+        ),
         see_notes: "Sie ist verwendbar; beachten Sie die Hinweise zu jeder Serie.",
     },
     advice: Advice {
@@ -459,6 +466,7 @@ Vielen Dank."),
         looking: "Dateien werden gesucht…",
         checking: say!(done, total, percent; "Prüfe {done}/{total} ({percent})"),
         time_left: say!(seconds; ", noch etwa {seconds} s"),
+        preparing: "Der Prüfbericht wird erstellt…",
         saved_in: "Prüfbericht gespeichert in:",
         keep_private: "Er enthält Bilder des Patienten: Bewahren Sie ihn auf und geben Sie ihn weiter wie ein medizinisches Dokument.",
         cannot_open: "Ich konnte ihn nicht öffnen: Suchen Sie ihn in diesem Ordner und doppelklicken Sie darauf.",

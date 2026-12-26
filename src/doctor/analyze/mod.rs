@@ -286,6 +286,11 @@ fn build_study(
         usable,
     );
     let image_count = series.iter().map(|series| series.image_count).sum();
+    let opened: usize = series
+        .iter()
+        .map(|series| series.readable_image_count)
+        .sum();
+    let texts = &lang.texts().study;
     let mut modalities: Vec<String> = Vec::new();
     for entry in &series {
         if !modalities.contains(&entry.modality) {
@@ -309,13 +314,13 @@ fn build_study(
         series_count: series.len(),
         usable,
         usable_reason: match status {
-            Status::Ok => lang.texts().study.fine,
+            Status::Ok => texts.fine.to_string(),
+            Status::Unusable if opened > 0 => lang.count(&texts.blank, opened),
             Status::Unusable | Status::Unchecked | Status::NoStudies => {
-                lang.texts().study.nothing_opens
+                texts.nothing_opens.to_string()
             }
-            Status::Notice | Status::Problem => lang.texts().study.see_notes,
-        }
-        .to_string(),
+            Status::Notice | Status::Problem => texts.see_notes.to_string(),
+        },
         identity_inconsistent: inconsistent,
         identity_inconsistent_fields: if inconsistent {
             draft
@@ -418,9 +423,7 @@ fn copy_issues(
     // Within one study it is said there; here, only between studies.
     let mut everyone = Identities::default();
     for study in studies.values() {
-        everyone
-            .people
-            .extend(study.identities.people.iter().cloned());
+        everyone.add_people(&study.identities);
     }
     let already = studies
         .values()
@@ -509,6 +512,7 @@ pub(crate) fn analyze_media(
     media_issues.extend(index.issues);
     media_issues.extend(other_file_issues(&other_files, lang));
 
+    progress.note(lang.texts().console.preparing);
     let (studies, unknown) = group(images, failed, &object_records);
     let mut issues = media_issues.clone();
     issues.extend(copy_issues(&studies, &unknown, objects, lang, &privacy));

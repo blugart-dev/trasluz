@@ -22,9 +22,9 @@ use super::types::{Header, RawFields, TransferSyntax};
 const USUAL_COST: usize = 8 * 1024 * 1024;
 const LARGEST_COST: usize = 256 * 1024 * 1024;
 /// What the parser makes of an element, besides its value.
-const ELEMENT_COST: usize = 128;
+pub(super) const ELEMENT_COST: usize = 128;
 /// The same for each of the texts in a value.
-const TEXT_COST: usize = 48;
+pub(super) const TEXT_COST: usize = 48;
 const FRAME_COST: usize = 1024;
 const ITEM_COST: usize = 128;
 /// Outside of frames there is a place for some 70 elements.

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
-use crate::dicom::DicomImage;
+use crate::dicom::{DicomImage, DicomSummary};
 use crate::error::Error;
 
 const MIB: usize = 1024 * 1024;
@@ -116,6 +116,9 @@ impl KeptTally {
     /// How many times larger than its file a description may be without being
     /// counted.
     const RATIO: usize = 10;
+    /// The same for what a file that does not open says of itself: names and
+    /// identifiers take a few hundred bytes.
+    const USUAL_SUMMARY: usize = 1024;
 
     pub(crate) const fn new() -> Self {
         Self(Tally::new(Self::LIMIT))
@@ -130,6 +133,16 @@ impl KeptTally {
             "files whose descriptions are much larger than themselves are not read past {} bytes in total",
             Self::LIMIT
         )))
+    }
+
+    /// What to keep of a file that does not open. Past the limit, without the
+    /// texts that are longer than they should be.
+    pub(crate) fn admit_summary(&self, mut summary: DicomSummary) -> DicomSummary {
+        let size = summary.memory();
+        if size > Self::USUAL_SUMMARY && !self.0.add(size) {
+            summary.drop_long_texts();
+        }
+        summary
     }
 }
 
@@ -173,6 +186,24 @@ mod tests {
         let cut = shortened("ñ".repeat(600) + "a");
         assert_eq!(cut, "ñ".repeat(500) + "…");
         assert_eq!(shortened("a".to_string() + &"ñ".repeat(600)).len(), 999 + 3);
+    }
+
+    #[test]
+    fn what_a_broken_file_says_of_itself_is_kept_if_it_is_what_it_should_be() {
+        let summary = |letters: usize| DicomSummary {
+            series_uid: Some("1.2.3".to_string()),
+            patient_name: Some("A".repeat(letters)),
+            image_type: vec!["X".to_string(); letters],
+            ..DicomSummary::default()
+        };
+        let kept = KeptTally::new();
+        assert!(kept.0.add(KeptTally::LIMIT - 20_000));
+        for (letters, name) in [(300, 300), (300, 0), (10, 10)] {
+            let summary = kept.admit_summary(summary(letters));
+            assert_eq!(summary.series_uid.as_deref(), Some("1.2.3"));
+            assert_eq!(summary.patient_name.unwrap_or_default().len(), name);
+            assert_eq!(summary.image_type.len(), name);
+        }
     }
 
     #[test]

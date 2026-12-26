@@ -20,8 +20,15 @@ macro_rules! say {
 }
 
 /// The singular and the plural of a text about `{n}` things. `only` marks a
-/// singular that does not say the number; other data goes before a `;`.
+/// singular that does not say the number, and `unnumbered` that neither does;
+/// other data goes before a `;`.
 macro_rules! plural {
+    (unnumbered $one:literal, $many:literal) => {
+        $crate::i18n::catalog::Plural {
+            one: |_| $one.to_string(),
+            many: |_| $many.to_string(),
+        }
+    };
     (only $one:literal, $many:literal) => {
         $crate::i18n::catalog::Plural {
             one: |_| $one.to_string(),

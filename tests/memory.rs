@@ -2,83 +2,23 @@
 //! large for a reason still open.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::doctor::*;
 use common::pack::Packer;
 use common::*;
+use counting::{MB, alone, within};
 use trasluz::dicom::parse_dicom;
 use trasluz::doctor::{DoctorOptions, DoctorReport, Language, diagnose_path, to_json};
 use trasluz::volume::scan_directory;
 
-/// Counts the bytes in use, and the most there were at once.
-struct Counting;
-
-static NOW: AtomicUsize = AtomicUsize::new(0);
-static MOST: AtomicUsize = AtomicUsize::new(0);
-
-fn taken(bytes: usize) {
-    let now = NOW.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    MOST.fetch_max(now, Ordering::Relaxed);
-}
-
-// SAFETY: everything is left to the system; this only counts.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        taken(layout.size());
-        // SAFETY: the caller keeps the same promises.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, place: *mut u8, layout: Layout) {
-        // SAFETY: the caller keeps the same promises.
-        unsafe { System.dealloc(place, layout) };
-        NOW.fetch_sub(layout.size(), Ordering::Relaxed);
-    }
-
-    unsafe fn realloc(&self, place: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        // As if both were there for a moment, which they often are.
-        taken(size);
-        // SAFETY: the caller keeps the same promises.
-        let moved = unsafe { System.realloc(place, layout, size) };
-        NOW.fetch_sub(layout.size(), Ordering::Relaxed);
-        moved
-    }
-}
-
-#[global_allocator]
-static COUNTING: Counting = Counting;
-
-/// One test at a time, or they would count each other.
-fn alone() -> MutexGuard<'static, ()> {
-    static ALONE: Mutex<()> = Mutex::new(());
-    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-const MB: usize = 1 << 20;
 /// What the hostile files of these tests expand to.
 const HUGE: usize = 100 * MB;
 /// Far more than their images need, far less than they expand to.
 const ENOUGH: usize = 40 * MB;
-
-#[track_caller]
-fn within<T>(limit: usize, what: &str, work: impl FnOnce() -> T) -> T {
-    let before = NOW.load(Ordering::Relaxed);
-    MOST.store(before, Ordering::Relaxed);
-    let result = work();
-    let most = MOST.load(Ordering::Relaxed) - before;
-    assert!(
-        most <= limit,
-        "{what}: {} MB, over {} MB",
-        most / MB,
-        limit / MB
-    );
-    result
-}
 
 const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
 const UID: &str = "1.2.3.910";
