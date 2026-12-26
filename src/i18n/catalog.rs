@@ -54,6 +54,8 @@ pub(crate) struct Numbers {
 
 pub(crate) struct Words {
     pub(crate) images: Plural,
+    /// `n` of a total, when not all of them open.
+    pub(crate) images_of: Plural<With2>,
     pub(crate) series: Plural,
     pub(crate) more_series: Plural,
     pub(crate) studies: Plural,
@@ -122,6 +124,8 @@ pub(crate) struct NotFor3d {
     pub(crate) unordered: Text,
     pub(crate) blank: Text,
     pub(crate) unusable: Text,
+    /// Of any role, when some of its files are clips.
+    pub(crate) clips: Plural,
 }
 
 pub(crate) struct Modalities {
@@ -390,6 +394,8 @@ pub(crate) struct Advice {
     pub(crate) someone_else: Text,
     pub(crate) clean_the_disc: Text,
     pub(crate) ask_for_another: Text,
+    /// What to give when there are no studies.
+    pub(crate) give_the_copy: Text,
     /// The message to send, with the list of problems.
     pub(crate) request: With1,
 }
@@ -439,6 +445,27 @@ pub(crate) struct ViewerTexts {
     pub(crate) how_to_measure: Text,
     pub(crate) cannot_measure: Text,
     pub(crate) cannot_show: Text,
+    pub(crate) play: Text,
+    pub(crate) pause: Text,
+    pub(crate) speed: Text,
+    /// Images per second, as the file says.
+    pub(crate) pace: With1,
+    /// The same when it does not say it.
+    pub(crate) pace_unknown: With1,
+    pub(crate) how_to_play: Text,
+    /// Where images are missing, before what is wrong there.
+    pub(crate) gap_between: With2,
+    pub(crate) gap_before: Text,
+    pub(crate) gap_after: Text,
+    /// What is wrong when the slices are only too far apart.
+    pub(crate) gap_wide: Text,
+    pub(crate) how_to_gaps: Text,
+    /// The whole body at once, and back to the slices.
+    pub(crate) overall: Text,
+    pub(crate) slices: Text,
+    pub(crate) from_front: Text,
+    pub(crate) from_side: Text,
+    pub(crate) about_overall: Text,
 }
 
 /// What the report does not say.

@@ -784,6 +784,7 @@ pub(super) fn validate_image_fields(
         lossy_image_compression,
         warnings,
         pixel_digests,
+        frames_per_second: fields.frames_per_second,
         mosaic,
         pixel_data,
         swap_8bit_ow,

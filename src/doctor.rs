@@ -2,7 +2,6 @@
 //! plain language what is usable and what is wrong, and only when something is
 //! wrong writes the text to ask for another copy.
 
-use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +12,7 @@ use serde::Serialize;
 
 use crate::error::Error;
 
+mod album;
 mod analyze;
 mod html;
 mod media;
@@ -22,10 +22,11 @@ mod thumbnail;
 mod zip;
 
 pub use crate::i18n::Language;
-pub(crate) use html::{colour, esc, findings, icon, tone};
+pub(crate) use album::{Album, Clip, Gap, Overall};
+pub(crate) use html::{colour, esc, findings, icon, marked_findings, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
-pub(crate) use report::{Line, Reasons, number, reasons, title};
+pub(crate) use report::{About, Line, Reasons, number, reasons, title};
 pub(crate) use thumbnail::{slices_to_try, window_of};
 
 #[derive(Debug, Clone)]
@@ -474,20 +475,6 @@ pub struct DoctorReport {
     pub how_to_view: Vec<String>,
     pub thumbnails_warning: String,
     pub disclaimers: Disclaimers,
-}
-
-/// The images of a series that open, in order.
-#[derive(Debug)]
-pub(crate) struct Album {
-    /// File and frame.
-    pub(crate) slices: Vec<(usize, usize)>,
-    /// Of each file as it was checked.
-    pub(crate) digests: BTreeMap<usize, u128>,
-    /// Whether the same brightness and contrast are right for all.
-    pub(crate) alike: bool,
-    /// Whether the files say how large things are inside the patient.
-    pub(crate) measurable: bool,
-    pub(crate) ct: bool,
 }
 
 /// A copy after its check.

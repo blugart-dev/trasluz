@@ -169,6 +169,8 @@ fn a_folder_without_studies_says_only_that() {
         assert_eq!(
             words.join(" "),
             "Trasluz: compruebe sus imágenes médicas No hay estudios aquí. \
+             Arrastre la carpeta, el disco o el ZIP que le dieron en el hospital. \
+             Suele llevar dentro una carpeta llamada DICOM o un archivo llamado DICOMDIR. \
              No es un dispositivo médico ni una opinión médica."
         );
     }

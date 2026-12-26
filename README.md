@@ -71,7 +71,8 @@ The binary is `target/debug/trasluz` after `cargo build --offline`.
 
 Drop it on the icon of `trasluz.exe`. The program opens every image, saves a
 report and shows the images in the browser, with the report one click away. If
-no image opens, or there is nothing in them, it opens the report. A double click
+no image opens, or there is nothing in them, it opens the report. If there are no
+studies, it says what to give it instead, and saves nothing. A double click
 on the icon explains this and waits for something to be dropped on the window.
 There, Enter with nothing explains it again, and a second time in a row closes it.
 
@@ -104,6 +105,19 @@ device, and the images it shows are not enough for a diagnosis.**
   tell whether two are the same person, it says that too ("Patient 2 (may be the
   same person as patient 1)"). It only knows what the files say: two people with
   the same name and nothing else that differs look like one.
+- Where slices are missing, or do not open, the slider has an orange mark, and the
+  image says what is missing there when one gets to that point or goes past it.
+  A file that does not open is placed by its number, if the numbers of the series
+  follow its order; if not, only the list of problems tells of it.
+- Clips have a button to play and pause, which is also the space bar, and a speed
+  from a quarter to twice. They go as fast as the file says; if it does not say
+  it, at 20 images a second, and the page tells so. Going to another image by hand
+  pauses them. A clip is a file with several images and no positions, of
+  ultrasound, angiography and others; in CT, MR, PET and nuclear medicine, only if
+  it has a speed.
+- PET with 10 slices or more, taken across the body, has a view of all of them at
+  once, from the front and from the side: the highest value along each line. It
+  cannot be measured, as things at different depths are together.
 - Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
   or a double click; `0` or its button shows the whole image again. A large
   image is moved by dragging it or with Shift and the arrow keys; while measuring,
@@ -303,7 +317,7 @@ plain words what is inside and what is wrong.
 
 Writes compact JSON to stdout, or to `--json-out FILE`, and a self-contained
 HTML report to `--out`, or to the user's folder described above, whose path is
-then printed on stderr. When stdout is a terminal a short summary is printed
+then printed on stderr. Without studies, only `--out` writes it. When stdout is a terminal a short summary is printed
 instead of the JSON. Progress goes to stderr. Failures exit non-zero, write no
 JSON, and are explained in one sentence in the chosen language.
 
@@ -323,7 +337,7 @@ worst one:
 | `problem` | usable, with defects |
 | `unusable` | nothing opens, or all that opens is blank, because the copy is bad |
 | `unchecked` | nothing opens, but the reason may be Trasluz and not the copy |
-| `no_studies` | nothing here looks like a study; the report says only that |
+| `no_studies` | nothing here looks like a study; the report says only that, and what to give instead |
 
 The console, the report and the viewer use the same colours, always with a
 symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
@@ -345,7 +359,8 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
 - Radiographs and other images without a position in the patient are healthy.
   In CT, MR, PET and NM a missing position is a notice.
 - Slice gaps within 5 % of the nominal one are even. Missing slices at either
-  end of a series cannot be noticed.
+  end of a series cannot be noticed. One whose file is in the copy and does not
+  open is not missing: it is counted once, as damaged.
 - Patients are compared by name, ID and birth date, ignoring case, accents and
   word order. What only fills a place ("Anonymous", `19000101`) does not count.
   Values are never written, only which fields differ.

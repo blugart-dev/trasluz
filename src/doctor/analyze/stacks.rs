@@ -45,24 +45,33 @@ fn classify_role(draft: &SeriesDraft, color: bool, slices: usize, only_secondary
     }
 }
 
-/// Slices missing between the observed ones, and whether the rest is uneven.
-fn spacing_anomalies(volume: &Volume) -> (usize, bool) {
+/// From a slice to the next one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Distance {
+    /// There is room for this many slices between them.
+    Whole(usize),
+    /// This many times that of the others, which is not of whole slices.
+    Uneven(f64),
+}
+
+/// The distance from each slice to the next one, if they say where they are.
+pub(super) fn distances(volume: &Volume) -> impl Iterator<Item = Distance> {
     let nominal = volume.spacing_mm[0];
-    if !volume.has_geometry || !nominal.is_finite() || nominal <= 0.0 {
-        return (0, false);
-    }
-    let mut missing = 0usize;
-    let mut uneven = false;
-    for pair in volume.z_positions_mm.windows(2) {
-        let ratio = (pair[1] - pair[0]) / nominal;
-        let nearest = ratio.round();
-        if nearest >= 1.0 && (ratio - nearest).abs() <= EVEN_SPACING_TOLERANCE {
-            missing += nearest as usize - 1;
+    let known = volume.has_geometry && nominal.is_finite() && nominal > 0.0;
+    let positions = if known {
+        volume.z_positions_mm.as_slice()
+    } else {
+        &[]
+    };
+    positions.windows(2).map(move |pair| {
+        let times = (pair[1] - pair[0]) / nominal;
+        let nearest = times.round();
+        if nearest >= 1.0 && (times - nearest).abs() <= EVEN_SPACING_TOLERANCE {
+            Distance::Whole(nearest as usize - 1)
         } else {
-            uneven = true;
+            Distance::Uneven(times)
         }
-    }
-    (missing, uneven)
+    })
 }
 
 fn unordered_reason(error: &Error, lang: Language) -> &'static str {
@@ -250,19 +259,31 @@ pub(super) fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) 
     out
 }
 
-fn spacing_issues(volume: &Volume, lang: Language) -> Vec<Issue> {
+pub(super) fn missing_slices(volume: &Volume, missing: usize, lang: Language) -> Option<Issue> {
     let texts = &lang.texts().findings;
-    let (missing, uneven) = spacing_anomalies(volume);
-    let mut issues = Vec::new();
-    if missing > 0 {
-        let every = lang.millimetres(volume.spacing_mm[0]);
-        issues.push(Issue::counted(
+    let every = lang.millimetres(volume.spacing_mm[0]);
+    (missing > 0).then(|| {
+        Issue::counted(
             "missing_slices",
             Severity::Defect,
             missing,
             lang.count_with(&texts.missing_slices, missing, &every),
-        ));
+        )
+    })
+}
+
+fn spacing_issues(volume: &Volume, lang: Language) -> Vec<Issue> {
+    let texts = &lang.texts().findings;
+    let mut missing = 0usize;
+    let mut uneven = false;
+    for distance in distances(volume) {
+        match distance {
+            Distance::Whole(more) => missing += more,
+            Distance::Uneven(_) => uneven = true,
+        }
     }
+    let mut issues = Vec::new();
+    issues.extend(missing_slices(volume, missing, lang));
     if uneven {
         issues.push(Issue::new(
             "irregular_spacing",

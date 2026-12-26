@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -109,10 +110,13 @@ impl Open {
         self.page()
             .split("<option value=\"")
             .skip(1)
-            .map(|option| {
+            .filter_map(|option| {
                 let (value, rest) = option.split_once('"').unwrap();
                 let (attributes, _) = rest.split_once("</option>").unwrap();
-                (value.parse().unwrap(), attributes.to_string())
+                // Neither speeds nor other views of a series.
+                let value = value.parse().ok()?;
+                let is_series = attributes.contains("data-count");
+                is_series.then(|| (value, attributes.to_string()))
             })
             .collect()
     }
@@ -137,6 +141,38 @@ impl Drop for Open {
             thread.join().unwrap();
         }
     }
+}
+
+/// Runs a script of `tests` against the viewer, and gives it back: to `wait`
+/// for it, if the script closes it. Without Node it does nothing, except in
+/// the CI.
+pub fn run_page(open: Open, script: &str) -> Option<Open> {
+    let found = Command::new("node").arg("--version").output();
+    if !found.is_ok_and(|output| output.status.success()) {
+        assert!(std::env::var_os("CI").is_none(), "the CI must have Node");
+        eprintln!("there is no Node: the page has not been tested");
+        return None;
+    }
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(script);
+    let output = Command::new("node")
+        .arg(here)
+        .arg(&open.address)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}{errors}");
+    Some(open)
+}
+
+/// An attribute of an option, as the page has it.
+pub fn attribute(attributes: &str, name: &str) -> Option<String> {
+    let (_, rest) = attributes.split_once(&format!(" {name}=\""))?;
+    let value = rest.split_once('"').unwrap().0;
+    Some(value.replace("&quot;", "\"").replace("&#39;", "'"))
 }
 
 /// How many images a series says to have.
@@ -164,7 +200,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn new(body: &[u8]) -> Self {
+    pub fn new(body: &[u8]) -> Self {
         let (head, pixels) = body.split_at(96);
         let numbers: Vec<f64> = head
             .chunks(8)

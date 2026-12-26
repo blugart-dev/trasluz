@@ -179,6 +179,15 @@ impl Language {
         text.replace('.', self.texts().numbers.decimal)
     }
 
+    /// How many images there are, and how many of them open if not all do.
+    pub(crate) fn images(self, opened: usize, total: usize) -> String {
+        let words = &self.texts().words;
+        if opened == total {
+            return self.count(&words.images, total);
+        }
+        self.count_with(&words.images_of, opened, &self.integer(total))
+    }
+
     pub(crate) fn percent(self, value: usize) -> String {
         format!("{value}{}", self.texts().numbers.percent)
     }

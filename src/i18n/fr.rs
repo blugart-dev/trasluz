@@ -16,6 +16,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     words: Words {
         images: plural!("{n} image", "{n} images"),
+        images_of: plural!(total; "{n} image sur {total}", "{n} images sur {total}"),
         series: plural!("{n} série", "{n} séries"),
         more_series: plural!("{n} autre série", "{n} autres séries"),
         studies: plural!("{n} examen", "{n} examens"),
@@ -70,6 +71,10 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "Les fichiers se lisent, mais ils ne forment pas une série ordonnée\u{a0}; en l'état, elle ne sert pas pour la 3D.",
         blank: "Elle est vide et ne sert donc pas pour la 3D.",
         unusable: "Elle ne peut pas être utilisée en 3D.",
+        clips: plural!(
+            "Il y a {n} vidéo ici\u{a0}: elle se regarde en mouvement, pas en 3D.",
+            "Il y a {n} vidéos ici\u{a0}: elles se regardent en mouvement, pas en 3D."
+        ),
     },
     modalities: Modalities {
         ct: "Scanner",
@@ -397,6 +402,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         someone_else: "Il y a des images d'une autre personne\u{a0}: ne partagez pas cette copie et prévenez ceux qui vous l'ont remise.",
         clean_the_disc: "Si c'est un disque, nettoyez-le et réessayez, ou essayez sur un autre ordinateur.",
         ask_for_another: "Demandez une autre copie à la clinique ou à l'hôpital qui vous l'a remise. Vous pouvez envoyer ce texte\u{a0}:",
+        give_the_copy: "Faites glisser le dossier, le disque ou le ZIP que l'hôpital vous a remis. Il contient en général un dossier nommé DICOM ou un fichier nommé DICOMDIR.",
         request: say!(problems; "Objet\u{a0}: J'ai besoin d'une autre copie de mon examen d'imagerie
 
 Bonjour,
@@ -451,6 +457,22 @@ Merci."),
         how_to_measure: "Faites glisser d'un point à un autre de l'image. La mesure est approximative\u{a0}: ne l'utilisez pas pour décider d'un traitement.",
         cannot_measure: "Cette image ne peut pas être mesurée\u{a0}: elle n'indique pas son échelle de façon fiable.",
         cannot_show: "Cette image ne peut pas être lue.",
+        play: "Lire la vidéo",
+        pause: "Mettre la vidéo en pause",
+        speed: "Vitesse",
+        pace: say!(n; "Images par seconde\u{a0}: {n}."),
+        pace_unknown: say!(n; "Images par seconde\u{a0}: {n}\u{a0}; le fichier n'en indique pas le nombre."),
+        how_to_play: "Pour lire la vidéo ou la mettre en pause\u{a0}: le bouton ▶ ou la barre d'espace.",
+        gap_between: say!(a, b; "Entre les images {a} et {b}"),
+        gap_before: "Avant la première image",
+        gap_after: "Après la dernière image",
+        gap_wide: "il manque peut-être des images",
+        how_to_gaps: "Les marques orange de la barre montrent où des images manquent ou ne peuvent pas être lues.",
+        overall: "Vue d'ensemble",
+        slices: "Revenir aux coupes",
+        from_front: "De face",
+        from_side: "De côté",
+        about_overall: "Toutes les coupes à la fois, comme si l'on voyait à travers le corps\u{a0}: on voit ce qui brille le plus, devant ou derrière. Beaucoup de parties saines brillent, comme le cerveau, le cœur, les reins, l'intestin ou la vessie\u{a0}: ce qui brille n'est pas forcément anormal. C'est à votre médecin de l'interpréter.",
     },
     limits: Limits {
         not_a_device: "Ce n'est pas un dispositif médical",

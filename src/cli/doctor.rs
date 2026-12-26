@@ -152,7 +152,9 @@ fn cannot_save(lang: Language) -> Error {
     said(InputProblem::CannotSaveReport.message(lang).to_string())
 }
 
-fn check(input: &Path, options: &Options) -> Result<(Checked, PathBuf), Error> {
+/// Nothing is saved without studies, unless it was asked for: there is nothing
+/// more to say, and it has nobody's images.
+fn check(input: &Path, options: &Options) -> Result<(Checked, Option<PathBuf>), Error> {
     let lang = options.lang;
     let mut doctor = DoctorOptions::new(lang, options.show_free_text);
     doctor.progress = true;
@@ -160,8 +162,9 @@ fn check(input: &Path, options: &Options) -> Result<(Checked, PathBuf), Error> {
         check_path(input, &doctor).map_err(|error| said(harmless(&explain_error(&error, lang))))?;
     let html = render_html_report(&checked.report);
     let path = match &options.out {
-        Some(path) => write_to(path, &html).map(|()| path.clone()),
-        None => save_report(input, lang, &html),
+        Some(path) => write_to(path, &html).map(|()| Some(path.clone())),
+        None if checked.report.verdict_code == Status::NoStudies => Ok(None),
+        None => save_report(input, lang, &html).map(Some),
     };
     Ok((checked, path.map_err(|_| cannot_save(lang))?))
 }
@@ -171,9 +174,15 @@ fn tell(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
 }
 
-fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
+fn tell_result(lang: Language, report: &DoctorReport, path: Option<&Path>) {
     let texts = &lang.texts().console;
     let mut verdict = painted(report.verdict_code, &harmless(&report.summary.headline));
+    if report.verdict_code == Status::NoStudies {
+        let hints = report.issues.iter().map(|issue| &issue.message);
+        for hint in hints.chain(&report.what_to_do) {
+            verdict.push_str(&format!("\n{}", harmless(hint)));
+        }
+    }
     // The report has them all.
     let Reasons { shown, rest } = reasons(report, lang);
     for line in &shown {
@@ -183,12 +192,13 @@ fn tell_result(lang: Language, report: &DoctorReport, path: &Path) {
         let more = (lang.texts().page.and_more)(&lang.integer(rest.len()));
         verdict.push_str(&format!("\n  {more}"));
     }
-    tell(&format!(
-        "\n{verdict}\n\n{}\n  {}\n{}",
-        texts.saved_in,
-        path.display(),
-        texts.keep_private
-    ));
+    if let Some(path) = path {
+        verdict.push_str(&format!("\n\n{}\n  {}", texts.saved_in, path.display()));
+        if report.verdict_code != Status::NoStudies {
+            verdict.push_str(&format!("\n{}", texts.keep_private));
+        }
+    }
+    tell(&format!("\n{verdict}"));
 }
 
 /// `trasluz doctor <path> [options]`.
@@ -208,7 +218,7 @@ pub(super) fn command(args: &[OsString], lang: Language) -> Result<(), Error> {
         super::write_json(&json)?;
     }
     if options.out.is_none() || io::stdout().is_terminal() {
-        tell_result(options.lang, &report, &path);
+        tell_result(options.lang, &report, path.as_deref());
     }
     Ok(())
 }
@@ -338,7 +348,10 @@ static DONE: AtomicBool = AtomicBool::new(false);
 
 fn check_and_open(input: &Path, options: &Options) -> Result<(), Error> {
     let (checked, path) = check(input, options)?;
-    tell_result(options.lang, &checked.report, &path);
+    tell_result(options.lang, &checked.report, path.as_deref());
+    let Some(path) = path else {
+        return Ok(());
+    };
     let show = Show::wanted();
     if show == Show::Nothing {
         return Ok(());

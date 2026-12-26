@@ -48,6 +48,7 @@ impl RawFields {
             high_bit: None,
             pixel_representation: None,
             number_of_frames: None,
+            frames_per_second: None,
             pixel_spacing: None,
             image_position: None,
             image_orientation: None,
@@ -694,6 +695,15 @@ pub(super) fn parse_defined_element(
             {
                 Ok(value) => fields.top_descriptors.trigger_time = value,
                 Err(err) => fields.warnings.push(optional_warning("TriggerTime", &err)),
+            }
+        }
+        // In order of preference, as tags are in order.
+        TAG_RECOMMENDED_FRAME_RATE | TAG_CINE_RATE | TAG_FRAME_TIME | TAG_FRAME_TIME_VECTOR => {
+            match expect_vr(header, &[*b"IS", *b"DS"])
+                .and_then(|()| decode_frame_rate(header.tag, value))
+            {
+                Ok(rate) => fields.frames_per_second = fields.frames_per_second.or(rate),
+                Err(err) => fields.warnings.push(optional_warning("frame rate", &err)),
             }
         }
         TAG_CARDIAC_CYCLE_POSITION => {

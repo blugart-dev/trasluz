@@ -18,6 +18,7 @@ use crate::error::Error;
 mod crowd;
 mod http;
 mod images;
+mod overall;
 mod page;
 mod token;
 
@@ -174,6 +175,7 @@ impl Viewer {
             "" => Answer::page(self.page.as_bytes()),
             "report" => Answer::report(self.report.as_bytes()),
             "viewer.js" => Answer::script(include_bytes!("viewer/viewer.js")),
+            "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),
             "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
             "viewer.css" => Answer::style(include_bytes!("viewer/viewer.css")),
             "alive" => Answer::nothing(),

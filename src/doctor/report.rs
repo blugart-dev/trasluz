@@ -122,11 +122,18 @@ pub(crate) fn number(series: &SeriesReport) -> &str {
     series.series_id.trim_start_matches("series-")
 }
 
-fn series_name(lang: Language, series: &SeriesReport, names: Names<'_>) -> String {
+/// `only` when there is nothing to tell it apart from.
+fn series_name(lang: Language, series: &SeriesReport, names: Names<'_>, only: bool) -> String {
     let words = &lang.texts().words;
-    let images = lang.count(&words.images, series.image_count);
-    let Names::Ours(patients) = names else {
-        return format!("{} ({images})", series.plain_name);
+    let total = series.image_count;
+    let images = match names {
+        Names::Ours(_) => lang.images(series.readable_image_count, total),
+        // All those that they have to give again.
+        Names::Theirs => lang.count(&words.images, total),
+    };
+    let patients = match names {
+        Names::Ours(patients) if !only => patients,
+        _ => return format!("{} ({images})", series.plain_name),
     };
     let mut facts = vec![series.plain_name.clone(), images];
     let whose = series.patient.and_then(|number| patients.get(number - 1));
@@ -190,10 +197,23 @@ fn general_message(lang: Language, issue: &Issue) -> String {
     .to_string()
 }
 
+/// What something found is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum About {
+    Copy,
+    /// By its place in the report.
+    Study(usize),
+    /// By its number in the report.
+    Series(usize),
+    /// More than one, told together and without their numbers.
+    Several,
+}
+
 /// Something found, as it is told.
 #[derive(Debug)]
 pub(crate) struct Line {
-    code: &'static str,
+    pub(crate) code: &'static str,
+    pub(crate) about: About,
     pub(crate) severity: Severity,
     pub(crate) text: String,
     /// Status of what it is about, or of the worst of it.
@@ -202,9 +222,9 @@ pub(crate) struct Line {
 
 struct Found<'a> {
     name: String,
-    images: usize,
-    /// Number of the series; `None` for a whole study.
-    series: Option<usize>,
+    /// Images that open, and images there should be.
+    images: [usize; 2],
+    about: About,
     status: Status,
     issue: &'a Issue,
 }
@@ -228,27 +248,22 @@ fn found_in<'a>(
             } else {
                 String::new()
             },
-            images: study.image_count,
-            series: None,
+            images: [study.image_count; 2],
+            about: About::Study(index),
             status: study.status_code,
             issue,
         })
         .collect();
     for series in &study.series {
-        let name = match names {
-            Names::Ours(_) if all_series > 1 => series_name(lang, series, names),
-            _ => {
-                let name = series_name(lang, series, Names::Theirs);
-                match several {
-                    true => format!("{study_name}, {name}"),
-                    false => name,
-                }
-            }
-        };
+        let mut name = series_name(lang, series, names, all_series < 2);
+        if several && (all_series < 2 || matches!(names, Names::Theirs)) {
+            name = format!("{study_name}, {name}");
+        }
+        let about = number(series).parse().map_or(About::Several, About::Series);
         found.extend(series.issues.iter().map(|issue| Found {
             name: name.clone(),
-            images: series.image_count,
-            series: number(series).parse().ok(),
+            images: [series.readable_image_count, series.image_count],
+            about,
             status: series.status_code,
             issue,
         }));
@@ -271,6 +286,7 @@ pub(crate) fn finding_lines(
         .filter(|issue| issue.severity == severity)
         .map(|issue| Line {
             code: issue.code,
+            about: About::Copy,
             severity,
             text: issue.message.clone(),
             status: Status::new([issue], true),
@@ -294,6 +310,7 @@ pub(crate) fn finding_lines(
         if same.len() <= MAX_LINES_PER_KIND {
             lines.extend(same.iter().map(|one| Line {
                 code,
+                about: one.about,
                 severity,
                 text: match one.name.as_str() {
                     "" => one.issue.message.clone(),
@@ -303,14 +320,22 @@ pub(crate) fn finding_lines(
             }));
             continue;
         }
-        let total = same.iter().map(|one| one.images).sum();
-        let group = match same[0].series {
-            Some(_) => &words.series,
-            None => &words.studies,
+        let [opened, total] =
+            [0, 1].map(|which| same.iter().map(|one| one.images[which]).sum::<usize>());
+        let ours = matches!(names, Names::Ours(_));
+        let mut facts = lang.images(if ours { opened } else { total }, total);
+        let numbers: Vec<usize> = same
+            .iter()
+            .filter_map(|one| match one.about {
+                About::Series(number) => Some(number),
+                _ => None,
+            })
+            .collect();
+        let group = match numbers.is_empty() {
+            true => &words.studies,
+            false => &words.series,
         };
-        let mut facts = lang.count(&words.images, total);
-        let numbers: Vec<usize> = same.iter().filter_map(|one| one.series).collect();
-        if matches!(names, Names::Ours(_)) && !numbers.is_empty() {
+        if ours && !numbers.is_empty() {
             facts.push_str("; ");
             facts.push_str(&(words.numbers)(&ranges(&numbers)));
         }
@@ -319,6 +344,7 @@ pub(crate) fn finding_lines(
         let useless = same.iter().all(|one| one.status == Status::Unusable);
         lines.push(Line {
             code,
+            about: About::Several,
             severity,
             text: lang.labelled(&group, &general_message(lang, same[0].issue)),
             status: match useless {
@@ -388,6 +414,8 @@ pub(crate) fn what_to_do(findings: &Findings<'_>) -> Vec<String> {
             }
             advice.push(texts.ask_for_another);
         }
+        // A ZIP inside says itself what to give.
+        Status::NoStudies if !findings.has("nested_zip") => advice.push(texts.give_the_copy),
         Status::Ok | Status::Notice | Status::NoStudies => {}
     }
     advice.into_iter().map(str::to_string).collect()

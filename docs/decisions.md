@@ -515,6 +515,9 @@ by topic rather than by chronology.
   back to the clinic for nothing, so a finding counts against the copy only if
   the copy is at fault. That is the severity model (`defect`, `notice`,
   `info`); the verdict, the colours and the request text all follow from it.
+- Without studies there is nothing to keep: no report is saved and no page is
+  opened, unless a file was asked for. The window says what to give instead, and
+  that is all.
 - Red is only for what cannot be used: a copy, or a series in it. A finding takes
   the colour of what it is about, so a defect in a series that can be used is
   amber. `tone` in `html.rs` decides for the report, the viewer and the console,
@@ -683,7 +686,39 @@ by topic rather than by chronology.
   tall one the image takes the height that is left, and the help begins below.
   On a short or small one the page scrolls; if it is wide, the image stays.
 - What is wrong with the chosen series is next to the list and never without
-  height, also in full screen. The help is what gives way.
+  height, also in full screen. The help is what gives way. What the reasons of the
+  verdict already say of that series is hidden there while they are in sight, and
+  not in full screen, where they are not. Findings told for many series at once do
+  not count as said: they have no numbers.
+- Images are counted in one way: those that open, and of how many if not all do.
+  Only the text for the clinic has the total alone, as it asks for all of them.
+- Gaps (`analyze/gaps.rs`) are marked between two images, not on one. The distance
+  between slices says where some are missing. A file that does not open has no
+  position that can be trusted, and goes by its number if those of the series only
+  go up or only go down, and if it is of a single stack; if there is no room for it
+  there, it is not marked. What only the numbers of the images suggest, as those
+  that the hospital discarded, is not marked either: it would point at a place
+  where perhaps nothing is missing.
+- The message of a gap is said on the images at both sides, and to who goes past
+  it in one step, as with the slider. Not while a clip goes round: it would blink.
+- Clips: images of one file without a position. In a CT, MR, PET or gamma camera
+  many images in a file are slices or angles, unless the file has a speed. The
+  speed is `RecommendedDisplayFrameRate`, `CineRate`, `FrameTime` or the mean of
+  `FrameTimeVector`, in this order: how to show it goes before how it was taken.
+  Values out of 0.1 to 1000 a second are as if they were not there. 20 a second is
+  a guess and is told as one.
+- A clip goes by the clock and not by the pictures of the screen: a slow computer
+  misses images and does not slow the heart down. It waits for those that have not
+  arrived, so the first time round may be slower. It is played only when asked,
+  as movement that starts alone cannot be avoided by who is upset by it.
+- A PET has a view of the whole, as one slice says little to who is not a doctor:
+  the highest value along lines from front to back and from side to side. It takes
+  only the maxima of each slice, one after another, so it needs no memory for the
+  volume; for the same reason it does not use `render_mip`, which would load it.
+  It does not turn: that would need all of it, or many more pictures. Not in a CT,
+  where the bones and the table hide the rest, nor in slices that lean. White is
+  the value of the hundredth part that shines the most, as the bladder would leave
+  all the rest dark. The text next to it says that healthy organs shine.
 - The distance is written on the image, next to the line: who measures looks
   there. It goes above the line, or where it fits whole and off it, and further
   from a finger, which would cover it. How to measure is said over the image until
@@ -763,7 +798,7 @@ by topic rather than by chronology.
 - The page keeps the place in each series in the `sessionStorage` of its tab, to
   find it when coming back from the report. Nothing else is kept.
 - The page is tested by Node with a small imitation of a browser, in
-  `tests/viewer_page.mjs`: no dependencies, and the runners of the CI have it.
+  `tests/browser`: no dependencies, and the runners of the CI have it.
   It does not test how the page looks. Buttons without effect are `aria-disabled`
   and not `disabled`: some browsers send the keys of a disabled one nowhere.
 

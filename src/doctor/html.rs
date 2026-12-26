@@ -100,9 +100,18 @@ pub(crate) fn icon(icon: &str) -> String {
 
 /// A list of findings about things with a status.
 pub(crate) fn findings<'a>(items: impl Iterator<Item = (Severity, Status, &'a str)>) -> String {
-    let items = items.map(|(severity, status, message)| {
-        let (class, sign) = finding_tone(severity, status);
-        format!("<li class=\"{class}\">{}{}</li>", icon(sign), esc(message))
+    marked_findings(items.map(|(severity, status, message)| (severity, status, message, "")))
+}
+
+/// The same, with one more class each.
+pub(crate) fn marked_findings<'a>(
+    items: impl Iterator<Item = (Severity, Status, &'a str, &'static str)>,
+) -> String {
+    let items = items.map(|(severity, status, message, mark)| {
+        let (tone, sign) = finding_tone(severity, status);
+        let class = format!("{tone} {mark}");
+        let (class, sign, message) = (class.trim_end(), icon(sign), esc(message));
+        format!("<li class=\"{class}\">{sign}{message}</li>")
     });
     format!("<ul class=\"findings\">{}</ul>", items.collect::<String>())
 }
@@ -210,17 +219,15 @@ impl Page {
     }
 
     fn how_to_view(&mut self, report: &DoctorReport) {
-        if report.how_to_view.is_empty() {
+        // The first says how to get where the button of the verdict leads.
+        let here = self.live && report.summary.open_image_count > 0;
+        let advice = report.how_to_view.get(usize::from(here)..);
+        let Some(advice @ [_, ..]) = advice else {
             return;
-        }
+        };
         self.raw("<section class=\"card\">");
         self.element("h2", self.texts().page.how_to_see);
-        // The first says how to get where the button leads.
-        let here = self.live && report.summary.open_image_count > 0;
-        if here {
-            self.images_link("");
-        }
-        for advice in report.how_to_view.iter().skip(usize::from(here)) {
+        for advice in advice {
             self.element("p", advice);
         }
         self.raw("</section>\n");
@@ -476,9 +483,9 @@ pub(crate) fn render_html(report: &DoctorReport, live: bool) -> String {
     let _ = write!(page.out, "<section class=\"card verdict-card {class}\">");
     if report.verdict_code == Status::NoStudies {
         page.element("p class=\"level\"", &report.verdict);
-        let hints: Vec<&Issue> = report.issues.iter().collect();
-        for hint in hints {
-            page.element("p", &hint.message);
+        let hints = report.issues.iter().map(|issue| &issue.message);
+        for hint in hints.chain(&report.what_to_do) {
+            page.element("p", hint);
         }
         page.raw("</section>\n<footer>");
         page.element("p", &report.disclaimers.medical);

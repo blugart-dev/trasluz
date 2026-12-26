@@ -13,6 +13,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     words: Words {
         images: plural!("{n} Bild", "{n} Bilder"),
+        images_of: plural!(total; "{n} von {total} Bildern", "{n} von {total} Bildern"),
         series: plural!("{n} Serie", "{n} Serien"),
         more_series: plural!("{n} weitere Serie", "{n} weitere Serien"),
         studies: plural!("{n} Untersuchung", "{n} Untersuchungen"),
@@ -67,6 +68,10 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "Die Dateien sind lesbar, bilden aber keine geordnete Serie; so eignet sie sich nicht für 3D.",
         blank: "Sie ist leer und eignet sich deshalb nicht für 3D.",
         unusable: "Sie lässt sich nicht in 3D verwenden.",
+        clips: plural!(
+            "Hier ist {n} Video: Man spielt es ab, in 3D sieht man es nicht.",
+            "Hier sind {n} Videos: Man spielt sie ab, in 3D sieht man sie nicht."
+        ),
     },
     modalities: Modalities {
         ct: "CT",
@@ -397,6 +402,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         someone_else: "Es gibt Bilder einer anderen Person: Geben Sie diese Kopie nicht weiter und sagen Sie der Stelle Bescheid, von der Sie sie haben.",
         clean_the_disc: "Wenn es eine CD ist, reinigen Sie sie und versuchen Sie es noch einmal, oder versuchen Sie es an einem anderen Computer.",
         ask_for_another: "Bitten Sie die Praxis oder das Krankenhaus, von dem Sie die Kopie haben, um eine neue. Sie können diesen Text schicken:",
+        give_the_copy: "Ziehen Sie den Ordner, die CD oder das ZIP hierher, das Sie vom Krankenhaus bekommen haben. Meistens ist darin ein Ordner namens DICOM oder eine Datei namens DICOMDIR.",
         request: say!(problems; "Betreff: Ich brauche eine neue Kopie meiner Aufnahmen
 
 Guten Tag,
@@ -451,6 +457,22 @@ Vielen Dank."),
         how_to_measure: "Ziehen Sie von einem Punkt des Bildes zu einem anderen. Das Maß ist nur ungefähr: Entscheiden Sie damit nicht über eine Behandlung.",
         cannot_measure: "In diesem Bild kann man nicht messen: Es gibt seinen Maßstab nicht zuverlässig an.",
         cannot_show: "Dieses Bild kann nicht gelesen werden.",
+        play: "Video abspielen",
+        pause: "Video anhalten",
+        speed: "Geschwindigkeit",
+        pace: say!(n; "Bilder pro Sekunde: {n}."),
+        pace_unknown: say!(n; "Bilder pro Sekunde: {n}; die Datei gibt nicht an, wie viele."),
+        how_to_play: "Zum Abspielen und Anhalten des Videos: die Schaltfläche ▶ oder die Leertaste.",
+        gap_between: say!(a, b; "Zwischen den Bildern {a} und {b}"),
+        gap_before: "Vor dem ersten Bild",
+        gap_after: "Nach dem letzten Bild",
+        gap_wide: "vielleicht fehlen Bilder",
+        how_to_gaps: "Die orangefarbenen Markierungen am Schieberegler zeigen, wo Bilder fehlen oder nicht gelesen werden können.",
+        overall: "Gesamtansicht",
+        slices: "Zurück zu den Schichten",
+        from_front: "Von vorn",
+        from_side: "Von der Seite",
+        about_overall: "Alle Schichten auf einmal, als könnte man durch den Körper hindurchsehen: Man sieht, was am stärksten leuchtet, ob vorn oder hinten. Viele gesunde Teile leuchten, etwa Gehirn, Herz, Nieren, Darm oder Blase: Dass etwas leuchtet, heißt nicht, dass etwas nicht stimmt. Die Deutung ist Sache Ihrer Ärztin oder Ihres Arztes.",
     },
     limits: Limits {
         not_a_device: "Kein Medizinprodukt",

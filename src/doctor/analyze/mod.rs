@@ -13,6 +13,7 @@ use super::{
 mod compression;
 mod failures;
 mod files;
+mod gaps;
 mod identity;
 mod lost;
 mod media_checks;
@@ -22,7 +23,7 @@ mod patients;
 mod scan;
 mod series;
 mod stacks;
-
+mod views;
 use failures::{FailKind, FailedRecord, failure_issues};
 use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};
 use identity::{Identities, Match, Person, field_label};

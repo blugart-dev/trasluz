@@ -3,10 +3,66 @@
 
 use std::fmt::Write;
 
+use serde_json::{Value, json};
+
 use crate::doctor::{
-    Album, DoctorReport, Language, Line, Reasons, SeriesReport, Severity, colour, esc, findings,
-    icon, number, reasons, title, tone,
+    About, Album, Clip, DoctorReport, Gap, Language, Line, Reasons, SeriesReport, Severity, colour,
+    esc, findings, icon, marked_findings, number, reasons, title, tone,
 };
+
+/// Images per second of a clip that does not say them: a usual number.
+const USUAL_RATE: f64 = 20.0;
+
+/// A list for the script, as an attribute, if there is something in it.
+fn attribute(name: &str, list: Vec<Value>) -> String {
+    match list.is_empty() {
+        true => String::new(),
+        false => format!(" data-{name}=\"{}\"", esc(&Value::from(list).to_string())),
+    }
+}
+
+/// Where each clip begins, how many images it has, how fast they go and what
+/// is said of that.
+fn clips(clips: &[Clip], lang: Language) -> Vec<Value> {
+    let texts = &lang.texts().viewer;
+    let clip = |clip: &Clip| {
+        let rate = clip.rate.unwrap_or(USUAL_RATE);
+        // Many are 1000 divided by 33.
+        let decimals = usize::from((rate - rate.round()).abs() >= 0.05);
+        let number = lang.decimal(rate, decimals);
+        let text = match clip.rate {
+            Some(_) => (texts.pace)(&number),
+            None => (texts.pace_unknown)(&number),
+        };
+        json!([clip.start, clip.length, rate, text])
+    };
+    clips.iter().map(clip).collect()
+}
+
+/// Before which image something is missing, and what is said of it.
+fn gaps(gaps: &[Gap], count: usize, lang: Language) -> Vec<Value> {
+    let (texts, impact) = (&lang.texts().viewer, &lang.texts().impact);
+    let gap = |gap: &Gap| {
+        let place = match gap.at {
+            0 => texts.gap_before.to_string(),
+            at if at == count => texts.gap_after.to_string(),
+            at => (texts.gap_between)(&lang.integer(at), &lang.integer(at + 1)),
+        };
+        let mut wrong = Vec::new();
+        if gap.missing > 0 {
+            wrong.push(lang.count(&impact.missing_slices, gap.missing));
+        }
+        if gap.unreadable > 0 {
+            wrong.push(lang.count(&impact.not_open, gap.unreadable));
+        }
+        if wrong.is_empty() {
+            wrong.push(texts.gap_wide.to_string());
+        }
+        let text = format!("{}.", lang.labelled(&place, &lang.join(&wrong)));
+        json!([gap.at, text])
+    };
+    gaps.iter().map(gap).collect()
+}
 
 /// Some series of one study and one patient that have something to show,
 /// numbered as in the report. `title` says whose they are.
@@ -28,7 +84,7 @@ fn options(
             continue;
         };
         let count = album.slices.len();
-        let images = lang.count(&lang.texts().words.images, count);
+        let images = lang.images(count, series.image_count);
         let short = format!("{number}. {}", series.plain_name);
         let mut name = format!("{short} · {} · {images}", series.role);
         let mut marks = String::new();
@@ -46,20 +102,34 @@ fn options(
         }
         let whose = match title {
             Some(title) => format!("{title} · {short}"),
-            None => short,
+            None => short.clone(),
         };
         if title.is_none() {
             marks.push_str(" data-alone");
         }
+        let whose = esc(&whose);
         // Writing to a String cannot fail.
         let _ = write!(
             out,
-            "<option value=\"{number}\" data-count=\"{count}\"{}{}{marks} data-whose=\"{}\">{}</option>",
+            "<option value=\"{number}\" data-count=\"{count}\"{}{}{}{}{marks} data-whose=\"{whose}\">{}</option>",
             if album.alike { " data-alike" } else { "" },
             if album.ct { " data-ct" } else { "" },
-            esc(&whose),
+            attribute("clips", clips(&album.clips, lang)),
+            attribute("gaps", gaps(&album.gaps, count, lang)),
             esc(&name)
         );
+        if album.overall.is_some() {
+            let texts = &lang.texts().viewer;
+            let views = attribute(
+                "views",
+                vec![texts.from_front.into(), texts.from_side.into()],
+            );
+            let _ = write!(
+                out,
+                "<option value=\"{number}-all\" data-count=\"2\"{views}{marks} data-whose=\"{whose}\">{}</option>",
+                esc(&format!("{short} · {}", texts.overall))
+            );
+        }
     }
     out
 }
@@ -115,27 +185,69 @@ fn verdict(report: &DoctorReport, lang: Language) -> String {
 
 /// What is known of each series, for when it is chosen. A doubt about whose the
 /// images of its study are is said too: in full screen, nothing else would.
-fn notes(report: &DoctorReport) -> String {
+/// What the reasons of the verdict already say has a mark: it is not said twice
+/// where they are in sight.
+fn notes(report: &DoctorReport, lang: Language) -> String {
+    let Reasons { shown, rest } = reasons(report, lang);
+    let is_in = |lines: &[Line], code: &str, about: About| {
+        lines
+            .iter()
+            .any(|line| line.code == code && line.about == about)
+    };
     let mut out = String::new();
-    let all = report.studies.iter();
-    for (study, series) in all.flat_map(|study| study.series.iter().map(move |one| (study, one))) {
+    for (index, study) in report.studies.iter().enumerate() {
         let doubts = study.issues.iter();
         let doubts = doubts.filter(|issue| issue.code == "identity_unclear");
-        let mut issues = doubts
-            .chain(&series.issues)
-            .filter(|issue| issue.severity > Severity::Info)
-            .map(|issue| (issue.severity, series.status_code, issue.message.as_str()))
-            .peekable();
-        if issues.peek().is_some() {
+        let doubts: Vec<_> = doubts.map(|issue| (issue, About::Study(index))).collect();
+        for series in &study.series {
+            let number = number(series);
+            let about = number.parse().map_or(About::Several, About::Series);
+            let issues = series.issues.iter().map(|issue| (issue, about));
+            let issues: Vec<_> = doubts
+                .iter()
+                .copied()
+                .chain(issues)
+                .filter(|(issue, _)| issue.severity > Severity::Info)
+                .map(|(issue, about)| {
+                    let mark = match issue.code {
+                        code if is_in(&shown, code, about) => "told",
+                        code if is_in(&rest, code, about) => "folded",
+                        _ => "",
+                    };
+                    let message = issue.message.as_str();
+                    (issue.severity, series.status_code, message, mark)
+                })
+                .collect();
+            if issues.is_empty() {
+                continue;
+            }
+            let all_told = issues.iter().all(|(.., mark)| *mark == "told");
             let _ = write!(
                 out,
-                "<div data-series=\"{}\" hidden>{}</div>",
-                number(series),
-                findings(issues)
+                "<div data-series=\"{number}\"{} hidden>{}</div>",
+                if all_told { " data-told" } else { "" },
+                marked_findings(issues.into_iter())
             );
         }
     }
     out
+}
+
+/// To play the clips of a series, with the drawings of its button.
+fn cine(lang: Language) -> String {
+    let texts = &lang.texts().viewer;
+    let speeds: String = [0.25, 0.5, 1.0, 2.0]
+        .iter()
+        .map(|times| {
+            let selected = if *times == 1.0 { " selected" } else { "" };
+            let shown = lang.millimetres(*times);
+            format!("<option value=\"{times}\"{selected}>×{shown}</option>")
+        })
+        .collect();
+    let (play, pause, speed) = (esc(texts.play), esc(texts.pause), esc(texts.speed));
+    format!(
+        "<div id=\"cine\" hidden><button type=\"button\" id=\"play\" aria-label=\"{play}\" title=\"{play}\" data-play=\"{play}\" data-pause=\"{pause}\"><svg viewBox=\"0 0 10 10\" aria-hidden=\"true\"><path class=\"start\" d=\"M2 1l7 4-7 4z\"/><path class=\"stop\" d=\"M2 1h2v8h-2zM6 1h2v8h-2z\"/></svg></button><label for=\"speed\">{speed}</label><select id=\"speed\">{speeds}</select><span id=\"pace\"></span></div>"
+    )
 }
 
 /// The page starts with the series of its `#number`, or with the first.
@@ -173,6 +285,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <link rel=\"icon\" href=\"data:,\">
 <link rel=\"stylesheet\" href=\"viewer.css\">
 <script src=\"alive.js\" defer></script>
+<script src=\"cine.js\" defer></script>
 <script src=\"viewer.js\" defer></script>
 </head>
 <body>
@@ -195,10 +308,14 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p class=\"hint\" id=\"how-to-measure\" role=\"status\" hidden>{how_to_measure}</p>
 <p class=\"hint\" id=\"cannot-measure\" role=\"status\" hidden>{cannot_measure}</p>
 <p id=\"distance\" role=\"status\"></p>
+<p id=\"gap\" role=\"status\" hidden></p>
 </div>
-<div id=\"slices\">{previous}<input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\">{next}<output id=\"where\" for=\"slice\"></output></div>
+<div id=\"slices\">{previous}<span id=\"track\"><span id=\"marks\" aria-hidden=\"true\"></span><input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\"></span>{next}<output id=\"where\" for=\"slice\"></output></div>
+{cine}
 </div>
 <div id=\"tools\">
+<button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
+<p id=\"about-overall\" hidden>{about_overall}</p>
 <div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{measure}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
 <div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}</span>{reset}</div>
 <div class=\"pair\">{brightness}</div>
@@ -207,6 +324,8 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p id=\"reminder\">{not_a_device}</p>
 <div id=\"more\">
 <p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
+<p class=\"help\" id=\"how-to-gaps\" hidden>{how_to_gaps}</p>
+<p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
 <p class=\"help\">{how_to_zoom}</p>
 </div>
 </main>
@@ -219,7 +338,13 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         not_for_diagnosis = esc(viewer.not_for_diagnosis),
         verdict = verdict(report, lang),
         series = choices(report, albums, lang),
-        notes = notes(report),
+        notes = notes(report, lang),
+        cine = cine(lang),
+        overall = esc(viewer.overall),
+        slices = esc(viewer.slices),
+        about_overall = esc(viewer.about_overall),
+        how_to_gaps = esc(viewer.how_to_gaps),
+        how_to_play = esc(viewer.how_to_play),
         to_report = esc(viewer.report),
         close = button("close", viewer.close),
         closed = esc(viewer.closed),
@@ -253,10 +378,10 @@ mod tests {
     use super::*;
     use crate::doctor::{DoctorOptions, check_path};
 
-    /// What the script looks for in the page by its name is in the page.
+    /// What the scripts look for in the page by its name is in the page.
     #[test]
     fn the_script_finds_what_it_looks_for() {
-        let script = include_str!("viewer.js");
+        let script = concat!(include_str!("viewer.js"), include_str!("cine.js"));
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let options = DoctorOptions::new(Language::En, false);

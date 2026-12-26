@@ -155,6 +155,7 @@ pub(super) fn candidate_image(source: &DicomImage, candidate: &SliceCandidate) -
                 .copied()
                 .flatten(),
         ],
+        frames_per_second: None,
         frames,
     }
 }

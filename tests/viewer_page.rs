@@ -3,9 +3,6 @@
 
 mod common;
 
-use std::path::Path;
-use std::process::{Command, Stdio};
-
 use common::color::{ColorSpec, picture};
 use common::doctor::*;
 use common::viewer::*;
@@ -60,27 +57,10 @@ fn study() -> TempDir {
 
 #[test]
 fn the_page_does_what_it_says() {
-    let node = |script: &Path, address: &str| {
-        Command::new("node")
-            .arg(script)
-            .arg(address)
-            .stdin(Stdio::null())
-            .output()
-    };
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/viewer_page.mjs");
-    let found = Command::new("node").arg("--version").output();
-    if !found.is_ok_and(|output| output.status.success()) {
-        assert!(std::env::var_os("CI").is_none(), "the CI must have Node");
-        eprintln!("there is no Node: the page has not been tested");
-        return;
-    }
     let dir = study();
     let open = Open::new(dir.path(), Language::Es);
     assert_eq!(open.series().len(), 5);
-    let output = node(&here, &open.address).unwrap();
-    let said = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}{errors}");
-    // The page has closed it.
-    open.wait();
+    if let Some(open) = run_page(open, "viewer_page.mjs") {
+        open.wait();
+    }
 }

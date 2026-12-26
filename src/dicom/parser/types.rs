@@ -359,6 +359,8 @@ pub struct DicomImage {
     pub(crate) patient_birth_date: Option<String>,
     pub(crate) accession_number: Option<String>,
     pub(crate) pixel_digests: Vec<Option<u128>>,
+    /// How fast to show the frames, if the file says it.
+    pub(crate) frames_per_second: Option<f64>,
     pub frames: Vec<Frame>,
 }
 
@@ -430,6 +432,10 @@ impl DicomImage {
     /// A colour channel as the 8 bits that are shown.
     pub(crate) fn color_byte(&self, value: i32) -> u8 {
         let most = (1i64 << self.color_bits()) - 1;
+        if most == 255 {
+            // Almost always, and there are many.
+            return value.clamp(0, 255) as u8;
+        }
         let value = i64::from(value).clamp(0, most);
         ((value * 255 + most / 2) / most) as u8
     }
@@ -461,6 +467,7 @@ pub(super) struct RawFields {
     pub(super) high_bit: Option<u16>,
     pub(super) pixel_representation: Option<u16>,
     pub(super) number_of_frames: Option<usize>,
+    pub(super) frames_per_second: Option<f64>,
     pub(super) pixel_spacing: Option<[f64; 2]>,
     pub(super) image_position: Option<[f64; 3]>,
     pub(super) image_orientation: Option<[f64; 6]>,
@@ -641,6 +648,7 @@ pub(super) struct ValidatedImage {
     pub(super) lossy_image_compression: bool,
     pub(super) warnings: Vec<String>,
     pub(super) pixel_digests: Vec<Option<u128>>,
+    pub(super) frames_per_second: Option<f64>,
     pub(super) mosaic: Option<MosaicSpec>,
     pub(super) pixel_data: PixelDataRaw,
     pub(super) swap_8bit_ow: bool,
@@ -719,6 +727,7 @@ impl ValidatedImage {
             patient_birth_date: self.patient_birth_date.clone(),
             accession_number: self.accession_number.clone(),
             pixel_digests: self.pixel_digests.clone(),
+            frames_per_second: self.frames_per_second,
             frames: Vec::new(),
         }
     }

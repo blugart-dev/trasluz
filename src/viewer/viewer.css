@@ -73,6 +73,9 @@ summary { cursor: pointer; padding: 4px 0; }
 
 /* What is wrong with the chosen series. */
 #notes { flex: none; max-height: 6rem; overflow: auto; }
+/* What the reasons above already say is not said again while they are seen. */
+#frame:not(.full) :is(#notes.told, #notes .told) { display: none; }
+#frame:not(.full):has(#verdict details[open]) #notes .folded { display: none; }
 
 /* Whose the image is, always next to it. */
 .p1 { --who: #8fc1ff; }
@@ -135,14 +138,27 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #distance { position: absolute; padding: 2px 8px; border-radius: 6px; background: #12161bd9; color: #ffe14d; font-size: 1.2rem; font-weight: 600; white-space: nowrap; pointer-events: none; }
 #distance:empty { padding: 0; }
 .hint { position: absolute; inset: 0 0 auto; padding: 6px 12px; background: #12161bd9; font-size: .95rem; text-align: center; pointer-events: none; }
+/* Below, so as not to be over what is said of measuring. */
+#gap { position: absolute; inset: auto 0 0; padding: 6px 12px; background: #12161be6; color: var(--warn); font-weight: 600; text-align: center; pointer-events: none; }
 #unreadable, #loading { position: absolute; padding: 16px; text-align: center; }
 #loading { color: var(--muted); animation: appear 0s .4s both; }
 @keyframes appear { from { visibility: hidden; } }
 
 #slices { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 #slices button { font-size: 1.5rem; line-height: 1; min-width: 48px; }
+#track { position: relative; display: flex; flex: 1; min-width: 0; }
+#track input { position: relative; }
+#marks span { position: absolute; top: 3px; bottom: 3px; width: 4px; margin-left: -2px; border-radius: 2px; background: var(--warn); }
+#cine { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin-top: 8px; }
+#play { min-width: 72px; line-height: 0; }
+#play svg { width: 22px; height: 22px; fill: currentColor; }
+#play .stop, #play.playing .start { display: none; }
+#play.playing .stop { display: inline; }
+#speed { flex: none; }
+#pace { flex: 1 1 10em; color: var(--muted); font-size: .9rem; }
 #where { min-width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
 #tools { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+#about-overall { flex: 1 1 100%; color: var(--muted); font-size: .9rem; }
 #view { align-items: center; }
 #zoom-in, #zoom-out { font-size: 1.4rem; line-height: 1; min-width: 48px; }
 #zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
@@ -169,6 +185,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 @media (max-width: 34rem) {
   header { font-size: .8rem; }
   #stage { flex-basis: 52vh; flex-basis: 52dvh; }
+  /* With the button of a clip in sight too. */
+  #screen:has(#cine:not([hidden])) #stage { flex-basis: 44vh; flex-basis: 44dvh; }
 }
 
 /* On a window wider than tall, the image goes on the left with all the height,

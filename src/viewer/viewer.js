@@ -23,6 +23,8 @@
   let line = null;        // [x1, y1, x2, y2] in pixels of the image
   let zoom = 1;           // times larger than what shows all of it
   let center = [0.5, 0.5]; // what is in the middle, as parts of the image
+  let gaps = [];          // [image before which some are missing, what is said]
+  let views = [];         // names of the images, if they are not slices
 
   // A button without effect says so, and keeps the focus: some browsers send the
   // keys of a disabled one nowhere.
@@ -64,8 +66,15 @@
   }
 
   function next() {
-    for (let away = 0; away <= AHEAD; away++) {
-      const index = at + away * step;
+    // A clip that is played needs all that come, and there are more than can be
+    // kept in the largest ones.
+    const clip = player.clip();
+    const room = shown ? Math.floor(KEPT_BYTES / shown.bytes / 2) : AHEAD;
+    const ahead = clip ? Math.max(1, Math.min(clip.length - 1, room)) : AHEAD;
+    for (let away = 0; away <= ahead; away++) {
+      const index = clip
+        ? clip.start + (at - clip.start + away) % clip.length
+        : at + away * step;
       const name = key(index);
       if (index < 0 || index >= count || name === current) continue;
       if (!kept.has(name) && !asked.has(name)) return index;
@@ -290,10 +299,15 @@
     }
   }
 
+  // Who goes to another image does not want it to go away.
   function go(to) {
-    if (!count) return;
-    to = Math.max(0, Math.min(count - 1, to));
-    if (to === at && current) return;
+    player.stop();
+    see(Math.max(0, Math.min(count - 1, to)));
+  }
+
+  function see(to) {
+    if (!count || to === at && current) return;
+    const from = at;
     if (to !== at) {
       step = to > at ? 1 : -1;
       asked.clear();
@@ -303,8 +317,10 @@
     }
     at = to;
     current = null;
-    remember();
-    const place = (at + 1) + " / " + count;
+    if (!player.clip()) remember();
+    player.update();
+    tellGaps(from);
+    const place = (at + 1) + " / " + count + (views[at] ? " · " + views[at] : "");
     slider.value = at + 1;
     slider.setAttribute("aria-valuetext", place);
     $("where").textContent = place;
@@ -322,6 +338,45 @@
     }
     fetchImages();
   }
+
+  // Says what is missing next to the image or, if nothing is, what the person
+  // has gone past to get to it. While a clip is played it would only blink.
+  function tellGaps(from) {
+    const next = gaps.filter(([place]) => place === at || place === at + 1);
+    const past = gaps.filter(([place]) => place > Math.min(from, at) && place <= Math.max(from, at));
+    const near = next.length ? next : at > from ? past.slice(-2) : past.slice(0, 2);
+    const text = player.clip() ? "" : near.map(([, said]) => said).join(" ");
+    $("gap").hidden = !text;
+    if ($("gap").textContent !== text) $("gap").textContent = text;
+  }
+
+  // On the slider, between the places of two images.
+  function markGaps() {
+    $("how-to-gaps").hidden = !gaps.length;
+    $("marks").replaceChildren(...gaps.map(([place]) => {
+      const mark = document.createElement("span");
+      const part = Math.max(0, Math.min(1, (place - 0.5) / Math.max(1, count - 1)));
+      // The middle of its handle does not get to the ends.
+      mark.style.left = `calc(8px + (100% - 16px) * ${part.toFixed(4)})`;
+      return mark;
+    }));
+  }
+
+  const player = window.clipPlayer({
+    at: () => at,
+    see,
+    has: (index) => kept.has(key(index)),
+    reads: (index) => kept.get(key(index)) !== null,
+    started() {
+      asked.clear();
+      tellGaps(at);
+      fetchImages();
+    },
+    stopped() {
+      remember();
+      tellGaps(at);
+    },
+  });
 
   // Which of the windows of a CT is on, if any.
   function mark(button) {
@@ -343,6 +398,12 @@
     if (!option) return;
     asked.clear();
     count = Number(option.dataset.count);
+    const list = (text) => JSON.parse(text || "[]");
+    gaps = list(option.dataset.gaps);
+    views = list(option.dataset.views);
+    const moves = player.choose(list(option.dataset.clips));
+    markGaps();
+    offerOverall();
     const alike = "alike" in option.dataset;
     slider.max = count;
     $("slices").hidden = $("how-to-move").hidden = count < 2;
@@ -365,14 +426,35 @@
     whose.className = (option.dataset.colour || "whose") + (alone ? " alone" : "");
     $("notes").hidden = true;
     for (const notes of $("notes").children) {
-      notes.hidden = notes.dataset.series !== series.value;
-      if (!notes.hidden) $("notes").hidden = false;
+      notes.hidden = notes.dataset.series !== series.value.split("-")[0];
+      if (notes.hidden) continue;
+      $("notes").hidden = false;
+      $("notes").classList.toggle("told", "told" in notes.dataset);
     }
     history.replaceState(null, "", "#" + series.value);
     const before = remembered();
-    // Halfway through the body there is more to see than at its ends.
-    go(before >= 0 ? before : alike ? Math.floor(count / 2) : 0);
+    // Halfway through the body there is more to see than at its ends. What
+    // moves begins at its beginning.
+    const first = before >= 0 ? before : alike && !moves ? Math.floor(count / 2) : 0;
+    // Nobody has gone past anything to get here.
+    at = Math.min(first, count - 1);
+    step = 1;
+    see(at);
   }
+
+  // The whole body at once, of the series that have it.
+  function offerOverall() {
+    const [number, inside] = series.value.split("-");
+    const there = number + "-all", button = $("overall");
+    button.hidden = ![...series.options].some((option) => option.value === there);
+    button.textContent = inside ? button.dataset.slices : button.dataset.overall;
+    $("about-overall").hidden = !inside;
+  }
+  $("overall").addEventListener("click", () => {
+    const [number, inside] = series.value.split("-");
+    series.value = inside ? number : number + "-all";
+    choose();
+  });
 
   function chooseFromAddress() {
     const wanted = location.hash.slice(1);
@@ -385,7 +467,7 @@
   series.addEventListener("change", choose);
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
-  for (const one of [series, brightness, contrast]) {
+  for (const one of [series, brightness, contrast, $("speed")]) {
     let pointed = false;
     one.addEventListener("pointerdown", () => { pointed = true; });
     one.addEventListener("keydown", () => { pointed = false; });
@@ -405,6 +487,13 @@
     // A text that does not fit is read with the keys.
     const text = event.target.closest("#verdict, #notes, #more");
     if (text && text.scrollHeight > text.clientHeight) return;
+    if (event.key === " ") {
+      // Those have their own use for it.
+      if (event.target.closest("button, a, summary")) return;
+      const used = event.repeat ? player.clip() : player.toggle();
+      if (used) event.preventDefault();
+      return;
+    }
     const larger = { "+": 1.5, "=": 1.5, "-": 1 / 1.5, "0": 0 }[event.key];
     if (larger !== undefined) {
       event.preventDefault();
@@ -494,6 +583,8 @@
     if (measuring && current === null && !middle) return;
     const x = event.clientX, y = event.clientY;
     const measure = measuring && shown && shown.measurable;
+    // To touch it or to measure on it, it has to be still.
+    if (!middle && (measure || !(zoom > 1 && shown))) player.stop();
     if (measure && !middle) {
       fingertip = event.pointerType === "touch";
       drag = { what: "measure", start: point(event), before: line, x, y, moved: false };
@@ -625,6 +716,7 @@
 
   $("close").addEventListener("click", async () => {
     over = true;
+    player.stop();
     clearTimeout(retry);
     try {
       await fetch("close");

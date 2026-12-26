@@ -3,8 +3,25 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## 0.1.0-beta.2
+## Unreleased
 
+- Clips (ultrasound, angiography and any file with images that follow each other in
+  time) can be played: a button or the space bar, at the speed that the file says, or
+  at 20 images a second, saying so, if it does not. From a quarter of that speed to
+  twice. Measuring, zoom and the keys work as always; moving by hand pauses it.
+- Where slices are missing, or are there and do not open, there is a mark on the
+  slider, and the image says it when the person gets there or goes past it.
+- A damaged file that is one of the slices is not counted as a missing slice too.
+- The viewer says each problem once, and not again under the controls. When some
+  images do not open, all the texts say the same: "56 of 57 images".
+- A folder without studies: the program says so and what to give it instead. It does
+  not save a report "with images of the patient" nor open the browser.
+- The report no longer has the button to see the images twice in a row.
+- PET: a view of all the slices at once, from the front and from the side. It is of
+  the highest values, and says that what shines is not always bad.
+- Images of files with many of them open several times faster.
+
+## 0.1.0-beta.2
 - Whose each image is: series are grouped by patient and study ("Patient 1",
   "Patient 2", never a name), in the report and next to each image. The JSON of
   `doctor` has `patients`, and `patient` in each series, when there are or may be

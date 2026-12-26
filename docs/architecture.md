@@ -141,18 +141,21 @@ into focused modules.
     missing image numbers, `identity.rs`
     compares patients, `patients.rs` says which of them each series is of,
     `stacks.rs` makes sets of the images of a series and
-    `series.rs` describes them.
+    `series.rs` describes them. `gaps.rs` finds where images are missing, and
+    `views.rs` what is a clip and what can be seen as a whole.
+  - `album.rs`: what the viewer needs of a series.
   - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
     `html.rs`: the page.
 - `src/viewer.rs` is the page with all the images: its server, its threads and
   when it ends. `crowd.rs` knows who is connected and makes room for the page,
   `http.rs` reads requests and writes answers, `token.rs` makes the secret of
-  the address, `images.rs` reads one image at a time and prepares it, and
-  `page.rs` writes the page. `viewer.js`, `viewer.css` and `alive.js` are inside
-  the program. The doctor gives it an `Album` per series: the images that open,
-  in order, what their files were, and whether they can be measured.
-  `tests/viewer_page.mjs` runs the script of the page in Node, without a
-  browser.
+  the address, `images.rs` reads one image at a time and prepares it,
+  `overall.rs` makes the two pictures of a whole PET, and
+  `page.rs` writes the page. `viewer.js`, `cine.js` (which plays clips),
+  `viewer.css` and `alive.js` are inside the program. The doctor gives it an `Album` per series: the images that open,
+  in order, what their files were, whether they can be measured, its clips and
+  its gaps. `tests/viewer_*.mjs` run the scripts of the page in Node, with the
+  small imitation of a browser of `tests/browser`.
 - `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;
   `src/mcp/session.rs` additionally resolves confined folder or `.zip` input
   paths for it.

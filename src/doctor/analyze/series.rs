@@ -9,12 +9,14 @@ use crate::doctor::{Album, Issue, Language, Privacy, SeriesReport, Severity, Sta
 use crate::i18n::Plural;
 
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
+use super::gaps::find_gaps;
 use super::identity::Person;
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};
 use super::scan::Frames;
-use super::stacks::{LOCALIZER_TYPES, Stack, stacks};
+use super::stacks::{LOCALIZER_TYPES, Stack, missing_slices, stacks};
+use super::views::{OF_SLICES, clips, overall};
 
 /// Slices further apart than this give a stepped 3D model.
 const COARSE_SPACING_MM: f64 = 2.5;
@@ -403,6 +405,7 @@ pub(super) fn build_series(
     let missing =
         numbers.and_then(|numbers| missing_numbers(lang, raw_uid, draft, &stacks, numbers));
     stacks[0].issues.extend(missing);
+    let alone = stacks.len() == 1;
     stacks
         .into_iter()
         .enumerate()
@@ -410,17 +413,33 @@ pub(super) fn build_series(
             // Files that do not open cannot be assigned to a part of a split
             // series; they are counted once, with the first one.
             let failed: &[FailedRecord] = if position == 0 { &draft.failed } else { &[] };
-            build_report(context, raw_uid, draft, stack, failed)
+            build_report(context, raw_uid, draft, stack, failed, alone)
         })
         .collect()
+}
+
+/// Files that are there and do not open are not said to be missing too.
+fn without_explained(stack: &mut Stack, explained: usize, lang: Language) {
+    let issues = &mut stack.issues;
+    let said = issues
+        .iter()
+        .position(|issue| issue.code == "missing_slices");
+    if explained == 0 {
+        return;
+    }
+    if let (Some(at), Some(volume)) = (said, &stack.volume) {
+        let missing = issues[at].count.unwrap_or(0).saturating_sub(explained);
+        issues.splice(at..=at, missing_slices(volume, missing, lang));
+    }
 }
 
 fn build_report(
     context: &SeriesContext<'_>,
     raw_uid: &str,
     draft: &SeriesDraft,
-    stack: Stack,
+    mut stack: Stack,
     failed: &[FailedRecord],
+    alone: bool,
 ) -> BuiltSeries {
     let lang = context.lang;
     let privacy = context.privacy;
@@ -438,6 +457,9 @@ fn build_report(
                 .is_ok()
         })
         .collect();
+    let of_this = if alone { failed } else { &[] };
+    let (gaps, explained) = find_gaps(draft, &stack, &corrupt, of_this);
+    without_explained(&mut stack, explained, lang);
     let readable = stack.slices.len() - corrupt.len();
     let not_open = failed.len() + corrupt.len();
     let total = readable + not_open;
@@ -446,6 +468,7 @@ fn build_report(
     let open: Vec<usize> = (0..stack.slices.len())
         .filter(|slice| !corrupt.contains(slice))
         .collect();
+    let clips = clips(draft, &stack, &open);
     let blank_slices: Vec<bool> = open
         .iter()
         .map(|slice| {
@@ -473,7 +496,7 @@ fn build_report(
     let has_positions = stack.has_positions();
     issues.extend(blank_issue(lang, stack.role, has_positions, &blank_slices));
     issues.extend(nonstandard_issue(lang, draft, &files));
-    issues.extend(stack.issues);
+    issues.append(&mut stack.issues);
     let role = match readable {
         0 => Role::Unusable,
         readable if blank >= readable => Role::Blank,
@@ -488,6 +511,8 @@ fn build_report(
     let without_position = files.iter().any(|&at| !draft.parsed[at].image.has_geometry);
     let (three_d_affected, impact) = if use_for_3d {
         three_d_impact(lang, &issues, not_open, spacing_mm.map_or(0.0, |mm| mm[0]))
+    } else if matches!(role, Role::Color | Role::Loose) && !clips.is_empty() {
+        (false, lang.count(&texts.not_for_3d.clips, clips.len()))
     } else {
         (false, role.why_not_3d(lang).to_string())
     };
@@ -594,7 +619,7 @@ fn build_report(
             (draft.parsed[at].file_index, frame)
         })
         .collect();
-    let scanner = matches!(draft.modality.as_str(), "CT" | "MR" | "PT" | "NM");
+    let scanner = OF_SLICES.contains(&draft.modality.as_str());
     BuiltSeries {
         role,
         report,
@@ -615,6 +640,9 @@ fn build_report(
             // In colour there are no densities.
             ct: draft.modality == "CT"
                 && !files.iter().any(|&at| draft.parsed[at].image.is_color()),
+            clips,
+            gaps,
+            overall: overall(draft, &stack, &open).filter(|_| usable),
         },
     }
 }

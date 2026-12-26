@@ -7,6 +7,8 @@ use crate::dicom::{DicomImage, Reading, digest_of, read_frames, whole_file};
 use crate::doctor::{Album, MediaInput, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
+use super::overall::pictures;
+
 /// Larger sides than this are reduced: no screen shows more, and some
 /// browsers do not draw it.
 const MAX_SIDE: usize = 4096;
@@ -20,6 +22,8 @@ pub(super) struct Images {
     albums: Vec<Album>,
     /// Those of the series whose images are alike, once one is asked for.
     windows: Vec<OnceLock<Option<(f64, f64)>>>,
+    /// The whole body of each series, once it is asked for.
+    overalls: Vec<OnceLock<[Vec<u8>; 2]>>,
     /// Its lock also keeps images from being read all at once.
     last: Mutex<Option<Last>>,
 }
@@ -28,6 +32,14 @@ pub(super) struct Images {
 struct Last {
     file: usize,
     bytes: Vec<u8>,
+}
+
+/// What a route asks for, of a series from 0.
+#[derive(Clone, Copy)]
+pub(super) enum Place {
+    Slice(usize, usize),
+    /// The whole body, from the front or from the side.
+    Overall(usize, usize),
 }
 
 impl fmt::Debug for Images {
@@ -47,6 +59,7 @@ impl Images {
         Self {
             media,
             windows: albums.iter().map(|_| OnceLock::new()).collect(),
+            overalls: albums.iter().map(|_| OnceLock::new()).collect(),
             albums,
             last: Mutex::new(None),
         }
@@ -57,18 +70,29 @@ impl Images {
         SENDING.enter(MAX_PICTURE, usize::MAX)
     }
 
-    /// The series and the image, both from 0, of `i/<series>/<image>`: there
-    /// the series are numbered from 1, as in the report.
-    pub(super) fn find(&self, route: &str) -> Option<(usize, usize)> {
+    /// What `i/<series>/<image>` is, or `i/<series>-all/<image>`: there the
+    /// series are numbered from 1, as in the report, and the images from 0.
+    pub(super) fn find(&self, route: &str) -> Option<Place> {
         let (series, slice) = route.strip_prefix("i/")?.split_once('/')?;
-        let series = number(series)?.checked_sub(1)?;
+        let all = series.strip_suffix("-all");
+        let series = number(all.unwrap_or(series))?.checked_sub(1)?;
         let slice = number(slice)?;
-        (slice < self.albums.get(series)?.slices.len()).then_some((series, slice))
+        let album = self.albums.get(series)?;
+        if all.is_some() {
+            return (album.overall.is_some() && slice < 2).then_some(Place::Overall(series, slice));
+        }
+        (slice < album.slices.len()).then_some(Place::Slice(series, slice))
     }
 
-    pub(super) fn picture(&self, (series, slice): (usize, usize)) -> Option<Vec<u8>> {
-        let album = &self.albums[series];
+    pub(super) fn picture(&self, place: Place) -> Option<Vec<u8>> {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let (series, slice) = match place {
+            Place::Slice(series, slice) => (series, slice),
+            Place::Overall(series, view) => {
+                return Some(self.overall(series, &mut last)?[view].clone());
+            }
+        };
+        let album = &self.albums[series];
         let shared = self.window(series, &mut last);
         self.read(&mut last, album, slice, |image, frame, samples| {
             let window = match shared {
@@ -77,6 +101,19 @@ impl Images {
             };
             encode(image, frame, samples, window, album.measurable)
         })
+    }
+
+    /// Reads all the slices, only once. If one cannot be read, or is not the
+    /// one that was checked, there is no picture.
+    fn overall(&self, series: usize, last: &mut Option<Last>) -> Option<&[Vec<u8>; 2]> {
+        let made = &self.overalls[series];
+        if made.get().is_none() {
+            let album = &self.albums[series];
+            let overall = album.overall.as_ref()?;
+            let made_now = pictures(overall, |slice, work| self.read(last, album, slice, work))?;
+            let _ = made.set(made_now);
+        }
+        made.get()
     }
 
     /// The same for all the images of a series that are alike, so that the
@@ -205,6 +242,17 @@ fn encode(
     };
     let mut out = Vec::with_capacity(size_of_val(&head) + bytes);
     out.extend(head.iter().flat_map(|number| number.to_le_bytes()));
+    if factor == 1 {
+        // Almost all of them, and a clip needs many in a second.
+        match channels {
+            1 => out.extend(samples.iter().flat_map(|sample| sample.to_le_bytes())),
+            _ => {
+                let samples = samples.iter().map(|&sample| i32::from(sample));
+                out.extend(samples.map(|sample| image.color_byte(sample)));
+            }
+        }
+        return out;
+    }
     if channels == 1 {
         let value = |pixel: usize| match signed {
             true => i32::from(samples[pixel] as i16),

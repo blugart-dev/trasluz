@@ -13,6 +13,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     words: Words {
         images: plural!("{n} immagine", "{n} immagini"),
+        images_of: plural!(total; "{n} immagine su {total}", "{n} immagini su {total}"),
         series: plural!("{n} serie", "{n} serie"),
         more_series: plural!("{n} altra serie", "{n} altre serie"),
         studies: plural!("{n} esame", "{n} esami"),
@@ -68,6 +69,10 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "I file si leggono, ma non formano una serie ordinata; così com'è, non serve per il 3D.",
         blank: "È vuota, quindi non serve per il 3D.",
         unusable: "Non si può usare in 3D.",
+        clips: plural!(
+            "Qui c'è {n} video: si riproduce, non si usa in 3D.",
+            "Qui ci sono {n} video: si riproducono, non si usano in 3D."
+        ),
     },
     modalities: Modalities {
         ct: "TAC",
@@ -395,6 +400,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         someone_else: "Ci sono immagini di un'altra persona: non condivida questa copia e avvisi chi gliel'ha data.",
         clean_the_disc: "Se è un disco, lo pulisca e riprovi, oppure provi su un altro computer.",
         ask_for_another: "Chieda un'altra copia alla clinica o all'ospedale che gliel'ha data. Può inviare questo testo:",
+        give_the_copy: "Trascini la cartella, il disco o lo ZIP che le hanno dato in ospedale. Di solito contiene una cartella chiamata DICOM o un file chiamato DICOMDIR.",
         request: say!(problems; "Oggetto: Ho bisogno di un'altra copia del mio esame
 
 Buongiorno,
@@ -449,6 +455,22 @@ Grazie."),
         how_to_measure: "Trascini da un punto a un altro dell'immagine. La misura è approssimativa: non la usi per decidere una cura.",
         cannot_measure: "Questa immagine non si può misurare: non indica la sua scala in modo affidabile.",
         cannot_show: "Questa immagine non si può leggere.",
+        play: "Riproduci il video",
+        pause: "Metti in pausa il video",
+        speed: "Velocità",
+        pace: say!(n; "Immagini al secondo: {n}."),
+        pace_unknown: say!(n; "Immagini al secondo: {n}; il file non dice quante."),
+        how_to_play: "Per riprodurre il video o metterlo in pausa: il pulsante ▶ o la barra spaziatrice.",
+        gap_between: say!(a, b; "Tra le immagini {a} e {b}"),
+        gap_before: "Prima della prima immagine",
+        gap_after: "Dopo l'ultima immagine",
+        gap_wide: "potrebbero mancare immagini",
+        how_to_gaps: "I segni arancioni sulla barra mostrano dove mancano immagini o dove non si possono leggere.",
+        overall: "Vista d'insieme",
+        slices: "Torna alle sezioni",
+        from_front: "Di fronte",
+        from_side: "Di lato",
+        about_overall: "Tutte le sezioni insieme, come se si potesse vedere attraverso il corpo: si vede ciò che brilla di più, davanti o dietro. Molte parti sane brillano, come il cervello, il cuore, i reni, l'intestino o la vescica: se qualcosa brilla, non significa che non vada bene. A interpretarlo è il suo medico.",
     },
     limits: Limits {
         not_a_device: "Non è un dispositivo medico",

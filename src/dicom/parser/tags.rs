@@ -73,6 +73,10 @@ pub(super) const TAG_ECHO_TIME: Tag = (0x0018, 0x0081);
 pub(super) const TAG_INVERSION_TIME: Tag = (0x0018, 0x0082);
 pub(super) const TAG_ECHO_NUMBERS: Tag = (0x0018, 0x0086);
 pub(super) const TAG_TRIGGER_TIME: Tag = (0x0018, 0x1060);
+pub(super) const TAG_RECOMMENDED_FRAME_RATE: Tag = (0x0008, 0x2144);
+pub(super) const TAG_CINE_RATE: Tag = (0x0018, 0x0040);
+pub(super) const TAG_FRAME_TIME: Tag = (0x0018, 0x1063);
+pub(super) const TAG_FRAME_TIME_VECTOR: Tag = (0x0018, 0x1065);
 pub(super) const TAG_EFFECTIVE_ECHO_TIME: Tag = (0x0018, 0x9082);
 pub(super) const TAG_DIFFUSION_B_VALUE: Tag = (0x0018, 0x9087);
 pub(super) const TAG_DIFFUSION_GRADIENT_ORIENTATION: Tag = (0x0018, 0x9089);
@@ -185,6 +189,10 @@ pub(super) const fn largest_value(tag: Tag) -> Option<usize> {
         | TAG_DIMENSION_INDEX_VALUES
         | TAG_FRAME_REFERENCE_TIME
         | TAG_TRIGGER_TIME
+        | TAG_RECOMMENDED_FRAME_RATE
+        | TAG_CINE_RATE
+        | TAG_FRAME_TIME
+        | TAG_FRAME_TIME_VECTOR
         | TAG_CARDIAC_CYCLE_POSITION
         | TAG_PALETTE_RED_DESCRIPTOR
         | TAG_PALETTE_GREEN_DESCRIPTOR

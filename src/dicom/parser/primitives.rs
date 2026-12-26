@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use super::tags::{
     ByteOrder, DECODE_MEMORY_ENV_VARS, DEFAULT_DECODE_MEMORY_BUDGET_BYTES, MAX_TEXT_VALUES,
-    TAG_META_TS_UID, Tag, UNDEFINED_LENGTH,
+    TAG_CINE_RATE, TAG_FRAME_TIME, TAG_META_TS_UID, TAG_RECOMMENDED_FRAME_RATE, Tag,
+    UNDEFINED_LENGTH,
 };
 use super::types::Header;
 use crate::error::Error;
@@ -253,6 +254,26 @@ pub(super) fn decode_pixel_shape(value: &[u8], name: &str) -> Result<Option<[f64
 /// Whether an image with such pixels could be seen on a screen.
 pub(super) fn is_pixel_shape([height, width]: [f64; 2]) -> bool {
     height > 0.0 && width > 0.0 && (0.01..=100.0).contains(&(height / width))
+}
+
+/// Images per second of a clip, or `None` if the element says nothing useful:
+/// they are a rate, the milliseconds of every image, or those of each one.
+pub(super) fn decode_frame_rate(tag: Tag, value: &[u8]) -> Result<Option<f64>, Error> {
+    const NAME: &str = "frame rate";
+    let rate = match tag {
+        TAG_RECOMMENDED_FRAME_RATE | TAG_CINE_RATE => decode_optional_ds(value, NAME)?,
+        TAG_FRAME_TIME => decode_optional_ds(value, NAME)?.map(|ms| 1000.0 / ms),
+        _ if is_blank(value) => None,
+        _ => {
+            let text = decode_text(value)?;
+            // The first image comes after no other.
+            let times = text.split('\\').skip(1).map(|ms| ms.trim().parse::<f64>());
+            let times = times.collect::<Result<Vec<f64>, _>>();
+            let times = times.map_err(|_| parse_error(format!("{NAME} is not a list of times")))?;
+            Some(1000.0 * times.len() as f64 / times.iter().sum::<f64>())
+        }
+    };
+    Ok(rate.filter(|rate| (0.1..=1000.0).contains(rate)))
 }
 
 /// An element without a value says the same as an absent one.

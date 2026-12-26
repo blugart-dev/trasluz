@@ -13,6 +13,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     },
     words: Words {
         images: plural!("{n} image", "{n} images"),
+        images_of: plural!(total; "{n} of {total} images", "{n} of {total} images"),
         series: plural!("{n} series", "{n} series"),
         more_series: plural!("{n} more series", "{n} more series"),
         studies: plural!("{n} study", "{n} studies"),
@@ -67,6 +68,10 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "The files can be read, but they do not form one ordered series; it is not for 3D as it is.",
         blank: "It is blank, so it is not for 3D.",
         unusable: "It cannot be used in 3D.",
+        clips: plural!(
+            "There is {n} video clip here: it is played, not used in 3D.",
+            "There are {n} video clips here: they are played, not used in 3D."
+        ),
     },
     modalities: Modalities {
         ct: "CT",
@@ -391,6 +396,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         someone_else: "There are images of someone else: do not share this copy and tell whoever gave it to you.",
         clean_the_disc: "If it is a disc, clean it and try again, or try another computer.",
         ask_for_another: "Ask the clinic or hospital that gave it to you for another copy. You can send this text:",
+        give_the_copy: "Drop the folder, disc or ZIP the hospital gave you. It usually has a folder called DICOM inside, or a file called DICOMDIR.",
         request: say!(problems; "Subject: I need another copy of my imaging study
 
 Hello,
@@ -445,6 +451,22 @@ Thank you."),
         how_to_measure: "Drag from one point of the image to another. It is approximate: do not use it to decide a treatment.",
         cannot_measure: "This image cannot be measured: it does not give its scale in a reliable way.",
         cannot_show: "This image cannot be read.",
+        play: "Play the video",
+        pause: "Pause the video",
+        speed: "Speed",
+        pace: say!(n; "Images per second: {n}."),
+        pace_unknown: say!(n; "Images per second: {n}; the file does not say how many."),
+        how_to_play: "To play or pause the video: the ▶ button or the space bar.",
+        gap_between: say!(a, b; "Between images {a} and {b}"),
+        gap_before: "Before the first image",
+        gap_after: "After the last image",
+        gap_wide: "images may be missing",
+        how_to_gaps: "The orange marks on the slider show where images are missing or cannot be read.",
+        overall: "Overview",
+        slices: "Back to the slices",
+        from_front: "From the front",
+        from_side: "From the side",
+        about_overall: "All the slices at once, as if you could see through the body: what shines the most is seen, in front or behind. Many healthy parts shine, such as the brain, the heart, the kidneys, the bowel or the bladder: that something shines does not mean that it is wrong. Your doctor is the one to interpret it.",
     },
     limits: Limits {
         not_a_device: "Not a medical device",
