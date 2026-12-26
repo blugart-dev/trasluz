@@ -212,7 +212,9 @@ pub(crate) fn parse_dicom_selected_frames(
 
 /// Gives each frame of `requested`, in increasing order, to `emit`, with what
 /// the file says of it, or why it could not be read: those next to it may be
-/// fine. An error of `emit` stops it. With no frames requested, it only reads the rest of the file.
+/// fine. An error of `emit` stops it. With no frames requested, it only reads
+/// the rest of the file, and the image has the digests of its pixels: for one
+/// frame of many, they would take longer than the frame.
 pub(crate) fn read_frames(
     data: &[u8],
     requested: &[usize],
@@ -231,7 +233,7 @@ pub(crate) fn read_frames(
         false,
         reading.geometry,
         memory_budget_bytes,
-        source.data(),
+        source.data().filter(|_| requested.is_empty()),
     )?;
     let mut sorted = requested.to_vec();
     sorted.sort_unstable();

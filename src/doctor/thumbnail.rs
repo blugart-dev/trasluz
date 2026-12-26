@@ -155,6 +155,9 @@ fn grey_window(image: &DicomImage, frame: usize, plane: &[f64]) -> Option<(f64, 
 
 /// The same for the viewer, which shows an image even if it is all equal.
 pub(crate) fn window_of(image: &DicomImage, frame: usize, samples: &[u16]) -> (f64, f64) {
+    if image.is_color() {
+        return (0.0, 255.0);
+    }
     let shrunk = shrink(image, frame, samples, 240);
     match shrunk.as_ref().map(|shrunk| shrunk.planes.as_slice()) {
         Some([grey]) => grey_window(image, frame, grey).unwrap_or_else(|| {
