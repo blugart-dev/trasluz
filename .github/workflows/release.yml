@@ -66,10 +66,14 @@ jobs:
           base="trasluz-${TAG#v}-$NAME"
           mkdir -p "dist/$base"
           case "$NAME" in
-            windows-*) mv target/release/trasluz.exe "dist/$base.exe" ;;
+            windows-*)
+              mv target/release/trasluz.exe "dist/$base.exe"
+              # The .exe travels alone, so the notices go beside it.
+              cp THIRD-PARTY-LICENSES.txt dist/
+              ;;
             *)
               mv target/release/trasluz "dist/$base/"
-              cp LICENSE-MIT LICENSE-APACHE "dist/$base/"
+              cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt "dist/$base/"
               ;;
           esac
           cd dist
