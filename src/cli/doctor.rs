@@ -222,6 +222,32 @@ fn clean_path(raw: &OsStr) -> PathBuf {
     }
 }
 
+/// Terminals of macOS and Linux write a dropped path as a shell would need it:
+/// `/Volumes/My\ disc` or `'/media/My disc'`.
+fn without_escapes(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => clean.extend(chars.next()),
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            _ if quote == Some(c) => quote = None,
+            _ => clean.push(c),
+        }
+    }
+    clean
+}
+
+/// What was dropped on the window, or typed in it.
+fn typed_path(line: &str) -> PathBuf {
+    let path = clean_path(OsStr::new(line));
+    if cfg!(windows) || path.exists() {
+        return path;
+    }
+    PathBuf::from(without_escapes(line.trim()))
+}
+
 fn looks_like_path(arg: &OsStr) -> bool {
     let path = clean_path(arg);
     !path.as_os_str().is_empty()
@@ -366,7 +392,7 @@ fn ask_for_copies(options: &Options) -> Result<(), Error> {
         if io::stdin().lock().read_line(&mut line).map_err(Error::Io)? == 0 {
             return last;
         }
-        let path = clean_path(OsStr::new(&line));
+        let path = typed_path(&line);
         if path.as_os_str().is_empty() {
             continue;
         }
@@ -423,6 +449,37 @@ mod tests {
         ] {
             assert_eq!(clean_path(OsStr::new(raw)), PathBuf::from(clean), "{raw:?}");
         }
+    }
+
+    #[test]
+    fn paths_dropped_on_a_terminal_lose_their_escapes() {
+        for (raw, clean) in [
+            (r"/Volumes/My\ disc\ \(1\)", "/Volumes/My disc (1)"),
+            (r"'/media/ana/My disc'", "/media/ana/My disc"),
+            (r"'/media/Ana'\''s disc'", "/media/Ana's disc"),
+            (r#""/media/My \"disc\"""#, r#"/media/My "disc""#),
+            (r"/media/a\\b", r"/media/a\b"),
+            ("/Volumes/Imágenes", "/Volumes/Imágenes"),
+            ("", ""),
+        ] {
+            assert_eq!(without_escapes(raw), clean, "{raw:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_spaces_is_found_as_the_terminal_writes_it() {
+        let folder = std::env::temp_dir().join(format!("trasluz drop {}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let plain = folder.to_str().unwrap();
+        for line in [
+            format!("{} \n", plain.replace(' ', "\\ ")),
+            format!("'{plain}' \n"),
+            format!("{plain}\n"),
+        ] {
+            assert_eq!(typed_path(&line), folder, "{line:?}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// Other users of the computer can see what a program is started with, but
