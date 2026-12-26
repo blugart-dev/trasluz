@@ -68,12 +68,13 @@ device, and the images it shows are not enough for a diagnosis.**
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
-  cannot read the images. It loads nothing from the internet and writes
-  nothing.
+  cannot read the images. It loads nothing from the internet, and writes only
+  a small file next to the report that takes the browser to the address, which
+  it deletes when it ends.
 - Whoever has the address can see the images while they are open. It stays in
   the history of the browser, but is of no use later. Browser extensions that
-  may read any page can read this one, and other programs of the same user can
-  see the address when the browser is opened.
+  may read any page can read this one, and so can other programs of the same
+  user.
 - It ends with its button, about three minutes after the page is closed, or
   after half an hour without touching it. Closing the window ends it at once.
 - Images larger than 4096 pixels on a side are shown reduced, by whole pixels.

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::doctor::{
     Checked, DoctorOptions, DoctorReport, InputProblem, Language, Status, check_path, copy_root,
-    explain_error, render_html_report, to_json,
+    esc, explain_error, render_html_report, to_json,
 };
 use crate::error::Error;
 use crate::viewer::Viewer;
@@ -265,8 +265,21 @@ impl Show {
     }
 }
 
-/// Opens a file or an address.
-fn open_in_browser(what: &OsStr) -> bool {
+/// A page that leads to the images, next to the report and as private as it.
+/// The address has a secret, and other users of the computer can see what a
+/// program is started with.
+fn save_launcher(report: &Path, lang: Language, address: &str) -> io::Result<PathBuf> {
+    let path = report.with_extension(format!("open-{}.html", std::process::id()));
+    let (code, text) = (lang.code(), esc(lang.texts().viewer.see_images));
+    let page = format!(
+        "<!doctype html>\n<html lang=\"{code}\">\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"0;url={address}\">\n<title>Trasluz</title>\n<a href=\"{address}\">{text}</a>\n</html>\n"
+    );
+    let mut file = private_file().create_new(true).open(&path)?;
+    file.write_all(page.as_bytes())?;
+    Ok(path)
+}
+
+fn open_in_browser(path: &Path) -> bool {
     // Full paths, so that nothing next to the study is run instead.
     let opener = if cfg!(windows) {
         std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("explorer.exe"))
@@ -277,7 +290,7 @@ fn open_in_browser(what: &OsStr) -> bool {
     };
     opener.is_some_and(|opener| {
         Command::new(opener)
-            .arg(what)
+            .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -307,15 +320,22 @@ fn check_and_open(input: &Path, options: &Options) -> Result<(), Error> {
             "\n{}\n\n{}\n  {address}",
             texts.viewing, texts.address
         ));
-        if show == Show::InBrowser {
-            // If it fails, the address has just been said.
-            open_in_browser(OsStr::new(address));
+        // If it fails, the address has just been said.
+        let launcher = (show == Show::InBrowser)
+            .then(|| save_launcher(&path, options.lang, address).ok())
+            .flatten();
+        if let Some(launcher) = &launcher {
+            open_in_browser(launcher);
         }
         viewer.serve();
+        // It leads nowhere any more.
+        if let Some(launcher) = &launcher {
+            let _ = fs::remove_file(launcher);
+        }
         IMAGES_CLOSED.store(true, Ordering::Relaxed);
         return Ok(());
     }
-    if show == Show::InBrowser && !open_in_browser(path.as_os_str()) {
+    if show == Show::InBrowser && !open_in_browser(&path) {
         tell(texts.cannot_open);
     }
     Ok(())
@@ -403,6 +423,35 @@ mod tests {
         ] {
             assert_eq!(clean_path(OsStr::new(raw)), PathBuf::from(clean), "{raw:?}");
         }
+    }
+
+    /// Other users of the computer can see what a program is started with, but
+    /// not what is in this file.
+    #[test]
+    fn the_address_goes_to_the_browser_in_a_private_file() {
+        let folder = std::env::temp_dir().join(format!("trasluz-launch-{}", std::process::id()));
+        private_folders().create(&folder).unwrap();
+        let report = folder.join("informe-1.html");
+        fs::write(&report, "report").unwrap();
+        let address = "http://127.0.0.1:4000/0123/";
+        let saved = save_launcher(&report, Language::Es, address).unwrap();
+        assert_eq!(saved.parent(), Some(folder.as_path()));
+        assert!(!saved.to_string_lossy().contains("0123"));
+        let page = fs::read_to_string(&saved).unwrap();
+        assert!(
+            page.contains(&format!("content=\"0;url={address}\"")),
+            "{page}"
+        );
+        #[cfg(unix)]
+        {
+            let metadata = fs::metadata(&saved).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions());
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // It never replaces anything.
+        assert!(save_launcher(&report, Language::Es, address).is_err());
+        assert_eq!(fs::read_to_string(&report).unwrap(), "report");
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

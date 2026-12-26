@@ -637,6 +637,12 @@ by topic rather than by chronology.
   `127.0.0.1`, but not change this), and a secret of 128 bits from the random
   numbers of the system (`BCryptGenRandom` or `/dev/urandom`), compared in
   constant time. Without random numbers there is no viewer, only the report.
+- The browser is started with a private file next to the report that leads to
+  the address, and not with the address: on a computer with several users, the
+  others can see what a program is started with. The file is deleted at the end;
+  if the window is closed before, it stays, and leads nowhere. There is no
+  cookie in exchange for the secret: `127.0.0.1` shares them between ports, so
+  any other local server the browser visits would get it.
 - Answers say not to be stored, framed, guessed, or read from other origins.
   The policy of the page allows nothing from outside and no script inside the
   page. The one of the report is that of its file, which has its script inside.
