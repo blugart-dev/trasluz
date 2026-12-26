@@ -70,7 +70,10 @@ device, and the images it shows are not enough for a diagnosis.**
   each time, and requests with another `Host` are refused, so other web pages
   cannot read the images. It loads nothing from the internet, and writes only
   a small file next to the report that takes the browser to the address, which
-  it deletes when it ends.
+  it deletes when it ends. If the window is closed before that, the file stays
+  there, one for each time; its address no longer leads anywhere.
+- It only shows the files it has checked. If the disc is changed for another
+  one, it says that the images cannot be read.
 - Whoever has the address can see the images while they are open. It stays in
   the history of the browser, but is of no use later. Browser extensions that
   may read any page can read this one, and so can other programs of the same

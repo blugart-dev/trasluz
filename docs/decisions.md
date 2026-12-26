@@ -663,6 +663,9 @@ by topic rather than by chronology.
   the same bytes that were checked: with another disc in the drive, files with
   the same names would be of another study, or person. If not, the image cannot
   be read.
+- A deflated file of many frames is inflated once, whole, and kept in memory
+  while its images are looked at, up to 512 MiB: from the start each time, the
+  last frame took as long as all of them.
 - What is sent is the stored values with their scale, and the page applies the
   window: brightness and contrast change without asking again.
 - Measuring needs the slices to have a position and to form a stack, or to be

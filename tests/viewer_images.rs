@@ -168,6 +168,44 @@ fn images_that_were_not_checked_are_not_shown() {
     assert_eq!(open.get("i/1/0").status, 500);
 }
 
+/// Deflated files are made whole in memory, so that the last frame does not
+/// cost all of them. The page must not notice.
+#[test]
+fn many_frames_of_a_deflated_file_are_the_same() {
+    const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
+    let deflated = |plain: &[u8]| {
+        let start = file_meta(TS_EXPLICIT_LE).len();
+        let mut file = file_meta(DEFLATED);
+        file.extend(deflate_stored(&plain[start..]));
+        file
+    };
+    let mut grey = image("1", 0);
+    grey.modality = "XA".to_string();
+    grey.number_of_frames = Some(7);
+    grey.pixel_representation = 1;
+    grey.samples = (0..7 * 48).map(|p| p * 90 % 4000 - 2000).collect();
+    let mut odd = ColorSpec::new(3, 3, (0..5 * 27).collect());
+    odd.frames = 5;
+    let aspect = explicit_elem((0x0028, 0x0034), "IS", b"2\\1");
+    odd.extra.push(aspect);
+    for (name, frames, plain) in [
+        ("grey", 7, without_position(&grey)),
+        ("colour", 5, odd.bytes()),
+        ("one", 1, image_bytes(&image("1", 0))),
+    ] {
+        let seen = [plain.clone(), deflated(&plain)].map(|bytes| {
+            let dir = TempDir::new("viewer-deflated");
+            dir.write("IM0", &bytes);
+            let open = Open::new(dir.path(), Language::En);
+            assert_eq!(count(&open.series()[0].1), frames, "{name}");
+            // Not in order.
+            [frames - 1, 0, frames / 2].map(|at| open.get(&format!("i/1/{at}")).body)
+        });
+        assert!(seen[0][0].len() > 96, "{name}");
+        assert_eq!(seen[0], seen[1], "{name}");
+    }
+}
+
 /// The previews of the report have it too.
 #[test]
 fn previews_keep_the_shape_of_the_pixels() {

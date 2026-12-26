@@ -17,6 +17,10 @@ use super::sequences::is_functional_group_field_sequence;
 use super::tags::*;
 use super::types::{Header, RawFields, TransferSyntax};
 
+mod whole;
+
+pub(crate) use whole::whole_file;
+
 /// Most data sets keep a few KB. The memory of this many is reserved first,
 /// and only if that is not enough, all there is.
 const USUAL_COST: usize = 8 * 1024 * 1024;

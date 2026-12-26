@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::dicom::{DicomImage, Reading, digest_of, read_frames};
+use crate::dicom::{DicomImage, Reading, digest_of, read_frames, whole_file};
 use crate::doctor::{Album, MediaInput, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
@@ -124,6 +124,8 @@ impl Images {
             if album.digests.get(&file) != Some(&digest_of(&bytes)) {
                 return None;
             }
+            // Otherwise the last of many frames would take much longer.
+            let bytes = whole_file(&bytes).unwrap_or(bytes);
             *last = Some(Last { file, bytes });
         }
         let bytes = &last.as_ref()?.bytes;
