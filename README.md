@@ -94,7 +94,7 @@ There, Enter with nothing explains it again, and a second time in a row closes i
 
 The page shows every image that opens, series by series: with the wheel, the
 arrow keys, the slider, or a finger. It changes brightness and contrast, with
-ready-made ones for CT (soft tissue, lungs, bones, brain, liver). **It is not a
+ready-made ones for CT (soft tissue, lungs, mediastinum, bones, brain, liver). **It is not a
 medical device, and the images it shows are not enough for a diagnosis.**
 
 - At the top, how good the copy is and why. If it is not clear whose the images
@@ -156,10 +156,24 @@ medical device, and the images it shows are not enough for a diagnosis.**
   mammograms, angiography, scout views, derived images or slices
   that do not fit together: their scale is missing, or is not the one inside
   the body. Nor for an ultrasound that was made smaller after it was calibrated,
-  if it can be told: its parts go out of the image. It is an approximate distance
-  between two points of one image, and
-  the same at any zoom, and is written next to the line. While measuring, dragging
+  if it can be told: its parts go out of the image. While measuring, dragging
   never changes the image.
+- Distances, and angles between two lines, of which both values are given (35° and
+  145°). They are approximate, the same at any zoom, and written next to the line.
+- Areas: an ellipse or a rectangle has the mean, the deviation (of all its pixels, not
+  of a sample), the lowest and the highest value, the size and how many pixels there
+  are, as the MCP tool `region_statistics` gives them: a pixel is inside if its middle
+  is. **They are of one slice**: the highest SUV there is not that of the lesion, which
+  goes on in others. In a radiograph there are values and no size, and in a colour
+  image a size and no values. Not where the image is shown reduced (over 4096 pixels),
+  nor in the view of a whole PET.
+- Each image keeps all that was measured on it, with a list to delete one or all. It is
+  still there after going to another image or to the report, and is lost when the tab
+  is closed. Nothing is written in the copy.
+- At the bottom right of a slice, where it is and how thick. `H 123.5 mm` is 123.5 mm
+  towards the head from the point that the scanner took as its origin, straight across
+  the slice. That point means nothing in the body: it is of use to compare slices of
+  the same study.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -846,8 +860,9 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   geometry must come from top-level DICOM/CSA fields as above; CSA text
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
 - **Viewer:** one series at a time and in its own plane: no planes in other
-  directions, series side by side or PET over CT; no areas, angles or more than one
-  distance, and nothing is saved. SUV by body weight only. An ultrasound made smaller whose calibrated parts still
+  directions, series side by side or PET over CT. Measurements cannot be moved, nor
+  saved when the tab is closed; areas are of one slice, not of a volume. SUV by body
+  weight only. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,
   alternative kernels, CLI window presets/auto window, annotations, or scale

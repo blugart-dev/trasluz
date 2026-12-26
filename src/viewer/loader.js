@@ -36,6 +36,7 @@ window.imageLoader = function () {
       low: head[7], high: head[8], rowMm: head[9], colMm: head[10],
       measurable: head[11] === 1, bytes: buffer.byteLength,
       unit: more.unit, sides: more.sides, regions: more.regions || [], reduced: more.reduced,
+      areas: Boolean(more.areas), position: more.position || null, thickness: more.thickness || null,
       samples: color ? new Uint8Array(buffer, from) : new Uint16Array(buffer, from),
     };
   }

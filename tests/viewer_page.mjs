@@ -223,7 +223,7 @@ const checks = {
     page.click("full");
     assert(!page.$("frame").classList.has("full"));
     const inside = html.slice(html.indexOf('id="frame"'), html.indexOf('id="more"'));
-    for (const id of ["series", "notes", "whose", "stage", "slice", "zoom-in", "whole", "full", "measure", "distance"]) {
+    for (const id of ["series", "notes", "whose", "stage", "slice", "zoom-in", "whole", "full", "measure", "readings", "position", "list"]) {
       assert(inside.includes(`id="${id}"`), id);
     }
     const without = new Page("", new Map(), false);
@@ -313,7 +313,7 @@ const checks = {
     page.$("windows").children[1].fire("click");
     await page.check({ low: -1350, high: 150 });
     const pressed = () => page.$("windows").children.map((one) => one.attributes["aria-pressed"]);
-    assert.deepEqual(pressed(), ["false", "true", "false", "false", "false"]);
+    assert.deepEqual(pressed(), ["false", "true", "false", "false", "false", "false"]);
     page.key("ArrowUp");
     await page.settle();
     await page.check({ low: -1350, high: 150 });
@@ -336,7 +336,6 @@ const checks = {
         const mm = Math.hypot((to[0] - from[0]) * image.width * image.col, (to[1] - from[1]) * image.height * image.row);
         return "≈ " + mm.toLocaleString("es", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm";
       };
-      const out = page.$("distance");
       for (const spot of [[0.5, 0.5], [0.2, 0.85], [0.97, 0.03]]) {
         page.key("0");
         for (let turns = 0; turns < 9; turns++) {
@@ -345,12 +344,12 @@ const checks = {
           const middle = page.under(page.middle);
           const from = middle.map((part, i) => part - seen[i] * 0.31), to = middle.map((part, i) => part + seen[i] * 0.17);
           page.drag(page.over(from), page.over(to));
-          assert.equal(out.textContent, text(from, to), `at ×${page.zoom}`);
+          assert.equal(page.reading, text(from, to), `at ×${page.zoom}`);
           // The line stays on those points however it is looked at.
-          const said = out.textContent;
+          const said = page.reading;
           for (const move of [() => page.key("+"), () => page.key("-"), () => page.wheel(-70, { ctrlKey: true, ...page.over(from) })]) {
             move();
-            assert.equal(out.textContent, said);
+            assert.equal(page.reading, said);
             for (const [end, part] of [[0, from], [1, to]]) {
               const expected = page.over(part), drawn = page.line[end];
               assert(Math.abs(expected.clientX - drawn.clientX) < 1e-6 && Math.abs(expected.clientY - drawn.clientY) < 1e-6,
@@ -365,16 +364,16 @@ const checks = {
         const start = page.under(page.middle);
         page.drag(page.middle, { clientX: STAGE.left + STAGE.width + 500, clientY: page.middle.clientY });
         const edge = page.under({ clientX: Math.min(STAGE.left + STAGE.width, page.box.left + page.box.width), clientY: page.middle.clientY });
-        assert.equal(out.textContent, text(start, edge));
+        assert.equal(page.reading, text(start, edge));
         // A second finger is for the zoom: what was measured stays.
-        const was = out.textContent, { clientX, clientY } = page.middle;
+        const was = page.reading, { clientX, clientY } = page.middle;
         page.stage.fire("pointerdown", { ...page.middle, pointerId: 1 });
         page.stage.fire("pointermove", { clientX: clientX - 40, clientY, pointerId: 1 });
-        assert.notEqual(out.textContent, was);
+        assert.notEqual(page.reading, was);
         page.stage.fire("pointerdown", { ...page.middle, pointerId: 2 });
-        assert.equal(out.textContent, was);
+        assert.equal(page.reading, was);
         page.stage.fire("pointermove", { clientX: clientX + 9, clientY, pointerId: 2 });
-        assert.equal(out.textContent, was);
+        assert.equal(page.reading, was);
         page.stage.fire("pointerup", { pointerId: 1 });
         page.stage.fire("pointerup", { pointerId: 2 });
       }
@@ -389,7 +388,7 @@ const checks = {
     const drawn = [];
     for (const { value } of page.series.options) {
       await page.choose(value);
-      const image = await page.check(), place = page.where, out = page.$("distance");
+      const image = await page.check(), place = page.where;
       page.click("measure");
       assert.equal(page.$("measure").attributes["aria-pressed"], "true");
       assert.equal(page.$("how-to-measure").hidden, !image.measurable);
@@ -400,11 +399,11 @@ const checks = {
         page.stage.fire("pointermove", { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 });
         page.stage.fire("pointerup");
         const mm = Math.hypot(image.width / 2 * image.col, image.height / 2 * image.row);
-        assert.equal(out.textContent, "≈ " + mm.toLocaleString(page.root.lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm");
+        assert.equal(page.reading, "≈ " + mm.toLocaleString(page.root.lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm");
         assert.equal(page.where, place, "measuring does not move");
         assert.equal(page.$("how-to-measure").hidden, true, "it would cover what is measured");
         page.key("ArrowUp");
-        assert.equal(out.textContent, "");
+        assert.equal(page.reading, "");
         await page.settle();
         assert.equal(page.$("how-to-measure").hidden, false);
       }
@@ -419,7 +418,7 @@ const checks = {
   // shows of the rest of the page.
   async "the reading is next to the line, off it and in sight"() {
     const inside = html.slice(html.indexOf('id="stage"'), html.indexOf('id="slices"'));
-    for (const id of ["distance", "how-to-measure", "cannot-measure"]) assert(inside.includes(`id="${id}"`), id);
+    for (const id of ["readings", "how-to-measure", "cannot-measure"]) assert(inside.includes(`id="${id}"`), id);
     const page = new Page();
     await page.settle();
     page.click("measure");
@@ -444,14 +443,16 @@ const checks = {
           const from = at([x1, y1]), to = at([x2, y2]);
           if (Math.hypot(from.clientX - to.clientX, from.clientY - to.clientY) < 5) continue;
           page.drag(from, to, { pointerType });
+          // Each one alone, with all the room for it.
           const ends = page.line.map(({ clientX, clientY }) => [clientX - STAGE.left, clientY - STAGE.top]);
-          const box = page.reading, name = `${pointerType} ${JSON.stringify(ends)} ${JSON.stringify(box)}`;
+          const box = page.boxes[0], name = `${pointerType} ${JSON.stringify(ends)} ${JSON.stringify(box)}`;
           assert(box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height, "out of sight: " + name);
           const gap = apart(box, ends);
           assert(gap >= 5, "on the line: " + name);
           assert(gap <= 70, "far from the line: " + name);
           // The hand must not be on it.
           if (pointerType === "touch") assert(away(box, ...ends[1]) >= 25, "under the finger: " + name);
+          page.click("erase");
           lines++;
         }
       }
@@ -463,7 +464,7 @@ const checks = {
       page.key("0");
       for (let i = 0; i < 6; i++) {
         page.wheel(-100, { ctrlKey: true, ...page.over(spot) });
-        const box = page.reading;
+        const [box] = page.boxes;
         assert(box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height, JSON.stringify(box));
       }
     }
@@ -473,26 +474,26 @@ const checks = {
   async "a click without dragging measures nothing"() {
     const page = new Page();
     await page.settle();
-    const out = page.$("distance"), spot = page.middle;
+    const spot = page.middle;
     page.click("measure");
     page.stage.fire("pointerdown", spot);
-    assert.equal(out.textContent, "");
+    assert.equal(page.reading, "");
     page.stage.fire("pointermove", { clientX: spot.clientX + 1, clientY: spot.clientY + 1 });
     page.stage.fire("pointerup", spot);
-    assert.equal(out.textContent, "");
+    assert.equal(page.reading, "");
     assert.equal(page.$("how-to-measure").hidden, false);
     page.drag(spot, { clientX: spot.clientX + 90, clientY: spot.clientY });
-    const said = out.textContent, { line } = page;
+    const said = page.reading, { line } = page;
     assert(said.startsWith("≈ "));
     page.drag(spot, spot);
-    assert.equal(out.textContent, said);
+    assert.equal(page.reading, said);
     assert.deepEqual(page.line, line);
     // Nor does a hand that was measuring go on in another image.
     page.stage.fire("pointerdown", spot);
     page.key("ArrowUp");
     await page.settle();
     page.stage.fire("pointermove", { clientX: spot.clientX + 90, clientY: spot.clientY });
-    assert.equal(out.textContent, "");
+    assert.equal(page.reading, "");
     page.stage.fire("pointerup", spot);
   },
 
@@ -588,11 +589,11 @@ const checks = {
     const spot = page.middle, there = { clientX: spot.clientX, clientY: spot.clientY - 150 };
     page.drag(spot, there);
     assert.equal(page.at, 0);
-    assert.equal(page.$("distance").textContent, "", "it is of the image before");
+    assert.equal(page.reading, "", "it is of the image before");
     await page.settle();
     page.drag(spot, there);
     assert.equal(page.at, 0);
-    assert(page.$("distance").textContent.startsWith("≈ "));
+    assert(page.reading.startsWith("≈ "));
   },
 
   async "what is said of an image is not said of the next one"() {

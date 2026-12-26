@@ -136,6 +136,32 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
             esc(text)
         )
     };
+    // What is said of measuring, over the image: one at a time.
+    let hints = [
+        ("how-to-measure", viewer.how_to_measure),
+        ("how-to-angle", viewer.how_to_angle),
+        ("second-line", viewer.second_line),
+        ("how-to-area", viewer.how_to_area),
+        ("cannot-measure", viewer.cannot_measure),
+        ("no-areas", viewer.no_areas),
+        ("outside-scale", viewer.outside_scale),
+    ]
+    .map(|(id, text)| {
+        let text = esc(text);
+        format!("<p class=\"hint\" id=\"{id}\" role=\"status\" hidden>{text}</p>")
+    })
+    .join("\n");
+    // The script fills them in with its numbers.
+    let list_texts = [
+        ("values", viewer.area_values),
+        ("area", viewer.area_size),
+        ("pixels", viewer.area_pixels),
+        ("slice", viewer.in_this_slice),
+        ("image", viewer.in_this_image),
+        ("erase", viewer.erase),
+    ]
+    .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))
+    .concat();
     let window = |low: i32, high: i32, text: &str| {
         format!(
             "<button type=\"button\" aria-pressed=\"false\" data-low=\"{low}\" data-high=\"{high}\">{}</button>",
@@ -154,6 +180,8 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <script src=\"alive.js\" defer></script>
 <script src=\"cine.js\" defer></script>
 <script src=\"grey.js\" defer></script>
+<script src=\"roi.js\" defer></script>
+<script src=\"measures.js\" defer></script>
 <script src=\"ruler.js\" defer></script>
 <script src=\"loader.js\" defer></script>
 <script src=\"panel.js\" defer></script>
@@ -174,15 +202,14 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p id=\"about\" hidden></p>
 <div id=\"stage\">
 <canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
-<svg id=\"ruler\" aria-hidden=\"true\"><line class=\"under\"/><line/></svg>
+<svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
+<div id=\"readings\" aria-hidden=\"true\"></div>
 {sides}
 <p id=\"value\"></p>
+<p id=\"position\" data-thickness=\"{thickness}\"></p>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"loading\" role=\"status\">{loading}</p>
-<p class=\"hint\" id=\"how-to-measure\" role=\"status\" hidden>{how_to_measure}</p>
-<p class=\"hint\" id=\"cannot-measure\" role=\"status\" hidden>{cannot_measure}</p>
-<p class=\"hint\" id=\"outside-scale\" role=\"status\" hidden>{outside_scale}</p>
-<p id=\"distance\" role=\"status\"></p>
+{hints}
 <p id=\"gap\" role=\"status\" hidden></p>
 </div>
 <div id=\"slices\">{previous}<span id=\"track\"><span id=\"marks\" aria-hidden=\"true\"></span><input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\"></span>{next}<output id=\"where\" for=\"slice\"></output></div>
@@ -191,8 +218,10 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <div id=\"tools\">
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
 <p id=\"about-overall\" hidden>{about_overall}</p>
-<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{measure}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
-<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{bones}{brain}{liver}</span>{invert}{reset}</div>
+<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button></div>
+<div class=\"buttons\">{measure}{angle}{ellipse}{rectangle}</div>
+<div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
+<div class=\"buttons\"><span id=\"windows\">{soft_tissue}{lungs}{mediastinum}{bones}{brain}{liver}</span>{invert}{reset}</div>
 <div class=\"pair\" id=\"levels\">{width}{level}<span id=\"unit\"></span></div>
 <div class=\"pair\">{brightness}</div>
 <div class=\"pair\">{contrast}</div>
@@ -205,6 +234,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
 <p class=\"help\" id=\"about-suv\" hidden>{about_suv}</p>
 <p class=\"help\" id=\"no-suv\" hidden>{no_suv}</p>
 <p class=\"help\">{about_sides}</p>
+<p class=\"help\">{about_position}</p>
 <p class=\"help\" id=\"about-levels\">{about_levels}</p>
 <p class=\"help\">{how_to_zoom} <span id=\"how-to-turn\">{how_to_turn}</span></p>
 </div>
@@ -245,6 +275,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         contrast = slider("contrast", viewer.contrast),
         soft_tissue = window(-160, 240, viewer.soft_tissue),
         lungs = window(-1350, 150, viewer.lungs),
+        mediastinum = window(-125, 225, viewer.mediastinum),
         bones = window(-500, 1300, viewer.bones),
         // As they are read about.
         brain = window(0, 80, viewer.brain),
@@ -258,11 +289,16 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
         about_levels = esc(viewer.about_levels),
         about_suv = esc(viewer.about_suv),
         no_suv = esc(viewer.no_suv),
-        outside_scale = esc(viewer.outside_scale),
+        about_position = esc(viewer.about_position),
+        thickness = esc(viewer.thickness),
+        hints = hints,
         measure = switch("measure", viewer.measure),
+        angle = switch("angle", viewer.angle),
+        ellipse = switch("ellipse", viewer.ellipse),
+        rectangle = switch("rectangle", viewer.rectangle),
+        erase = button("erase", viewer.erase_all),
+        list_texts = list_texts,
         how_to_move = esc(viewer.how_to_move),
-        how_to_measure = esc(viewer.how_to_measure),
-        cannot_measure = esc(viewer.cannot_measure),
     )
 }
 
@@ -279,7 +315,9 @@ mod tests {
             include_str!("panel.js"),
             include_str!("cine.js"),
             include_str!("grey.js"),
-            include_str!("ruler.js")
+            include_str!("ruler.js"),
+            include_str!("measures.js"),
+            include_str!("roi.js")
         );
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();

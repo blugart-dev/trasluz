@@ -160,14 +160,18 @@ into focused modules.
   when it ends. `crowd.rs` knows who is connected and makes room for the page,
   `http.rs` reads requests and writes answers, `token.rs` makes the secret of
   the address, `images.rs` reads one image at a time and prepares it,
-  `sides.rs` finds towards where the patient is,
+  `sides.rs` finds towards where the patient is and where a slice is,
   `overall.rs` makes the two pictures of a whole PET, and
-  `page.rs` writes the page, and `choices.rs` its list of series. `viewer.js`,
-  `grey.js` (the window), `ruler.js` (distances, and the value under the pointer),
-  `cine.js` (which plays clips),
-  `viewer.css` and `alive.js` are inside the program. An image is sent as 13 `f64`
-  (the last one is the length of what follows), a JSON with its unit, sides and
-  calibrated parts, filled up to 8 bytes, and the samples. The doctor gives it an
+  `page.rs` writes the page, and `choices.rs` its list of series. The scripts and
+  `viewer.css` are inside the program. `viewer.js` is the page, `panel.js` one image
+  with its series, zoom and pointer, and `loader.js` gets the images. Of a panel are
+  `grey.js` (the window), `ruler.js` (the tools to measure, and the value under the
+  pointer) and `cine.js` (which plays clips). `measures.js` keeps the measurements and
+  writes what they say, and `roi.js` has their mathematics. `alive.js` tells the
+  program that the page is still there. An image is sent as 13 `f64`
+  (the last one is the length of what follows), a JSON with its unit, sides,
+  calibrated parts, place and thickness, filled up to 8 bytes, and the samples. The
+  doctor gives it an
   `Album` per series: the images that open,
   in order, what their files were, whether they can be measured, its unit, its clips and
   its gaps. `tests/viewer_*.mjs` run the scripts of the page in Node, with the

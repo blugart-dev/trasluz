@@ -5,7 +5,8 @@
   const $ = (id) => document.getElementById(id);
   const html = document.documentElement;
   const loader = window.imageLoader();
-  const panel = window.imagePanel({ suffix: "", loader, page: { chosen } });
+  const measures = window.measureStore(() => panel.measured());
+  const panel = window.imagePanel({ suffix: "", loader, measures, page: { chosen } });
 
   // The address leads to the series, to come back to it.
   function chosen() {

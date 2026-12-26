@@ -206,6 +206,11 @@ pub struct Picture {
     /// Left, top, right, bottom, and height and width of a pixel in mm.
     pub regions: Vec<[f64; 6]>,
     pub reduced: bool,
+    /// Whether its pixels are those of the file.
+    pub areas: bool,
+    /// Towards where from the origin of the scanner, and how far in mm.
+    pub position: Option<(Option<String>, f64)>,
+    pub thickness: Option<f64>,
     pub samples: Vec<u16>,
 }
 
@@ -245,6 +250,9 @@ impl Picture {
             sides: serde_json::from_value(more["sides"].clone()).unwrap(),
             regions: serde_json::from_value(more["regions"].clone()).unwrap_or_default(),
             reduced: more["reduced"] == true,
+            areas: more["areas"] == true,
+            position: serde_json::from_value(more["position"].clone()).unwrap(),
+            thickness: more["thickness"].as_f64(),
             samples,
         };
         let channels = if color { 3 } else { 1 };

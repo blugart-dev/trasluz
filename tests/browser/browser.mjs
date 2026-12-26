@@ -38,7 +38,7 @@ class Element {
     this.text = this.attributes.value ?? "";
     this.clientWidth = STAGE.width;
     this.clientHeight = this.scrollHeight = STAGE.height;
-    // Of the reading of a distance.
+    // Of the reading of a measurement.
     this.offsetWidth = 92;
     this.offsetHeight = 31;
   }
@@ -50,7 +50,7 @@ class Element {
   addEventListener(type, what) { (this.listeners[type] ??= []).push(what); }
   fire(type, more = {}) {
     const event = {
-      target: this, isPrimary: true, button: 0, pointerId: 1, prevented: false,
+      type, target: this, isPrimary: true, button: 0, pointerId: 1, prevented: false,
       preventDefault() { this.prevented = true; }, ...more,
     };
     for (const listener of this.listeners[type] ?? []) listener(event);
@@ -89,7 +89,7 @@ export class Page {
     const marked = this.series.options.find((option) => "selected" in option.attributes);
     this.series.value = (marked ?? this.series.options[0]).value;
     this.$("speed").value = 1;
-    this.$("ruler").children = all.filter((element) => element.tag === "line");
+    this.$("ruler").children = all.filter((element) => element.tag === "path" && !/start|stop/.test(element.attributes.class));
     this.$("windows").children = all.filter((element) => "low" in element.dataset);
     this.$("notes").children = all.filter((element) => "series" in element.dataset);
     this.root = all.find((element) => element.tag === "html");
@@ -222,15 +222,24 @@ export class Page {
     this.stage.fire("pointermove", { ...to, ...more });
     this.stage.fire("pointerup", { ...to, ...more });
   }
-  // The ends of the drawn line, in points of the window.
+  // All that is drawn on the image, and the ends of the last line of it, in
+  // points of the window.
+  get drawn() { return this.$("ruler").children[1].attributes.d; }
   get line() {
-    const { x1, y1, x2, y2 } = this.$("ruler").children[1].attributes;
-    return [[x1, y1], [x2, y2]].map(([x, y]) => ({ clientX: STAGE.left + Number(x), clientY: STAGE.top + Number(y) }));
+    const [x1, y1, x2, y2] = this.drawn.slice(this.drawn.lastIndexOf("M") + 1).split(/[ L]/).map(Number);
+    return [[x1, y1], [x2, y2]].map(([x, y]) => ({ clientX: STAGE.left + x, clientY: STAGE.top + y }));
   }
-  // Where the reading is, in points of the stage.
-  get reading() {
-    const out = this.$("distance"), left = parseFloat(out.style.left), top = parseFloat(out.style.top);
-    return { left, top, right: left + out.offsetWidth, bottom: top + out.offsetHeight };
+  // What is said next to each measurement and in the list, and the last one.
+  get readings() { return [...this.$("readings").children.map((one) => one.textContent)]; }
+  get listed() { return [...this.$("list").children.map((one) => one.children[0].textContent)]; }
+  get reading() { return this.readings.at(-1) ?? ""; }
+  forget(index) { this.$("list").children[index].children[1].fire("click"); }
+  // Where they are, in points of the stage.
+  get boxes() {
+    return this.$("readings").children.map((one) => {
+      const left = parseFloat(one.style.left), top = parseFloat(one.style.top);
+      return { left, top, right: left + one.offsetWidth, bottom: top + one.offsetHeight };
+    });
   }
   off(id) { return this.$(id).attributes["aria-disabled"] === "true"; }
 

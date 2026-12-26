@@ -65,6 +65,34 @@ pub(super) fn sides(image: &DicomImage, frame: usize) -> Option<Sides> {
     }
 }
 
+/// How far a slice is from the origin that the scanner chose, straight across
+/// it, and towards where. Without letters in an animal, only on which side: up
+/// is towards more of the axis that it is nearest to.
+pub(super) fn position(image: &DicomImage, frame: usize) -> Option<(Option<String>, f64)> {
+    if !image.has_geometry {
+        return None;
+    }
+    let metadata = image.frame_metadata.get(frame)?;
+    let [a, b, c, d, e, f] = metadata.image_orientation;
+    let normal = [b * f - c * e, c * d - a * f, a * e - b * d];
+    let largest = normal
+        .into_iter()
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+    let normal = normal.map(|part| part * largest.signum());
+    let corner = metadata.image_position;
+    let far: f64 = normal.iter().zip(corner).map(|(a, b)| a * b).sum();
+    // As it is written.
+    let far = (far * 1e6).round() / 1e6 + 0.0;
+    if !image.details.is_person {
+        return Some((None, far));
+    }
+    if far == 0.0 {
+        return Some((Some(String::new()), far));
+    }
+    let towards = letters(&normal.map(|part| part * far.signum()))?;
+    Some((Some(towards), far.abs()))
+}
+
 /// Of the whole body, from the front and from the side.
 pub(super) const OVERALL: [[&str; 4]; 2] = [["R", "L", "H", "F"], ["A", "P", "H", "F"]];
 

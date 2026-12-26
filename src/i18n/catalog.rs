@@ -462,6 +462,7 @@ pub(crate) struct ViewerTexts {
     pub(crate) reset: Text,
     pub(crate) soft_tissue: Text,
     pub(crate) lungs: Text,
+    pub(crate) mediastinum: Text,
     pub(crate) bones: Text,
     pub(crate) brain: Text,
     pub(crate) liver: Text,
@@ -476,9 +477,32 @@ pub(crate) struct ViewerTexts {
     /// Of a PET whose values are SUV.
     pub(crate) about_suv: Text,
     pub(crate) no_suv: Text,
+    /// Next to the number of the image: "Thickness [mm]", filled in the page.
+    pub(crate) thickness: Text,
+    pub(crate) about_position: Text,
+    /// The tools: a distance, an angle and two shapes for an area.
     pub(crate) measure: Text,
+    pub(crate) angle: Text,
+    pub(crate) ellipse: Text,
+    pub(crate) rectangle: Text,
+    pub(crate) erase: Text,
+    pub(crate) erase_all: Text,
     pub(crate) how_to_measure: Text,
+    pub(crate) how_to_angle: Text,
+    /// Of an angle, when it has the first line.
+    pub(crate) second_line: Text,
+    pub(crate) how_to_area: Text,
     pub(crate) cannot_measure: Text,
+    /// When what is seen is reduced, or made of many slices.
+    pub(crate) no_areas: Text,
+    /// Of what is inside an area. The page puts the numbers in [mean],
+    /// [deviation], [min] and [max], and one of the next two in [here].
+    pub(crate) area_values: Text,
+    pub(crate) in_this_slice: Text,
+    pub(crate) in_this_image: Text,
+    /// With [area] and [count], and without a scale only with [count].
+    pub(crate) area_size: Text,
+    pub(crate) area_pixels: Text,
     /// Only a part of an ultrasound can be measured.
     pub(crate) outside_scale: Text,
     pub(crate) cannot_show: Text,

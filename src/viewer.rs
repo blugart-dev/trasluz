@@ -181,6 +181,8 @@ impl Viewer {
             "panel.js" => Answer::script(include_bytes!("viewer/panel.js")),
             "grey.js" => Answer::script(include_bytes!("viewer/grey.js")),
             "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
+            "measures.js" => Answer::script(include_bytes!("viewer/measures.js")),
+            "roi.js" => Answer::script(include_bytes!("viewer/roi.js")),
             "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),
             "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
             "viewer.css" => Answer::style(include_bytes!("viewer/viewer.css")),

@@ -43,6 +43,12 @@ with `0.`, anything may change from one to the next.
   not with a like window. Before, some opened with the liver all white. Those of
   Philips in counts have SUV if its two private scales and the dose agree.
 - An ultrasound can be measured where it says its scale.
+- The viewer keeps several measurements in each image, with a list to delete them, until
+  its tab is closed. Besides distances, there are angles, and areas (ellipse and
+  rectangle) with mean, deviation, minimum, maximum, size and number of pixels, in HU
+  or SUV if the image has them, and always of that slice only.
+- Next to the number of the image, where the slice is and how thick. A window for the
+  mediastinum.
 - While measuring, dragging no longer changes the image, also if it cannot be measured.
 
 ## 0.1.0-beta.3

@@ -814,12 +814,31 @@ by topic rather than by chronology.
   where the bones and the table hide the rest, nor in slices that lean. White is
   the value of the hundredth part that shines the most, as the bladder would leave
   all the rest dark. The text next to it says that healthy organs shine.
-- The distance is written on the image, next to the line: who measures looks
-  there. It goes above the line, or where it fits whole and off it, and further
-  from a finger, which would cover it. How to measure is said over the image until
-  there is a line.
-- A press that does not move measures nothing and keeps the line there was, and so
-  does a second finger. A line belongs to one image.
+- What is measured is written on the image, next to the line: who measures looks
+  there. It goes above the line, or where it fits whole, off it and off the other
+  readings, and further from a finger, which would cover it. How to measure is said
+  over the image until there is one.
+- A press that does not move measures nothing, and so does a second finger. A
+  measurement belongs to one image and stays there: only its points are kept, in the
+  `sessionStorage` of the tab, and what they say is worked out again from the pixels.
+  No value of the patient is written anywhere, and they go with the tab. The page
+  says in a list all that there is, with the number that each one has on the image.
+- An angle has its two values, `35° / 145°`: with two lines and no order, which of them
+  is meant depends on what is measured, and one alone may be the wrong one. The angle
+  is of the body and not of the picture, as pixels may not be square.
+- An area counts the pixels whose middle is inside, and the deviation is that of all of
+  them: as `region_statistics`, or two tools of the same program would give two
+  numbers. The page works it out from the values that it already has.
+  - Of one slice, and it says it next to the maximum: the SUVmax of a report is of the
+    whole lesion.
+  - Not in an image that is reduced, as its pixels are means and the highest one would
+    be too low; nor in the view of a whole PET, which is not a slice.
+  - In an ultrasound, only if the rectangle around it has no other scale inside, not
+    even in a corner. In a radiograph, values without size, as with distances.
+- The place of a slice is its distance to the origin along the line across it, with the
+  letters of where that is: the same in slices that lean, where the `z` of the corner
+  says little. In an animal, a sign and no letters. The thickness is `SliceThickness`
+  as it is, which is not the distance between slices.
 - Zoom is a size and a place of the picture, never a change of its pixels. Points
   are measured from where the browser says that the picture is, so the scale is
   the same at any zoom, and a line stays on its two points. A pointer that leaves

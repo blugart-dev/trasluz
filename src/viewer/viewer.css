@@ -147,22 +147,26 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #picture.late { opacity: .35; transition: opacity .1s .25s; }
 #ruler { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
 #ruler.drawn { visibility: visible; }
-#ruler line { stroke: #ffe14d; stroke-width: 2; stroke-linecap: round; }
+#ruler path { fill: none; stroke: #ffe14d; stroke-width: 2; stroke-linecap: round; }
 #ruler .under { stroke: #000; stroke-width: 5; }
-/* Next to the line: who measures looks there. */
-#distance { position: absolute; padding: 2px 8px; border-radius: 6px; background: #12161bd9; color: #ffe14d; font-size: 1.2rem; font-weight: 600; white-space: nowrap; pointer-events: none; }
-#distance:empty { padding: 0; }
+/* Next to what is measured: who measures looks there. With the number that it
+   has in the list. */
+#readings p { position: absolute; left: 0; top: 0; padding: 2px 8px; border-radius: 6px; background: #12161bd9; color: #ffe14d; font-weight: 600; line-height: 1.25; white-space: pre; pointer-events: none; }
+#readings p::before { content: attr(data-number) " "; color: var(--muted); font-size: .8em; }
+#readings p:only-child { font-size: 1.2rem; }
+#readings p:only-child::before { content: none; }
 /* Over any image, light or dark. */
-.side, #value { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
-.side:empty, #value:empty { display: none; }
+.side, #value, #position { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
+.side:empty, #value:empty, #position:empty { display: none; }
 #side-left { left: 4px; }
 #side-right { right: 4px; }
 #side-top { top: 4px; }
 #side-bottom { bottom: 4px; }
 /* What is said there does not cover them. */
 #stage:has(.hint:not([hidden])) #side-top { top: 3.4rem; }
-#stage:has(#gap:not([hidden])) :is(#side-bottom, #value) { bottom: 3.4rem; }
+#stage:has(#gap:not([hidden])) :is(#side-bottom, #value, #position) { bottom: 3.4rem; }
 #value { left: 4px; bottom: 4px; font-variant-numeric: tabular-nums; }
+#position { right: 4px; bottom: 4px; font-size: .9rem; font-variant-numeric: tabular-nums; text-align: right; white-space: pre; }
 .hint { position: absolute; inset: 0 0 auto; padding: 6px 12px; background: #12161bd9; font-size: .95rem; text-align: center; pointer-events: none; }
 /* Below, so as not to be over what is said of measuring. */
 #gap { position: absolute; inset: auto 0 0; padding: 6px 12px; background: #12161be6; color: var(--warn); font-weight: 600; text-align: center; pointer-events: none; }
@@ -193,6 +197,12 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 .pair { display: flex; flex: 1 1 220px; gap: 8px; align-items: center; }
 #levels :is(label, span) { white-space: nowrap; }
 .buttons, #windows { display: flex; flex-wrap: wrap; gap: 8px; }
+#measures { flex: 1 1 100%; font-size: .95rem; }
+#measures ol { list-style: none; margin: 0 0 6px; padding: 0; counter-reset: one; }
+#measures li { display: flex; gap: 8px; align-items: center; margin: 2px 0; counter-increment: one; }
+#measures li::before { content: counter(one); min-width: 1.2em; color: var(--muted); }
+#measures li span { flex: 1; }
+#measures li button { min-height: 32px; padding: 0 10px; line-height: 1; }
 /* Takes no room, so that the image and what is used with it fill the window
    and this begins below. */
 #more { height: 0; }
@@ -241,6 +251,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   #tools { grid-area: 3 / 2; flex-flow: column; gap: 6px; }
   #notes { grid-area: 4 / 2; max-height: none; }
   #more, #reminder { grid-area: 5 / 2; }
+  #measures { flex: none; }
+  #measures ol { max-height: 11rem; overflow: auto; }
   #more { height: auto; }
   .buttons, #windows { gap: 6px; }
   .pair { flex: none; }

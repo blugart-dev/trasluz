@@ -2,10 +2,11 @@
 // to go through them, the zoom, and the tools. The page may have two.
 //
 // Its elements have their name in the page with `suffix`. `loader` gets the
-// images, and `page` is told when another series is chosen.
+// images, `measures` has the measurements of each one, and `page` is told when
+// another series is chosen.
 window.imagePanel = function (given) {
   "use strict";
-  const { suffix, loader, page } = given;
+  const { suffix, loader, measures, page } = given;
   const $ = (id) => document.getElementById(id + suffix);
   const lang = document.documentElement.lang;
   const stage = $("stage"), canvas = $("picture");
@@ -102,6 +103,18 @@ window.imagePanel = function (given) {
   // Towards where each side is, if the image says it.
   function tellSides() {
     sides.forEach((side, i) => { side.textContent = shown && shown.sides ? shown.sides[i] : ""; });
+  }
+
+  // Where the slice is and how thick, while the image is that of the number.
+  function tellPosition() {
+    const mm = (value) => value.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm";
+    const image = current === null ? null : shown, lines = [], place = $("position");
+    if (image && image.position) lines.push([image.position[0], mm(image.position[1])].filter(Boolean).join(" "));
+    if (image && image.thickness) {
+      const thick = image.thickness.toLocaleString(lang, { maximumFractionDigits: 2 }) + " mm";
+      lines.push(place.dataset.thickness.replace("[mm]", thick));
+    }
+    place.textContent = lines.join("\n");
   }
 
   // Its size without zoom: as large as it fits, with its proportions inside
@@ -202,6 +215,7 @@ window.imagePanel = function (given) {
     shown = image;
     ruler.clear();
     tellSides();
+    tellPosition();
     if (image) {
       const alike = "alike" in series.selectedOptions[0].dataset;
       grey.use(image, alike);
@@ -271,6 +285,7 @@ window.imagePanel = function (given) {
       $("loading").hidden = Boolean(shown);
       ruler.clear();
       ruler.tell();
+      tellPosition();
     }
     loader.get();
   }
@@ -316,7 +331,7 @@ window.imagePanel = function (given) {
   });
 
   const grey = window.greyWindow({ $, shown: () => shown, draw });
-  const ruler = window.imageRuler({ $, shown: () => shown, arrived: () => current !== null, point });
+  const ruler = window.imageRuler({ $, shown: () => shown, name: () => current, measures, point });
 
   const list = (text) => JSON.parse(text || "[]");
 
@@ -364,6 +379,7 @@ window.imagePanel = function (given) {
     ruler.clear();
     ruler.tell();
     tellSides();
+    tellPosition();
     zoom = 1;
     center = [0.5, 0.5];
     canvas.classList.add("absent");
@@ -502,7 +518,7 @@ window.imagePanel = function (given) {
     if (fingers.size === 2) {
       // What the first finger did alone was not wanted.
       if (drag && drag.what === "go") go(drag.from);
-      if (drag && drag.what === "measure") ruler.undo(drag);
+      if (drag && drag.what === "measure") ruler.undo();
       drag = null;
       if (!shown) return;
       const { x, y, apart } = between();
@@ -524,7 +540,7 @@ window.imagePanel = function (given) {
     if (!middle && (held || !(zoom > 1 && shown))) player.stop();
     if (held) {
       drag = held;
-    } else if (measure && !$("outside-scale").hidden) {
+    } else if (measure && ruler.outside) {
       // It says that there it cannot be.
     } else if (zoom > 1 && shown) {
       drag = { what: "pan", part: under(x, y) };
@@ -558,6 +574,11 @@ window.imagePanel = function (given) {
 
   // The finger that stays after two does nothing until it is lifted too.
   const drop = (event) => {
+    if (drag && drag.what === "measure") {
+      if (event.type === "pointerup") ruler.drop();
+      else ruler.undo();
+      ruler.draw();
+    }
     fingers.delete(event.pointerId);
     drag = pinch = null;
     stage.classList.remove("panning");
@@ -590,5 +611,7 @@ window.imagePanel = function (given) {
       return false;
     },
     stop() { player.stop(); },
+    // Another panel may have the same image.
+    measured() { ruler.draw(); },
   };
 };

@@ -153,7 +153,7 @@ const checks = {
     assert(page.stage.fire("contextmenu").prevented, "the menu would be in the way");
     page.click("measure");
     page.drag(from, by(60, 60), { button: 2 });
-    assert.equal(page.$("distance").textContent, "");
+    assert.equal(page.reading, "");
     assert.equal(page.at, at);
   },
 
@@ -193,7 +193,7 @@ const checks = {
   },
 
   async "an ultrasound is measured where it has a scale"() {
-    const page = await open("Eco con escala"), { where } = page, out = page.$("distance");
+    const page = await open("Eco con escala"), { where } = page;
     const image = await page.image(), hint = (id) => !page.$(id).hidden;
     page.click("measure");
     assert(hint("how-to-measure") && !hint("cannot-measure") && !hint("outside-scale"));
@@ -201,27 +201,27 @@ const checks = {
     const spot = (x, y) => page.over([x / image.width, y / image.height]);
     page.drag(spot(20, 30), spot(80, 70));
     // 60 across of 0.1 mm, and 40 down of 0.2.
-    assert.equal(out.textContent, "≈ 10,0 mm");
+    assert.equal(page.reading, "≈ 10,0 mm");
     page.drag(spot(20, 30), spot(20, 60));
-    assert.equal(out.textContent, "≈ 6,0 mm");
+    assert.equal(page.reading, "≈ 6,0 mm");
     // Not beyond where that scale is.
     page.drag(spot(60, 50), spot(119, 50));
-    assert.equal(out.textContent, "≈ 5,0 mm");
+    assert.equal(page.reading, "≈ 5,0 mm");
     // A trace has no millimetres.
     for (const from of [spot(50, 90), spot(3, 3)]) {
       page.drag(from, spot(50, 50));
-      assert.equal(out.textContent, "≈ 5,0 mm", "what there was is still there");
+      assert.equal(page.reading, "≈ 5,0 mm", "what there was is still there");
       assert(hint("outside-scale"));
     }
     page.drag(spot(20, 30), spot(20, 60));
     assert(!hint("outside-scale"));
     // Neither from a part with another scale over it, nor into it.
     page.drag(spot(40, 25), spot(32, 25));
-    const edge = out.textContent;
+    const edge = page.reading;
     page.drag(spot(40, 25), spot(25, 25));
-    assert.equal(out.textContent, edge);
+    assert.equal(page.reading, edge);
     page.drag(spot(25, 25), spot(50, 50));
-    assert.equal(out.textContent, edge);
+    assert.equal(page.reading, edge);
     assert(hint("outside-scale"));
     assert.equal(page.where, where);
     page.click("measure");

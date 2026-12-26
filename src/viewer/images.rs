@@ -10,7 +10,7 @@ use crate::doctor::{Album, MediaInput, Unit, slices_to_try, window_of};
 use crate::limits::{Gate, Permit};
 
 use super::overall::pictures;
-use super::sides::sides;
+use super::sides::{position, sides};
 
 /// Larger sides than this are reduced: no screen shows more, and some
 /// browsers do not draw it.
@@ -308,6 +308,10 @@ fn encode(
         1.0
     };
     let yes = |yes: bool| f64::from(u8::from(yes));
+    let thickness = metadata
+        .filter(|_| image.has_geometry)
+        .and_then(|frame| frame.slice_thickness_mm)
+        .filter(|mm| *mm > 0.0);
     let head = [
         width as f64,
         height as f64,
@@ -328,6 +332,11 @@ fn encode(
         // With a scale for all of the image, no part needs its own.
         "regions": if measurable { Vec::new() } else { regions(image, factor) },
         "reduced": factor > 1,
+        // Whether its pixels are those of the file: otherwise the page cannot
+        // say what there is inside an area.
+        "areas": factor == 1,
+        "position": position(image, frame),
+        "thickness": thickness,
     });
     let pixels = width * height;
     let bytes = if channels == 1 {

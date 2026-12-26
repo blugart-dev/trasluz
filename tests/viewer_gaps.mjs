@@ -86,7 +86,7 @@ const checks = {
     await page.settle();
     page.click("measure");
     page.drag(page.middle, { clientX: page.middle.clientX + 90, clientY: page.middle.clientY });
-    assert(page.$("distance").textContent.startsWith("≈ "));
+    assert(page.reading.startsWith("≈ "));
     assert.equal(said(page), MISSING);
     await page.check();
   },

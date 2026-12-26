@@ -1,33 +1,50 @@
-// Measures a distance on the image, and says the value under the pointer.
+// Measures on the image: distances, angles and areas. And says the value under
+// the pointer.
 //
-// `$` finds an element of the panel by its name; `shown` gives the image on the screen, if any; `arrived`, whether it is the
-// one that is wanted; `point`, where a pointer is, in pixels of the image.
+// `$` finds an element of the panel by its name; `shown` gives the image on the
+// screen, if any, and `name` its name if it is the one that is wanted;
+// `measures` has those of each image; `point`, where a pointer is, in pixels of
+// the image.
 window.imageRuler = function (viewer) {
   "use strict";
-  const { $, shown, arrived, point } = viewer;
-  const lang = document.documentElement.lang;
+  const { $, shown, name, measures, point } = viewer;
   const stage = $("stage"), canvas = $("picture"), ruler = $("ruler");
-  const reading = $("distance"), value = $("value");
-  let on = false;
-  let line = null;          // { ends: [x1, y1, x2, y2] in pixels, mm: [height, width] of one }
+  const readings = $("readings"), list = $("list"), value = $("value");
+  const reader = window.measureReader(list.dataset);
+  // The tools, with the hint of how to use each one.
+  const HINTS = {
+    measure: "how-to-measure", angle: "how-to-angle", ellipse: "how-to-area", rectangle: "how-to-area",
+  };
+  let tool = null;
+  let drawing = null;       // what the hand is drawing
+  let first = null;         // the first line of an angle that has no second one
   let outside = false;      // whether the last try began where there is no scale
   let fingertip = false;    // whether a finger covers what it points at
+
+  const isArea = (kind) => kind === "ellipse" || kind === "rectangle";
+  const has = () => (shown() && name() ? measures.of(name()) : []);
 
   // --- The scale. ---
 
   const scaled = (region) => region[4] > 0 && region[5] > 0;
-  const measurable = () => {
+
+  // Why nothing can be measured with a tool in this image, as the hint of it.
+  function whyNot(kind) {
     const image = shown();
-    return Boolean(image) && (image.measurable || image.regions.some(scaled));
-  };
+    if (isArea(kind)) {
+      if (!image.areas) return "no-areas";
+      // Of values without a scale something can be said, and of colours not.
+      if (!image.regions.length && !image.color) return null;
+    }
+    return image.measurable || image.regions.some(scaled) ? null : "cannot-measure";
+  }
 
   // What a pixel measures there, and up to where. A part of an ultrasound may
   // be over another one: with two scales in a place, nobody knows which it is.
-  function scaleAt([x, y]) {
-    const image = shown();
-    if (image.measurable) {
-      return { mm: [image.rowMm, image.colMm], box: [0, 0, image.width, image.height] };
-    }
+  function scaleAt([x, y], kind) {
+    const image = shown(), all = [0, 0, image.width, image.height];
+    if (image.measurable) return { mm: [image.rowMm, image.colMm], box: all };
+    if (!image.regions.length) return isArea(kind) && !image.color ? { mm: null, box: all } : null;
     const here = image.regions.filter(
       ([left, top, right, bottom]) => x >= left && x <= right && y >= top && y <= bottom);
     const same = (one) => one[4] === here[0][4] && one[5] === here[0][5];
@@ -35,12 +52,26 @@ window.imageRuler = function (viewer) {
     return { mm: here[0].slice(4), box: here[0].slice(0, 4) };
   }
 
-  // Where the reading goes, for a line between two points of the stage: off the
-  // line and next to it, always whole and in sight.
-  function besideLine(x1, y1, x2, y2) {
-    const size = [reading.offsetWidth, reading.offsetHeight];
-    const room = [stage.clientWidth - size[0], stage.clientHeight - size[1]];
-    const inside = (value, i) => Math.max(0, Math.min(room[i], value));
+  const alike = (a, b) => Boolean(a && b) && a[0] === b[0] && a[1] === b[1];
+
+  // Whether no part with another scale is inside, not even a corner of it.
+  function whole([x1, y1, x2, y2], mm) {
+    return shown().regions.every((region) => alike(region.slice(4), mm)
+      || region[0] >= Math.max(x1, x2) || region[2] <= Math.min(x1, x2)
+      || region[1] >= Math.max(y1, y2) || region[3] <= Math.min(y1, y2));
+  }
+
+  // What a measurement says, if it does in this image.
+  function read(one) {
+    const scale = whyNot(one.kind) ? null : scaleAt(one.ends, one.kind);
+    return scale && reader.read(one, shown(), scale.mm);
+  }
+
+  // --- Drawing. ---
+
+  // Where a reading goes, for a line between two points of the stage: off the
+  // line and next to it. All of them in sight, the best ones first.
+  function besideLine([x1, y1, x2, y2], size, inside) {
     const away = fingertip ? 44 : 14;
     const [top, bottom] = y1 < y2 ? [[x1, y1], [x2, y2]] : [[x2, y2], [x1, y1]];
     const middle = [(x1 + x2) / 2, (y1 + y2) / 2 - size[1] / 2];
@@ -52,50 +83,125 @@ window.imageRuler = function (viewer) {
     const sides = [[middle[0] + aside, middle[1]], [middle[0] - aside - size[0], middle[1]]];
     // The hand is below what it draws. The side of a line lying down is far.
     const steep = down >= Math.max(across, size[1]);
-    const places = steep ? [above, ...sides, below] : [above, below, ...sides];
-    const fits = (place) => place.every((value, i) => value === inside(value, i));
-    return (places.find(fits) || places[0]).map(inside);
+    return steep ? [above, ...sides, below] : [above, below, ...sides];
+  }
+
+  function besideArea([x1, y1, x2, y2], size, inside) {
+    const away = fingertip ? 44 : 8;
+    const [left, right] = [Math.min(x1, x2), Math.max(x1, x2)];
+    const [top, bottom] = [Math.min(y1, y2), Math.max(y1, y2)];
+    const across = inside((left + right - size[0]) / 2, 0), down = inside((top + bottom - size[1]) / 2, 1);
+    return [[across, top - away - size[1]], [right + away, down], [left - away - size[0], down], [across, bottom + away]];
+  }
+
+  // Next to what it is of and, if there is where, not over another reading.
+  function put(reading, one, ends, taken) {
+    const size = [reading.offsetWidth, reading.offsetHeight];
+    const room = [stage.clientWidth - size[0], stage.clientHeight - size[1]];
+    const inside = (value, i) => Math.max(0, Math.min(room[i], value));
+    const places = (isArea(one.kind) ? besideArea : besideLine)(ends, size, inside);
+    const box = ([left, top]) => [left, top, left + size[0], top + size[1]];
+    const free = (place) => taken.every(([left, top, right, bottom]) => {
+      const mine = box(place);
+      return mine[2] <= left || right <= mine[0] || mine[3] <= top || bottom <= mine[1];
+    });
+    const fits = places.filter((place) => place.every((value, i) => value === inside(value, i)));
+    // Otherwise, as near as there is room above or below the others.
+    const around = taken.flatMap(([left, top, , bottom]) => [[left, top - size[1]], [left, bottom]])
+      .map((place) => place.map(inside));
+    const [left, top] = fits.find(free) || (fits.length ? around.find(free) || fits[0] : places[0].map(inside));
+    Object.assign(reading.style, { left: left + "px", top: top + "px" });
+    taken.push(box([left, top]));
+  }
+
+  function outline(kind, [x1, y1, x2, y2]) {
+    if (kind === "rectangle") return `M${x1} ${y1}H${x2}V${y2}H${x1}Z`;
+    if (kind !== "ellipse") return `M${x1} ${y1}L${x2} ${y2}`;
+    const half = `A${Math.abs(x2 - x1) / 2} ${Math.abs(y2 - y1) / 2} 0 1 0 `, y = (y1 + y2) / 2;
+    return `M${x1} ${y}${half}${x2} ${y}${half}${x1} ${y}Z`;
+  }
+
+  // The children of `parent`, as many as `count`: those that there were stay.
+  function children(parent, count, make) {
+    const some = [...parent.children];
+    if (some.length === count) return some;
+    const now = Array.from({ length: count }, (_, i) => some[i] || make());
+    parent.replaceChildren(...now);
+    return now;
+  }
+  const write = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+
+  function drawAll(shapes) {
+    const image = shown();
+    const drawn = shapes.length || first;
+    ruler.classList.toggle("drawn", Boolean(drawn));
+    const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
+    const seen = (ends) => ends.map((end, i) => (i % 2
+      ? box.top - around.top + end / image.height * box.height
+      : box.left - around.left + end / image.width * box.width));
+    const paths = shapes.flatMap(({ one }) => [one.ends, ...(one.other ? [one.other] : [])]
+      .map((ends) => outline(one.kind, seen(ends))));
+    if (first && !(drawing && drawing.other)) paths.unshift(outline("angle", seen(first.ends)));
+    for (const part of ruler.children) part.setAttribute("d", paths.join(""));
+    const said = shapes.filter(({ says }) => says), taken = [];
+    children(readings, said.length, () => document.createElement("p")).forEach((reading, i) => {
+      const { one, says } = said[i];
+      write(reading, says.short);
+      reading.setAttribute("data-number", i + 1);
+      put(reading, one, seen(one.other || one.ends), taken);
+    });
+  }
+
+  // All that there is of this image, with everything that is known of it.
+  function tellAll(shapes) {
+    const some = shapes.filter(({ says, one }) => says && one !== drawing);
+    $("measures").hidden = !some.length;
+    children(list, some.length, () => {
+      const item = document.createElement("li"), forget = document.createElement("button");
+      forget.setAttribute("type", "button");
+      forget.setAttribute("aria-label", list.dataset.erase);
+      forget.setAttribute("title", list.dataset.erase);
+      forget.textContent = "×";
+      forget.addEventListener("click", () => {
+        measures.remove(name(), has()[[...list.children].indexOf(item)]);
+      });
+      item.replaceChildren(document.createElement("span"), forget);
+      return item;
+    }).forEach((item, i) => write(item.children[0], some[i].says.long));
   }
 
   function draw() {
-    const image = shown(), can = measurable();
-    $("measure").setAttribute("aria-pressed", String(on));
-    $("cannot-measure").hidden = !(on && image && !can);
-    $("outside-scale").hidden = !(on && can && outside);
-    // It is over the image, where one would begin to measure.
-    $("how-to-measure").hidden = !(on && can) || outside || Boolean(line);
-    stage.classList.toggle("measuring", on && can);
-    stage.classList.toggle("still", on && !can);
-    ruler.classList.toggle("drawn", Boolean(line));
-    if (!line) {
-      reading.textContent = "";
-      return;
+    const image = shown(), why = tool && image ? whyNot(tool) : null, can = Boolean(tool && image) && !why;
+    const all = [...has(), ...(drawing ? [drawing] : [])];
+    const shapes = image ? all.map((one) => ({ one, says: read(one) })) : [];
+    for (const id of Object.keys(HINTS)) $(id).setAttribute("aria-pressed", String(id === tool));
+    // They are over the image, where one would begin to measure.
+    const done = shapes.some(({ one, says }) => says && HINTS[one.kind] === HINTS[tool]);
+    let hint = why;
+    if (can) hint = outside ? "outside-scale" : drawing ? null : first ? "second-line" : done ? null : HINTS[tool];
+    for (const id of [...Object.values(HINTS), "second-line", "cannot-measure", "no-areas", "outside-scale"]) {
+      $(id).hidden = id !== hint;
     }
-    const [x1, y1, x2, y2] = line.ends;
-    const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
-    const across = (x) => box.left - around.left + x / image.width * box.width;
-    const down = (y) => box.top - around.top + y / image.height * box.height;
-    const ends = [across(x1), down(y1), across(x2), down(y2)];
-    for (const part of ruler.children) {
-      ["x1", "y1", "x2", "y2"].forEach((name, i) => part.setAttribute(name, ends[i]));
-    }
-    const mm = Math.hypot((x2 - x1) * line.mm[1], (y2 - y1) * line.mm[0]);
-    const one = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
-    reading.textContent = "≈ " + mm.toLocaleString(lang, one) + " mm";
-    const [left, top] = besideLine(...ends);
-    Object.assign(reading.style, { left: left + "px", top: top + "px" });
+    stage.classList.toggle("measuring", can);
+    stage.classList.toggle("still", Boolean(tool) && !can);
+    drawAll(shapes.filter(({ one, says }) => says || one === drawing));
+    tellAll(shapes);
   }
 
+  // What was half done is not wanted any more.
   function clear() {
-    line = null;
+    drawing = first = null;
     outside = false;
     draw();
   }
 
-  $("measure").addEventListener("click", () => {
-    on = !on;
-    clear();
-  });
+  for (const id of Object.keys(HINTS)) {
+    $(id).addEventListener("click", () => {
+      tool = tool === id ? null : id;
+      clear();
+    });
+  }
+  $("erase").addEventListener("click", () => { if (name()) measures.erase(name()); });
 
   // --- The value under the pointer. ---
 
@@ -106,19 +212,14 @@ window.imageRuler = function (viewer) {
     const box = canvas.getBoundingClientRect();
     const part = pointer && [(pointer.x - box.left) / box.width, (pointer.y - box.top) / box.height];
     const over = part && part.every((one) => one >= 0 && one < 1);
-    if (!image || image.color || !arrived() || !over) {
+    if (!image || image.color || !name() || !over) {
       value.textContent = "";
       return;
     }
     const row = Math.floor(part[1] * image.height), col = Math.floor(part[0] * image.width);
     const raw = image.samples[row * image.width + col];
     const stored = image.signed && raw > 32767 ? raw - 65536 : raw;
-    const real = stored * image.slope + image.intercept;
-    const small = Math.abs(real) < 100 && !Number.isInteger(image.slope);
-    const digits = image.unit === "HU" ? 0 : image.unit === "SUVbw" || small ? 2 : 0;
-    // Of a reduced image it is the mean of some.
-    const text = (image.reduced ? "≈ " : "") + real.toLocaleString(lang, { maximumFractionDigits: digits });
-    value.textContent = image.unit ? text + " " + image.unit : text;
+    value.textContent = reader.value(image, stored * image.slope + image.intercept);
   }
   for (const type of ["pointerdown", "pointermove"]) {
     stage.addEventListener(type, (event) => {
@@ -135,30 +236,49 @@ window.imageRuler = function (viewer) {
     draw,
     clear,
     tell,
-    get on() { return on; },
+    get on() { return tool !== null; },
+    get outside() { return outside; },
     // What the hand holds from here, or nothing if there it cannot be measured.
     hold(event) {
-      if (!measurable()) return null;
-      const start = point(event), scale = scaleAt(start);
+      if (!shown() || whyNot(tool)) return null;
+      const start = point(event);
+      let scale = scaleAt(start, tool);
+      // The two lines of an angle are in the same place of the body.
+      if (scale && first && !alike(scale.mm, scaleAt(first.ends, "angle").mm)) scale = null;
       outside = !scale;
       fingertip = event.pointerType === "touch";
       draw();
-      return scale && { what: "measure", start, scale, before: line, x: event.clientX, y: event.clientY, moved: false };
+      return scale && { what: "measure", start, scale, x: event.clientX, y: event.clientY, moved: false };
     },
     drag(from, event) {
-      // A click is not a distance, and does not take away the one there is.
+      // A click measures nothing.
       from.moved = from.moved || Math.hypot(event.clientX - from.x, event.clientY - from.y) >= 3;
       if (!from.moved) return;
       const { mm, box } = from.scale;
       const end = point(event).map((one, i) => Math.max(box[i], Math.min(box[i + 2], one)));
-      const there = scaleAt(end);
-      if (!there || there.mm[0] !== mm[0] || there.mm[1] !== mm[1]) return;
-      line = { ends: [...from.start, ...end], mm };
+      const ends = [...from.start, ...end];
+      if (isArea(tool)) {
+        if (mm && !whole(ends, mm)) return;
+      } else {
+        const there = scaleAt(end, tool);
+        if (!there || !alike(there.mm, mm)) return;
+      }
+      drawing = first ? { kind: tool, ends: first.ends, other: ends } : { kind: tool, ends };
       draw();
     },
-    // It was not wanted.
-    undo(from) {
-      line = from.before;
+    // The hand is lifted: it stays.
+    drop() {
+      const one = drawing;
+      drawing = null;
+      if (!one) return;
+      if (tool === "angle" && !one.other) {
+        first = one;
+      } else {
+        first = null;
+        if (read(one)) measures.add(name(), one);
+      }
     },
+    // It was not wanted.
+    undo() { drawing = null; },
   };
 };
