@@ -64,19 +64,36 @@
     return null;
   }
 
+  // A request without an answer is made again: after a while, longer each time,
+  // or when the person moves.
+  const RETRIES = 10, LONGEST_WAIT = 20 * 1000;
+  let failures = 0;
+  let retry = 0;
+  let over = false;       // the person has closed the viewer
+
   async function fetchImages() {
-    if (busy) return;
+    if (busy || over) return;
     busy = true;
+    clearTimeout(retry);
+    let name;
     try {
       for (let index = next(); index !== null; index = next()) {
-        const name = key(index);
+        name = key(index);
         asked.add(name);
         const answer = await fetch("i/" + name);
         keep(name, answer.ok ? decode(await answer.arrayBuffer()) : null);
+        // The page may be saying that the viewer is closed.
+        if (failures) window.viewerIsAlive();
+        failures = 0;
         if (name === key(at)) show();
       }
     } catch (error) {
-      window.viewerIsAlive();
+      asked.delete(name);
+      if (!over) window.viewerIsAlive();
+      if (failures < RETRIES) {
+        retry = setTimeout(fetchImages, Math.min(1000 * 2 ** failures, LONGEST_WAIT));
+        failures++;
+      }
     }
     busy = false;
   }
@@ -86,7 +103,8 @@
   // The values from black to white, after the sliders.
   function limits() {
     const width = (range.high - range.low) * Math.pow(2, -contrast.value / 25);
-    const up = (range.high - range.low) * brightness.value / 50;
+    // At the ends of the slider nothing is seen, and before them something is.
+    const up = (range.high - range.low) * brightness.value / 100;
     const center = (range.high + range.low) / 2 + (shown.inverted ? up : -up);
     return { low: center - width / 2, width };
   }
@@ -151,6 +169,24 @@
 
   // --- Moving. ---
 
+  // Where the person was in each series, for when they come back from the
+  // report. Only while the tab is open, and some browsers do not allow it.
+  function remember() {
+    try {
+      sessionStorage.setItem("image of " + series.value, at + 1);
+    } catch (error) {
+      // It will start where it always does.
+    }
+  }
+
+  function remembered() {
+    try {
+      return Number(sessionStorage.getItem("image of " + series.value)) - 1;
+    } catch (error) {
+      return -1;
+    }
+  }
+
   function go(to) {
     if (!count) return;
     to = Math.max(0, Math.min(count - 1, to));
@@ -158,9 +194,11 @@
     if (to !== at) {
       step = to > at ? 1 : -1;
       asked.clear();
+      failures = 0;
     }
     at = to;
     current = null;
+    remember();
     const place = (at + 1) + " / " + count;
     slider.value = at + 1;
     slider.setAttribute("aria-valuetext", place);
@@ -198,8 +236,9 @@
     brightness.value = contrast.value = 0;
     canvas.classList.add("absent");
     history.replaceState(null, "", "#" + series.value);
+    const before = remembered();
     // Halfway through the body there is more to see than at its ends.
-    go(alike ? Math.floor(count / 2) : 0);
+    go(before >= 0 ? before : alike ? Math.floor(count / 2) : 0);
   }
 
   function chooseFromAddress() {
@@ -348,6 +387,8 @@
   }
 
   $("close").addEventListener("click", async () => {
+    over = true;
+    clearTimeout(retry);
     try {
       await fetch("close");
     } catch (error) {

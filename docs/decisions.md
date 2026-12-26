@@ -648,7 +648,10 @@ by topic rather than by chronology.
   page. The one of the report is that of its file, which has its script inside.
 - `127.0.0.1` shares cookies between ports: the heads of requests may be as
   long as 32 KiB because of those of other programs. The viewer has none.
-- One connection, one request, one thread, 32 at most. Images are read and
+- One connection, one request, one thread, 32 at most. When it is full, the
+  oldest one that has not said the secret goes out, but not before 50 ms: another
+  program of this computer could otherwise fill it and keep the page out until
+  the viewer ended for lack of news. Images are read and
   decoded one at a time, and at most two wait to be sent. Answers are written
   in pieces of 64 KiB: Windows takes a larger one whole into its own memory.
 - The program ends when the page says so or stops talking: it says something
@@ -672,7 +675,13 @@ by topic rather than by chronology.
   images. The windows of a CT are not offered for colour images: they have no
   densities.
 - While an image is on its way, the previous one is dimmed: it is not the one
-  of the number.
+  of the number. If it does not arrive, it is asked for again after 1, 2, 4, 8,
+  16 and then 20 seconds, ten times, and at once if the person moves.
+- The page keeps the place in each series in the `sessionStorage` of its tab, to
+  find it when coming back from the report. Nothing else is kept.
+- The page is tested by Node with a small imitation of a browser, in
+  `tests/viewer_page.mjs`: no dependencies, and the runners of the CI have it.
+  It does not test how the page looks.
 
 ## MCP server
 
