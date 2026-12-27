@@ -778,12 +778,14 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
   closed list does not show its groups.
 - The image and everything used with it fit the window without scrolling: laptops
   with the bars of the browser and tablets. On a window wider than tall the
-  controls go on the right, as height is what is missing. There the image has a
-  fixed place and the texts share what is left, each with its own scroll. On a
-  tall one the image takes the height that is left, and the help begins below.
-  On a short or small one the page scrolls; if it is wide, the image stays.
-- What is wrong with the chosen series is next to the list and never without
-  height, also in full screen. The help is what gives way. What the reasons of the
+  controls go on the right, as height is what is missing. There the images have
+  all the height of the window, whatever the controls take: these go up and down
+  on their own if they do not fit, and long texts have a limit and their own
+  scroll. The room for the bar is always kept, or the images would change of size
+  with each tool. On a tall one the image takes the height that is left, and the
+  help begins below. On a phone the page scrolls; on its side, the image stays.
+- What is wrong with the chosen series is next to the list, before the tools, as
+  they may be longer than the window, also in full screen. What the reasons of the
   verdict already say of that series is hidden there while they are in sight, and
   not in full screen, where they are not. Findings told for many series at once do
   not count as said: they have no numbers.

@@ -49,6 +49,8 @@ const checks = {
   async "it is offered only over what is in the same place"() {
     const page = await open();
     assert(!page.$("fusion").hidden && page.$("about-fusion").hidden && page.$("scale").hidden);
+    // Of a PET that is not there, there is nothing to change.
+    assert(page.$("pet-look").hidden);
     assert.equal(page.$("pet").children.length, 2);
     assert(page.$("pet").children[1].textContent.endsWith("Cuerpo"));
     await page.check();
@@ -65,7 +67,7 @@ const checks = {
     await pick(page, option(page, "Cuerpo"));
     await check(page);
     assert(!page.$("about-fusion").hidden && page.$("about-fusion").textContent !== null);
-    assert(!page.$("scale").hidden);
+    assert(!page.$("scale").hidden && !page.$("pet-look").hidden);
     assert.equal(page.$("scale-text").textContent, "0 – 7 SUVbw");
     // More of it, and white from another value.
     await page.slide("strength", 100);
@@ -84,7 +86,7 @@ const checks = {
     // And without it, as it was.
     await pick(page, "");
     await page.check();
-    assert(page.$("scale").hidden && page.$("about-fusion").hidden);
+    assert(page.$("scale").hidden && page.$("about-fusion").hidden && page.$("pet-look").hidden);
   },
 
   async "the value under the pointer is that of the two files"() {

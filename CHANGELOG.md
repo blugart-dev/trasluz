@@ -64,6 +64,8 @@ with `0.`, anything may change from one to the next.
 - What is seen of an image can be saved as a PNG, with its measurements, its window and "Not
   for diagnosis". It does not say whose it is, unless a person asks for the description and
   the date.
+- The images of the viewer and what goes through them fit in the window of a laptop, also
+  with two series, three planes or a PET: only the panel of tools goes up and down.
 - `trasluz nifti` saves a series as a NIfTI-1 file, with the values of the files and the
   place of each voxel in the patient. It refuses one with missing slices, as that file could
   not tell it.

@@ -254,7 +254,7 @@ fn tools(lang: Language) -> String {
 <div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button><button type=\"button\" id=\"compare\" data-enter=\"{compare}\" data-leave=\"{stop_comparing}\">{compare}</button><button type=\"button\" id=\"planes\" data-enter=\"{three_planes}\" data-leave=\"{one_plane}\" hidden>{three_planes}</button></div>
 <div id=\"fusion\" hidden>
 <div class=\"pair\"><label for=\"pet\">{pet_over}</label><select id=\"pet\"><option value=\"\">{no_pet_over}</option></select></div>
-<div class=\"pair\"><label for=\"strength\">{pet_strength}</label><input type=\"range\" id=\"strength\" min=\"0\" max=\"100\" value=\"60\"><label for=\"most\">{pet_most}</label><input type=\"number\" id=\"most\" step=\"any\" min=\"0\"><span id=\"most-unit\"></span></div>
+<div class=\"pair\" id=\"pet-look\"><label for=\"strength\">{pet_strength}</label><input type=\"range\" id=\"strength\" min=\"0\" max=\"100\" value=\"60\"><label for=\"most\">{pet_most}</label><input type=\"number\" id=\"most\" step=\"any\" min=\"0\"><span id=\"most-unit\"></span></div>
 <p id=\"about-fusion\" role=\"status\" hidden>{about_fusion}</p>
 </div>
 <div class=\"buttons\">{measuring}</div>

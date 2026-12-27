@@ -201,6 +201,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #fusion { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 6px 20px; }
 #about-fusion { flex: 1 1 100%; color: var(--warn); font-size: .9rem; }
 #most { flex: 0 1 5em; }
+#fusion .pair { min-width: 0; }
+#fusion .pair input[type="range"] { min-width: 4em; }
 /* A picture that leaves the viewer, and what to look at before it does. */
 #saving { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
 #saving p { flex: 1 1 100%; font-size: .9rem; }
@@ -276,6 +278,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 @media (min-width: 34rem) and (min-aspect-ratio: 1/1) {
   main {
     display: grid;
+    /* What is wrong with a series goes before the tools: they may be long. */
     grid-template: auto auto auto auto 1fr / minmax(0, 1fr) clamp(17rem, 30vw, 26rem);
     max-width: none;
   }
@@ -298,17 +301,20 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   #stage { flex: 1 1 0; min-height: 0; }
   #verdict { grid-area: 1 / 2; }
   #choices { grid-area: 2 / 2; }
-  #tools { grid-area: 3 / 2; flex-flow: column; gap: 6px; }
-  #notices { grid-area: 4 / 2; }
+  #notices { grid-area: 3 / 2; }
+  #tools { grid-area: 4 / 2; flex-flow: column; gap: 6px; }
   #notes { max-height: none; overflow: visible; }
   #more, #reminder { grid-area: 5 / 2; }
   #measures, #saving { flex: none; }
   #measures ol { max-height: 11rem; overflow: auto; }
   #more { height: auto; }
-  .buttons, #windows { gap: 6px; }
+  .buttons { gap: 6px; }
+  /* What inverts goes on the same line, if it fits. */
+  #windows { display: contents; }
   .pair { flex: none; }
   .pair label { min-width: 5.5em; }
-  #levels label { min-width: 0; }
+  #fusion .pair { flex: 1 1 100%; }
+  :is(#fusion, #levels) label { min-width: 0; }
   #levels input { flex: 0 1 6em; width: 3em; }
   button, select { padding: 4px 10px; }
 }
@@ -316,20 +322,28 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 @media (min-width: 34rem) and (min-aspect-ratio: 1/1) and (pointer: fine) {
   button, select { min-height: 34px; }
 }
-/* With enough height nothing has to go up and down: what does not fit are texts,
-   each in its place. */
-@media (min-width: 64rem) and (min-aspect-ratio: 1/1) and (min-height: 29rem) and (pointer: fine),
-  (min-width: 34rem) and (min-aspect-ratio: 1/1) and (min-height: 35rem) and (pointer: fine),
-  (min-width: 34rem) and (min-aspect-ratio: 1/1) and (min-height: 40rem) {
+/* With enough height the page does not scroll: the images have all of it, and only
+   the panel goes up and down if it does not fit. Its place for the bar is always
+   there, or the images would change of size with each tool. */
+@media (min-width: 34rem) and (min-aspect-ratio: 1/1) and (min-height: 29rem) {
   body { height: 100vh; height: 100dvh; }
   main {
     flex: 1 1 0;
     min-height: 0;
-    grid-template-rows: minmax(2.5rem, max-content) auto auto minmax(auto, max-content) minmax(2rem, 1fr);
+    grid-template-rows: repeat(4, max-content) minmax(8rem, 1fr);
+    /* Not a padding: browsers do not agree on whether what is stuck goes over it. */
+    padding-block: 0;
+    border: solid transparent;
+    border-width: 4px 0;
+    overflow: hidden auto;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    /* So that the images may be as high as what is seen of it. */
+    container-type: size;
   }
-  #frame.full { grid-template-rows: 0 auto auto minmax(auto, max-content) 1fr; }
-  #screens, .full #screens { align-self: stretch; height: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
-  #verdict, #more { min-height: 0; overflow: auto; }
-  /* Never out of sight, however little there is. */
-  #notices { min-height: 1.8rem; overflow: auto; }
+  /* With room for the line around the one in use. */
+  #screens, .full #screens { top: 4px; height: calc(100cqh - 8px); margin: 4px 0; }
+  #verdict, #notices, #more { overflow: auto; }
+  #verdict { max-height: 25vh; margin-top: 4px; }
+  #notices { max-height: 8rem; }
 }

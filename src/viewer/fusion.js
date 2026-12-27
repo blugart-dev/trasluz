@@ -28,7 +28,7 @@ window.petOver = function (viewer) {
     const pet = now(), on = Boolean(list.value);
     $("about-fusion").hidden = !on;
     $("about-pet-values").hidden = !on;
-    for (const id of ["strength", "most"]) $(id).setAttribute("aria-disabled", String(!on));
+    $("pet-look").hidden = !on;
     scale.hidden = !on || pet === undefined;
     if (!on || pet === undefined) return;
     scale.classList.toggle("lost", pet === null);
