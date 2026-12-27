@@ -10,8 +10,7 @@
 //! refused until somebody says what to do with it, and the scale of Philips is
 //! used only if it is asked for.
 
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde::Serialize;
@@ -21,6 +20,7 @@ use crate::gzip::Gzip;
 use crate::volume::{SliceData, Volume, philips::warnings_with_it};
 
 mod place;
+mod saving;
 mod upright;
 
 use place::Place;
@@ -375,23 +375,14 @@ impl<'a> Nifti<'a> {
     /// Half a file is worse than none. One that is there is only touched if this
     /// `replaces` it.
     pub(crate) fn save(&self, path: &Path, packing: Packing, replaces: bool) -> Result<(), Error> {
-        let lost = |error| Error::Io(error).with_path(path);
-        let file = match replaces {
-            true => File::create(path),
-            false => File::create_new(path),
-        };
-        let mut file = BufWriter::new(file.map_err(lost)?);
-        let saved = match packing {
-            Packing::Plain => self.write_to(&mut file).and_then(|()| file.flush()),
-            Packing::Gzip => Gzip::new(&mut file).and_then(|mut gzip| {
+        let saved = saving::save_whole(path, replaces, |file| match packing {
+            Packing::Plain => self.write_to(file),
+            Packing::Gzip => {
+                let mut gzip = Gzip::new(file)?;
                 self.write_to(&mut gzip)?;
                 gzip.finish()
-            }),
-        };
-        drop(file);
-        saved.map_err(|error| {
-            let _ = fs::remove_file(path);
-            lost(error)
-        })
+            }
+        });
+        saved.map_err(|error| Error::Io(error).with_path(path))
     }
 }

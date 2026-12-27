@@ -138,7 +138,8 @@ What depends on what goes one way: `dicom` knows nothing of the rest; `volume` u
   and samples displayed values for automatic windowing.
 - `src/render/png.rs` encodes deterministic 8-bit grayscale or RGB PNG bytes.
 - `src/nifti.rs` writes a volume as a NIfTI-1 file: its matrix, its quaternion and its
-  values. `src/nifti/place.rs` works out where its voxels are, and `src/nifti/upright.rs`
+  values. `src/nifti/saving.rs` puts the file in its place once it is whole,
+  `src/nifti/place.rs` works out where its voxels are, and `src/nifti/upright.rs`
   moves the slices of a tilted scanner if it is asked for.
 - `src/gzip.rs` writes a gzip file, several pieces at a time, and `src/gzip/squeeze.rs`
   has its DEFLATE. `src/crc.rs` is the CRC-32 of it and of the ZIP.

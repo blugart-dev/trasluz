@@ -507,6 +507,19 @@ fn a_file_that_is_there_is_not_replaced_unless_asked() {
         assert!(text(&output.stderr).contains("could not write"));
         assert!(folder.is_dir());
     }
+    // Another name of an image of the study: the image is not written.
+    let image = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let image = image.unwrap().path();
+    let before = std::fs::read(&image).unwrap();
+    let linked = out.path().join("linked.nii");
+    std::fs::hard_link(&image, &linked).unwrap();
+    assert!(save(dir.path(), &linked, &["--force"]).status.success());
+    assert!(std::fs::read(&image).unwrap() == before);
+    assert!(std::fs::read(&linked).unwrap() != before);
+    // Nothing else is left there.
+    let parts = std::fs::read_dir(out.path()).unwrap().map(Result::unwrap);
+    let mut parts = parts.map(|entry| entry.file_name().into_string().unwrap());
+    assert!(parts.all(|name| name.contains(".nii")));
     // New with it is as new without it, and the other commands do not know it.
     let new = out.path().join("new.nii");
     assert!(save(dir.path(), &new, &["--force"]).status.success());
