@@ -156,6 +156,30 @@ const checks = {
     assert.notEqual(Number(page.$("width").value), 1500);
   },
 
+  // The slices have the large place until another one is wanted there.
+  async "any of the three can be the large one"() {
+    const [page, second, third] = await open(), frame = page.$("frame").classList;
+    const large = () => ["", "-b", "-c"].filter((suffix) => page.$("larger" + suffix).hidden);
+    assert.deepEqual(large(), [""]);
+    assert(!frame.has("large-b") && !frame.has("large-c"));
+    second.click("larger");
+    assert.deepEqual(large(), ["-b"]);
+    assert(frame.has("large-b") && !frame.has("large-c"));
+    third.click("larger");
+    assert.deepEqual(large(), ["-c"]);
+    assert(!frame.has("large-b") && frame.has("large-c"));
+    page.click("larger");
+    assert.deepEqual(large(), [""]);
+    // Alone there is nothing to choose, and next time it is as always.
+    second.click("larger");
+    page.click("planes");
+    await page.settle();
+    assert(page.$("larger").hidden && !frame.has("large-b"));
+    page.click("compare");
+    await page.settle();
+    assert(page.$("larger").hidden && second.$("larger").hidden);
+  },
+
   async "another series, also one that cannot be cut"() {
     const [page, second, third] = await open();
     await page.choose(option(page, "Rodilla"));

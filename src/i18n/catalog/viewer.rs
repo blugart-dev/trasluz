@@ -101,10 +101,24 @@ pub(crate) struct ViewerTexts {
     pub(crate) cannot_link: Text,
     /// How far the nearest one is, in [mm].
     pub(crate) no_slice_there: Text,
+    /// Whether a millimetre is as long in both, and the button that changes it.
+    /// With how much larger one is in [times].
+    pub(crate) same_size: Text,
+    pub(crate) sizes_same: Text,
+    pub(crate) first_is_larger: Text,
+    pub(crate) second_is_larger: Text,
+    pub(crate) sizes_unknown: Text,
+    /// The same width and level in both.
+    pub(crate) same_grey: Text,
+    /// With the units of each one in [a] and [b], or the next one.
+    pub(crate) greys_differ: Text,
+    pub(crate) no_unit: Text,
     pub(crate) about_crossing: Text,
     /// One series cut in three directions, and back to its slices.
     pub(crate) three_planes: Text,
     pub(crate) one_plane: Text,
+    /// To have this one in the large place.
+    pub(crate) larger_plane: Text,
     /// Seen from the left, from the front and from the feet.
     pub(crate) planes: [Text; 3],
     /// Of a plane made of many slices, with [mm] in the page.

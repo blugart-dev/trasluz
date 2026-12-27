@@ -8,6 +8,8 @@ window.greyWindow = function (viewer) {
   const { $, shown, draw, changed } = viewer;
   const brightness = $("brightness"), contrast = $("contrast");
   const width = $("width"), level = $("level"), invert = $("invert");
+  // The same on the image: next to another one, the numbers are of the one in use.
+  const shade = $("shade"), lang = document.documentElement.lang;
   let range = null;       // darkest and lightest value, before the sliders
   let chosen = false;     // whether the person chose that range
   let negative = false;
@@ -28,12 +30,15 @@ window.greyWindow = function (viewer) {
   function tell() {
     const image = shown();
     $("levels").hidden = $("about-levels").hidden = Boolean(image) && image.color;
+    shade.textContent = "";
     if (!image || image.color) return;
     const now = look();
     const digits = Math.max(0, Math.min(9, 2 - Math.floor(Math.log10(now.width))));
     width.value = Number(now.width.toFixed(digits));
     level.value = Number(now.center.toFixed(digits));
     $("unit").textContent = image.unit;
+    const [wide, middle] = [width, level].map((one) => Number(one.value).toLocaleString(lang, { maximumFractionDigits: 9 }));
+    shade.textContent = `${shade.dataset.width} ${wide} · ${shade.dataset.level} ${middle} ${image.unit}`.trim();
   }
 
   // Which of the buttons is on, if any.
@@ -59,6 +64,7 @@ window.greyWindow = function (viewer) {
   // As the image asks for, or as another series begins, without any.
   function forget() {
     const image = shown();
+    if (!image) shade.textContent = "";
     range = image ? { low: image.low, high: image.high } : null;
     chosen = false;
     brightness.value = contrast.value = 0;

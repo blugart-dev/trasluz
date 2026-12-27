@@ -75,6 +75,11 @@ window.planeMath = (function () {
     angle,
     // A point of an image, from parts of its width and its height.
     spot,
+    // And the other way: the parts of an image at which a point is.
+    parts(plane, point) {
+      const way = from(plane.corner, point);
+      return [plane.across, plane.down].map((side) => dot(way, side) / dot(side, side));
+    },
     // Which one of a stack goes nearest to a point.
     through: (planes, point, now) => smallest(planes.map((plane) => dot(plane.normal, from(plane.corner, point))), now).index,
     // Which of `others` goes nearest to the middle of an image.

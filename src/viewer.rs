@@ -194,6 +194,7 @@ impl Viewer {
             "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
             "planes.js" => Answer::script(include_bytes!("viewer/planes.js")),
             "link.js" => Answer::script(include_bytes!("viewer/link.js")),
+            "match.js" => Answer::script(include_bytes!("viewer/match.js")),
             "cross.js" => Answer::script(include_bytes!("viewer/cross.js")),
             "fusion.js" => Answer::script(include_bytes!("viewer/fusion.js")),
             "saver.js" => Answer::script(include_bytes!("viewer/saver.js")),

@@ -17,20 +17,24 @@ const OTHER_REFERENCE: &str = "1.2.3.77.2";
 const LYING: [f64; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 const UPRIGHT: [f64; 6] = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0];
 
-/// A stack of 32 by 25 mm.
+/// A stack of 40 by 50 pixels.
 struct Stack {
     name: &'static str,
     iop: [f64; 6],
     reference: &'static str,
+    modality: &'static str,
+    spacing: [f64; 2],
     slices: usize,
     corner: fn(f64) -> [f64; 3],
 }
 
-const STACKS: [Stack; 6] = [
+const STACKS: [Stack; 9] = [
     Stack {
         name: "Axial",
         iop: LYING,
         reference: REFERENCE,
+        modality: "CT",
+        spacing: [0.8, 0.5],
         slices: 12,
         corner: |at| [-10.0, -15.0, at * 3.0],
     },
@@ -38,6 +42,8 @@ const STACKS: [Stack; 6] = [
         name: "Fino",
         iop: LYING,
         reference: REFERENCE,
+        modality: "CT",
+        spacing: [0.8, 0.5],
         slices: 30,
         corner: |at| [-10.0, -15.0, 10.0 + at],
     },
@@ -45,6 +51,8 @@ const STACKS: [Stack; 6] = [
         name: "Coronal",
         iop: UPRIGHT,
         reference: REFERENCE,
+        modality: "CT",
+        spacing: [0.8, 0.5],
         slices: 10,
         corner: |at| [-12.0, at * 4.0 - 20.0, 40.0],
     },
@@ -52,6 +60,8 @@ const STACKS: [Stack; 6] = [
         name: "Otro",
         iop: LYING,
         reference: OTHER_REFERENCE,
+        modality: "CT",
+        spacing: [0.8, 0.5],
         slices: 15,
         corner: |at| [-10.0, -15.0, 100.0 + at * 2.0],
     },
@@ -59,6 +69,8 @@ const STACKS: [Stack; 6] = [
         name: "Sin referencia",
         iop: LYING,
         reference: "",
+        modality: "CT",
+        spacing: [0.8, 0.5],
         slices: 15,
         corner: |at| [-10.0, -15.0, 50.0 + at * 2.0],
     },
@@ -67,15 +79,46 @@ const STACKS: [Stack; 6] = [
         name: "Al reves",
         iop: [1.0, 0.0, 0.0, 0.0, -1.0, 0.0],
         reference: OTHER_REFERENCE,
+        modality: "CT",
+        spacing: [0.8, 0.5],
         slices: 15,
         corner: |at| [-10.0, 15.0, 200.0 + at * 2.0],
+    },
+    // Twice as wide, and not around the same point.
+    Stack {
+        name: "Campo",
+        iop: LYING,
+        reference: REFERENCE,
+        modality: "CT",
+        spacing: [1.6, 1.0],
+        slices: 12,
+        corner: |at| [-20.0, -35.0, at * 3.0],
+    },
+    Stack {
+        name: "Doble",
+        iop: LYING,
+        reference: OTHER_REFERENCE,
+        modality: "CT",
+        spacing: [1.6, 1.0],
+        slices: 15,
+        corner: |at| [-30.0, -30.0, 100.0 + at * 2.0],
+    },
+    Stack {
+        name: "Resonancia",
+        iop: LYING,
+        reference: REFERENCE,
+        modality: "MR",
+        spacing: [0.8, 0.5],
+        slices: 12,
+        corner: |at| [-10.0, -15.0, at * 3.0],
     },
 ];
 
 fn slice(number: usize, stack: &Stack, at: usize) -> ImageSpec {
     let mut spec = image(&number.to_string(), at);
     (spec.rows, spec.cols) = (40, 50);
-    spec.spacing = [0.8, 0.5];
+    spec.spacing = stack.spacing;
+    spec.modality = stack.modality.to_string();
     spec.samples = (0..2000).map(|p| (p * 7 + at as i32 * 90) % 1500).collect();
     spec.iop = stack.iop;
     spec.ipp = (stack.corner)(at as f64);
@@ -95,7 +138,7 @@ fn one_person() -> TempDir {
         }
     }
     let mut eco = ultrasound(40, 50, &[region([0, 0, 49, 39], 1, 3, [0.02, 0.02])]);
-    eco.series.push('9');
+    eco.series.push_str("90");
     eco.frames = 3;
     eco.stored = common::color::Stored::Native(vec![90; 3 * 40 * 50 * 3]);
     let text = explicit_elem(TAG_SERIES_DESCRIPTION, "LO", b"Eco ");

@@ -175,6 +175,7 @@ fn screen(lang: Language) -> String {
 <p id=\"plane\"></p>
 <p id=\"scale\" data-lost=\"{pet_unreadable}\" hidden><span id=\"scale-bar\"></span><span id=\"scale-text\"></span></p>
 <p id=\"value\" data-pet=\"{pet}\"></p>
+<p id=\"shade\" data-width=\"{width}\" data-level=\"{level}\"></p>
 <p id=\"position\" data-thickness=\"{thickness}\" data-spacing=\"{spacing}\"></p>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"refused\" role=\"status\" hidden></p>
@@ -186,6 +187,8 @@ fn screen(lang: Language) -> String {
 {cine}
 </div>",
         image = esc(texts.image),
+        width = esc(texts.width),
+        level = esc(texts.level),
         thickness = esc(texts.thickness),
         spacing = esc(texts.slices_every),
         pet_unreadable = esc(texts.pet_unreadable),
@@ -251,7 +254,7 @@ fn tools(lang: Language) -> String {
         "<div id=\"tools\">
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
 <p id=\"about-overall\" hidden>{about_overall}</p>
-<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button><button type=\"button\" id=\"compare\" data-enter=\"{compare}\" data-leave=\"{stop_comparing}\">{compare}</button><button type=\"button\" id=\"planes\" data-enter=\"{three_planes}\" data-leave=\"{one_plane}\" hidden>{three_planes}</button></div>
+<div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button><button type=\"button\" id=\"compare\" data-enter=\"{compare}\" data-leave=\"{stop_comparing}\">{compare}</button><button type=\"button\" id=\"planes\" data-enter=\"{three_planes}\" data-leave=\"{one_plane}\" hidden>{three_planes}</button>{larger}</div>
 <div id=\"fusion\" hidden>
 <div class=\"pair\"><label for=\"pet\">{pet_over}</label><select id=\"pet\"><option value=\"\">{no_pet_over}</option></select></div>
 <div class=\"pair\" id=\"pet-look\"><label for=\"strength\">{pet_strength}</label><input type=\"range\" id=\"strength\" min=\"0\" max=\"100\" value=\"60\"><label for=\"most\">{pet_most}</label><input type=\"number\" id=\"most\" step=\"any\" min=\"0\"><span id=\"most-unit\"></span></div>
@@ -284,6 +287,7 @@ fn tools(lang: Language) -> String {
         about_fusion = esc(texts.about_fusion),
         three_planes = esc(texts.three_planes),
         one_plane = esc(texts.one_plane),
+        larger = button("larger", texts.larger_plane).replace('>', " hidden>").replace("</button hidden>", "</button>"),
         saved_caveat = esc(texts.saved_caveat),
         width_text = esc(texts.width),
         level_text = esc(texts.level),

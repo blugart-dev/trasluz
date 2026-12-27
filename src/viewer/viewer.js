@@ -12,13 +12,19 @@
   const measures = window.measureStore(() => { for (const panel of panels) panel.measured(); });
   const planes = window.planeStore(() => seen(true));
   // What a panel needs of the rest of the page.
-  const page = { bars, chosen, used, moved, seen, crossings, changed, crosses, take };
+  const page = {
+    bars, chosen, used, moved, seen, crossings, changed, crosses, take,
+    scale: () => (mode === "two" && match ? match.shared() : null),
+    most: () => (mode === "two" && match ? match.most() : 0),
+    framed(panel, before) { if (mode === "two" && match) match.framed(panel, before); },
+  };
   const first = window.imagePanel({ suffix: "", loader, measures, page });
   const made = [first];   // all that have been wanted
   const panels = [first]; // those that are seen
   let mode = "one";       // or "two", or "planes"
   let second = null;      // the other one
   let link = null;        // how two go together
+  let match = null;       // and how large they are
   let three = null;       // and how three do
   let active = first;     // the one that has the tools and the keys
 
@@ -88,6 +94,7 @@
     offer();
     if (mode === "one") return;
     link.chosen(panel);
+    match.chosen(panel);
     if (panel === first) second.review();
     seen(true);
   }
@@ -110,6 +117,7 @@
   function seen(more = false) {
     if (panels.length < 2) return;
     if (more && mode === "two") link.look();
+    if (mode === "two" && match) match.settle();
     for (const panel of panels) panel.cross();
   }
 
@@ -131,8 +139,17 @@
   function crosses() { return mode === "planes"; }
   function take(panel, part) { three.take(panel, part); }
 
+  // The slices have the large place, unless another plane is wanted there.
+  function enlarge(large) {
+    for (const panel of made) {
+      part("larger", panel).hidden = mode !== "planes" || panel === large;
+      if (panel !== first) frame.classList.toggle("large" + panel.suffix, mode === "planes" && panel === large);
+    }
+  }
+
   // What is one series has one window and one tool.
   function changed(panel) {
+    if (mode === "two" && match) match.changed(panel);
     if (mode !== "planes") return;
     for (const other of panels) if (other !== panel) other.adopt(panel.settings);
   }
@@ -154,6 +171,7 @@
     const before = mode;
     mode = wanted;
     show({ one: 1, two: 2, planes: 3 }[mode]);
+    enlarge(first);
     if (before === "planes" && mode !== "planes") {
       first.label("");
       // The program may forget the series.
@@ -201,7 +219,10 @@
         $(id + "-b").replaceChildren(...[...$(id).children].map((child) => child.cloneNode(true)));
       }
       second.label("");
-      link ??= window.panelLink({ panels: [first, second], planes, $, active: () => active });
+      const both = { panels: [first, second], planes, $, active: () => active };
+      link ??= window.panelLink(both);
+      match ??= window.pairMatch(both);
+      match.begin();
       used(second);
     }
     if (!wanted || !second.open(wanted)) second.open(likely(compared));
@@ -214,6 +235,7 @@
   for (const suffix of ["", "-b", "-c"]) {
     part("compare", { suffix }).addEventListener("click", () => (mode === "two" ? alone() : compare()));
     part("planes", { suffix }).addEventListener("click", toggle);
+    part("larger", { suffix }).addEventListener("click", () => enlarge(made.find((panel) => panel.suffix === suffix)));
   }
   // With the keyboard, the image in use is the one where it is.
   for (const [i, suffix] of ["", "-b", "-c"].entries()) {

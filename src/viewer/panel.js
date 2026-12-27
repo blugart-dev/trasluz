@@ -7,7 +7,9 @@
 // or has `moved` by hand, when another image is `seen`, and when its `settings` have
 // `changed`; `bars` says why this series must not be shown here, if so; `crossings`,
 // where the other images go through this one; and `crosses`, if dragging takes
-// them to a point, which `take` is told.
+// them to a point, which `take` is told. With another image next to it, `scale` is
+// how large both are, `most` how much they can be enlarged, and `framed` is told
+// when this one is enlarged or moved.
 window.imagePanel = function (given) {
   "use strict";
   const { suffix, loader, measures, page } = given;
@@ -32,6 +34,8 @@ window.imagePanel = function (given) {
   // it is, whether it has the windows of a CT, what it is and from when].
   let parts = [];
   let barred = null;      // why this series is not shown, if so
+  let tap = null;         // where a click began, until it is something else
+  let led = 0;            // 1 if the last click led to a slice, 2 in the next one
 
   // A button without effect says so, and keeps the focus: some browsers send the
   // keys of a disabled one nowhere.
@@ -136,12 +140,19 @@ window.imagePanel = function (given) {
     place.textContent = lines.join("\n");
   }
 
-  // Its size without zoom: as large as it fits, with its proportions inside
-  // the patient.
+  // Its proportions are those inside the patient.
+  const extent = () => [shown.width * shown.colMm, shown.height * shown.rowMm];
+
+  // Pixels of the screen for each mm, as large as it fits.
+  function fits() {
+    const [width, height] = extent();
+    return Math.min(stage.clientWidth / width, stage.clientHeight / height);
+  }
+
+  // Its size without zoom.
   function whole() {
-    const width = shown.width * shown.colMm, height = shown.height * shown.rowMm;
-    const scale = Math.min(stage.clientWidth / width, stage.clientHeight / height);
-    return [width * scale, height * scale];
+    const scale = page.scale() || fits();
+    return extent().map((side) => side * scale);
   }
 
   function fit() {
@@ -208,8 +219,16 @@ window.imagePanel = function (given) {
   // --- Zoom. ---
 
   // Until each pixel of the image is seen well.
-  function largest() {
-    return Math.max(8, 4 * shown.width / whole()[0]);
+  const most = () => 4 * shown.width / whole()[0];
+  const largest = () => Math.max(8, page.most() || most());
+
+  // As a person wants it.
+  function frame(wanted, middle) {
+    const before = center;
+    zoom = wanted;
+    center = middle;
+    fit();
+    page.framed(self, before);
   }
 
   // What part of the image is under a point of the screen.
@@ -220,14 +239,12 @@ window.imagePanel = function (given) {
 
   // Puts that part of the image under that point, this much larger.
   function place(part, x, y, wanted) {
-    zoom = Math.min(largest(), wanted);
     // Back by the same steps, give or take the rounding.
-    if (zoom < 1.001) zoom = 1;
+    const now = wanted < 1.001 ? 1 : Math.min(largest(), wanted);
     const around = stage.getBoundingClientRect(), size = whole();
     const room = [stage.clientWidth, stage.clientHeight];
     const from = [x - around.left, y - around.top];
-    center = part.map((one, i) => one + (room[i] / 2 - from[i]) / (size[i] * zoom));
-    fit();
+    frame(now, part.map((one, i) => one + (room[i] / 2 - from[i]) / (size[i] * now)));
   }
 
   function zoomAt(x, y, times) {
@@ -242,21 +259,19 @@ window.imagePanel = function (given) {
   // An eighth of what is seen, to each side.
   function move(across, down) {
     const size = whole();
-    center[0] += across * stage.clientWidth / 8 / (size[0] * zoom);
-    center[1] += down * stage.clientHeight / 8 / (size[1] * zoom);
-    fit();
+    frame(zoom, [
+      center[0] + across * stage.clientWidth / 8 / (size[0] * zoom),
+      center[1] + down * stage.clientHeight / 8 / (size[1] * zoom),
+    ]);
   }
 
-  function seeWhole() {
-    zoom = 1;
-    fit();
-  }
+  const seeWhole = () => { if (shown) frame(1, center); };
 
   $("zoom-in").addEventListener("click", () => zoomInMiddle(1.5));
   $("zoom-out").addEventListener("click", () => zoomInMiddle(1 / 1.5));
   $("whole").addEventListener("click", seeWhole);
   stage.addEventListener("dblclick", (event) => {
-    if (ruler.on) return;
+    if (ruler.on || led) return;
     if (zoom > 1) seeWhole();
     else zoomAt(event.clientX, event.clientY, 2.5);
   });
@@ -448,6 +463,7 @@ window.imagePanel = function (given) {
     $("about-suv").hidden = !("suv" in option.dataset);
     $("no-suv").hidden = !option.dataset.nosuv;
     $("no-suv").textContent = option.dataset.nosuv || "";
+    stage.classList.toggle("leads", "rows" in option.dataset);
     shown = null;
     grey.forget();
     ruler.clear();
@@ -485,6 +501,16 @@ window.imagePanel = function (given) {
     series.value = inside ? number : number + "-all";
     choose();
   });
+
+  // From the whole body to the slice at the height that was clicked.
+  function goInside(event) {
+    const rows = list(series.selectedOptions[0].dataset.rows), part = under(event.clientX, event.clientY);
+    if (!rows.length || !shown || part.some((one) => one < 0 || one > 1)) return;
+    const away = rows.map((row) => Math.abs(row + 0.5 - part[1] * shown.height));
+    series.value = series.value.split("-")[0];
+    led = 1;
+    choose(away.indexOf(Math.min(...away)));
+  }
 
   series.addEventListener("change", () => {
     page.used(self);
@@ -599,6 +625,9 @@ window.imagePanel = function (given) {
     page.used(self);
     stage.setPointerCapture(event.pointerId);
     fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    led = led === 1 ? 2 : 0;
+    const click = event.button === 0 && fingers.size === 1 && !ruler.on;
+    tap = click ? { x: event.clientX, y: event.clientY } : null;
     if (fingers.size === 2) {
       // What the first finger did alone was not wanted.
       if (drag && drag.what === "go") go(drag.from);
@@ -642,6 +671,7 @@ window.imagePanel = function (given) {
     if (!fingers.has(event.pointerId)) return;
     const x = event.clientX, y = event.clientY;
     fingers.set(event.pointerId, { x, y });
+    if (tap && Math.hypot(x - tap.x, y - tap.y) >= 4) tap = null;
     if (!shown && !(drag && drag.what === "go")) return;
     if (pinch && fingers.size === 2) {
       const now = between();
@@ -672,6 +702,8 @@ window.imagePanel = function (given) {
     fingers.delete(event.pointerId);
     drag = pinch = null;
     stage.classList.remove("panning");
+    if (tap && event.type === "pointerup") goInside(event);
+    tap = null;
   };
   stage.addEventListener("pointerup", drop);
   stage.addEventListener("pointercancel", drop);
@@ -682,7 +714,10 @@ window.imagePanel = function (given) {
     if (event.button === 1) event.preventDefault();
   });
 
-  new ResizeObserver(fit).observe(stage);
+  new ResizeObserver(() => {
+    fit();
+    page.seen();
+  }).observe(stage);
 
   const self = {
     suffix, choose, fit, press, cross,
@@ -693,6 +728,20 @@ window.imagePanel = function (given) {
     get barred() { return Boolean(barred); },
     // That of the image on the screen, if it is the one that is wanted.
     get name() { return shown && current; },
+    // The image on the screen, and how it is seen.
+    get image() { return shown; },
+    get zoom() { return zoom; },
+    get center() { return center; },
+    fits, most,
+    // As the other image is, which a person has enlarged or moved.
+    frame(wanted, middle) {
+      if (!shown) return;
+      zoom = wanted;
+      center = middle || center;
+      fit();
+    },
+    // With the greys of the other image.
+    paint(state) { grey.adopt(state); },
     // To where the other image is.
     follow(to) {
       if (!count) return;

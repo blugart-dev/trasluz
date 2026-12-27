@@ -131,7 +131,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
    tools and the keys. */
 #together { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: .95rem; }
 #together p { flex: 1 1 100%; }
-#together #pairing { flex: 1 1 16rem; color: var(--muted); }
+#together :is(#pairing, #sizes, #greys) { flex: 1 1 16rem; color: var(--muted); }
+#together #sizes.apart { color: var(--warn); font-weight: 600; }
 #doubt, #far, #refused { color: var(--warn); font-weight: 600; }
 /* It comes and goes while the slices go by, and the images must not jump. */
 #far { min-height: 1.4em; }
@@ -155,6 +156,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   touch-action: none;
 }
 #whose:not(.alone) + #stage { border-radius: 0 0 8px 8px; }
+#stage.leads { cursor: pointer; }
 #stage.zoomed { cursor: grab; }
 #stage.panning { cursor: grabbing; }
 #stage.measuring { cursor: crosshair; }
@@ -181,8 +183,11 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #readings p:only-child { font-size: 1.2rem; }
 #readings p:only-child::before { content: none; }
 /* Over any image, light or dark. */
-.side, #value, #position, #plane { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
-.side:empty, #value:empty, #position:empty, #plane:empty { display: none; }
+.side, #value, #position, #plane, #shade { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
+.side:empty, #value:empty, #position:empty, #plane:empty, #shade:empty { display: none; }
+/* Next to another image, which may have other greys. */
+#shade { left: 4px; top: 4px; font-size: .9rem; font-variant-numeric: tabular-nums; }
+#frame:not(.two) #shade { display: none; }
 #plane { left: 4px; top: 4px; font-size: .9rem; }
 .planes #stage { cursor: crosshair; }
 #side-left { left: 4px; }
@@ -190,7 +195,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #side-top { top: 4px; }
 #side-bottom { bottom: 4px; }
 /* What is said there does not cover them. */
-#stage:has(.hint:not([hidden])) :is(#side-top, #plane, #scale) { top: 3.4rem; }
+#stage:has(.hint:not([hidden])) :is(#side-top, #plane, #scale, #shade) { top: 3.4rem; }
 #stage:has(#gap:not([hidden])) :is(#side-bottom, #value, #position) { bottom: 3.4rem; }
 #value { left: 4px; bottom: 4px; font-variant-numeric: tabular-nums; white-space: pre; }
 /* What each colour of the PET is worth, as it is drawn by `fusion.js`. */
@@ -270,6 +275,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 /* One above the other, both in sight. */
 @media not all and (min-width: 34rem) and (min-aspect-ratio: 1/1) {
   :is(.two, .planes) #screens #screen #stage { flex-basis: 28vh; flex-basis: 28dvh; min-height: 150px; }
+  .large-b #screens #screen #stage-b, .large-c #screens #screen #stage-c { flex-basis: 48vh; flex-basis: 48dvh; }
 }
 
 /* On a window wider than tall, the image goes on the left with all the height,
@@ -294,9 +300,10 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   .full #screens { height: calc(100vh - 16px); height: calc(100dvh - 16px); }
   .two #screens { display: grid; grid-template: auto minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
   #together { grid-column: 1 / -1; }
-  /* The slices with all the height, and the other two next to them. */
+  /* One with all the height, the slices or the one that is wanted, and the other
+     two next to it. */
   .planes #screens { display: grid; grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-  .planes [id="screen"] { grid-row: 1 / 3; }
+  .planes:not(.large-b, .large-c) [id="screen"], .large-b [id="screen-b"], .large-c [id="screen-c"] { grid-area: 1 / 1 / 3 / 2; }
   #screen { flex: 1 1 0; min-height: 0; }
   #stage { flex: 1 1 0; min-height: 0; }
   #verdict { grid-area: 1 / 2; }

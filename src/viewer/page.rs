@@ -115,12 +115,18 @@ pub(super) fn html(
         ("unpair", viewer.unpair),
         ("never", viewer.cannot_link),
         ("far", viewer.no_slice_there),
+        ("samesize", viewer.sizes_same),
+        ("larger", viewer.first_is_larger),
+        ("smaller", viewer.second_is_larger),
+        ("nosize", viewer.sizes_unknown),
+        ("greys", viewer.greys_differ),
+        ("nounit", viewer.no_unit),
     ]
     .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))
     .concat();
     let scripts = [
         "alive", "cine", "grey", "roi", "measures", "ruler", "loader", "panel", "planes", "link",
-        "cross", "fusion", "saver", "viewer",
+        "match", "cross", "fusion", "saver", "viewer",
     ]
     .map(|name| format!("<script src=\"{name}.js\" defer></script>\n"))
     .concat();
@@ -150,6 +156,10 @@ pub(super) fn html(
 <p id=\"far\" role=\"status\" hidden></p>
 <p id=\"pairing\" role=\"status\"></p>
 <button type=\"button\" id=\"link\" aria-pressed=\"false\" hidden></button>
+<p id=\"sizes\" hidden></p>
+<button type=\"button\" id=\"same-size\" aria-pressed=\"true\" hidden>{same_size}</button>
+<p id=\"greys\" hidden></p>
+<button type=\"button\" id=\"same-grey\" aria-pressed=\"false\" hidden>{same_grey}</button>
 </div>
 {screen}
 {other_screen}
@@ -175,6 +185,8 @@ pub(super) fn html(
         closed = esc(viewer.closed),
         verdict = verdict(report, lang),
         doubt = esc(viewer.maybe_other_person),
+        same_size = esc(viewer.same_size),
+        same_grey = esc(viewer.same_grey),
         choice = first.choice,
         other_choice = second.choice,
         notes = first.notes,
@@ -210,6 +222,7 @@ mod tests {
             include_str!("measures.js"),
             include_str!("roi.js"),
             include_str!("link.js"),
+            include_str!("match.js"),
             include_str!("cross.js"),
             include_str!("fusion.js"),
             include_str!("saver.js")

@@ -305,15 +305,18 @@ impl List<'_> {
             self.over(group, one),
             esc(&name)
         );
-        if album.overall.is_some() {
+        if let Some(overall) = &album.overall {
             let texts = &lang.texts().viewer;
             let views = attribute(
                 "views",
                 vec![texts.from_front.into(), texts.from_side.into()],
             );
+            // To go from a height of it to its slice.
+            let rows = overall.rows.iter().map(|&row| row.into()).collect();
+            let rows = attribute("rows", rows);
             let _ = write!(
                 self.out,
-                "<option value=\"{number}-all\" data-count=\"2\"{views}{marks}{about} data-whose=\"{whose}\">{}</option>",
+                "<option value=\"{number}-all\" data-count=\"2\"{views}{rows}{marks}{about} data-whose=\"{whose}\">{}</option>",
                 esc(&format!("{short} · {}", texts.overall))
             );
         }

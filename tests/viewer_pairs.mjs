@@ -46,6 +46,15 @@ const crossing = (page) => {
     return i % 2 ? (one + around.top - box.top) / box.height : (one + around.left - box.left) / box.width;
   });
 };
+// Of the screen, for each pixel.
+async function mm(page) {
+  const { width, col } = await page.image();
+  return width * col / page.box.width;
+}
+async function same(page, second) {
+  const [one, other] = [await mm(page), await mm(second)];
+  assert(Math.abs(one / other - 1) < 1e-6, `${one} mm in one and ${other} in the other`);
+}
 const near = (a, b) => assert(a && a.every((one, i) => Math.abs(one - b[i]) < 1e-6), `${a} and not ${b}`);
 
 const checks = {
@@ -233,6 +242,7 @@ const checks = {
     assert.deepEqual([page.at, second.at], [a + 1, b + 2]);
     await page.settle();
     // Each one with its window, its zoom and its measurements.
+    page.click("same-size");
     second.click("invert");
     second.key("+");
     assert(second.zoom > 1.4 && Math.abs(page.zoom - 1) < 1e-9);
@@ -243,6 +253,176 @@ const checks = {
     // Leaving two, the one that stays has them.
     page.click("compare-b");
     assert.deepEqual(tools(), [true, false, false]);
+  },
+
+  // What is larger in one because of its field looks as if it had grown.
+  async "a millimetre is as long in both"() {
+    const [page, second] = await open("Axial", "Doble");
+    const said = () => page.$("sizes").textContent;
+    await same(page, second);
+    near([page.zoom, second.zoom], [0.5, 1]);
+    assert(said().startsWith("Las dos a la misma escala"), said());
+    assert.equal(page.$("same-size").attributes["aria-pressed"], "true");
+    // Whoever is enlarged, the other one too, and by the same steps.
+    const before = await mm(second);
+    for (const [who, what] of [[second, () => second.key("+", second.stage)], [page, () => page.wheel(-100, { ctrlKey: true })],
+      [second, () => second.stage.fire("dblclick", second.middle)], [page, () => page.click("zoom-in")]]) {
+      who.stage.fire("pointerdown", who.middle);
+      who.stage.fire("pointerup", who.middle);
+      what();
+      await same(page, second);
+      assert.equal(page.$("zoom").textContent, second.$("zoom").textContent);
+      page.tidy(); second.tidy();
+    }
+    page.click("whole");
+    near([await mm(second)], [before]);
+    // As far as the one that needs the most.
+    for (let i = 0; i < 12; i++) page.click("zoom-in");
+    await same(page, second);
+    assert(page.off("zoom-in") && second.off("zoom-in"));
+    // Another series is as the one that stays, and so are other sizes of the window.
+    page.click("whole");
+    page.click("zoom-in");
+    await second.choose(option(page, "Fino"));
+    await same(page, second);
+    near([page.zoom, second.zoom], [1.5, 1.5]);
+    page.resized();
+    await same(page, second);
+    // Alone if that is wanted, and it is said how much they differ.
+    page.click("whole");
+    await second.choose(option(page, "Doble"));
+    page.click("same-size");
+    near([page.zoom, second.zoom], [1, 1]);
+    assert.equal(page.$("same-size").attributes["aria-pressed"], "false");
+    assert(said().includes("la primera imagen está") && said().includes("×2 "), said());
+    assert(page.$("sizes").classList.has("apart"));
+    second.click("zoom-in"); second.click("zoom-in"); second.click("zoom-in");
+    near([page.zoom], [1]);
+    assert(said().includes("la segunda imagen está") && said().includes("×1,69 "), said());
+    page.click("same-size");
+    await same(page, second);
+    assert(!page.$("sizes").classList.has("apart"));
+    // Back to one it is as large as it fits.
+    page.click("compare");
+    await page.settle();
+    page.key("0");
+    near([page.zoom], [1]);
+  },
+
+  async "with a size that is not known it is said"() {
+    const [page, second] = await open("Axial", "Eco");
+    near([page.zoom, second.zoom], [1, 1]);
+    assert(page.$("sizes").textContent.startsWith("No se pueden poner a la misma escala"));
+    assert(page.$("same-size").hidden);
+    page.key("+", page.stage);
+    near([Math.min(page.zoom, second.zoom)], [1]);
+    await second.choose(option(page, "Doble"));
+    assert(!page.$("same-size").hidden);
+    await same(page, second);
+  },
+
+  // Enlarged, the same point of the body is in the middle of both, if they are
+  // told from one; if not, they move as many mm.
+  async "what is enlarged is the same place"() {
+    const middle = (page, [x, y], [wide, high]) => {
+      const [across, down] = page.under(page.middle);
+      return [x + across * wide, y + down * high];
+    };
+    const axial = (page) => middle(page, [-10.25, -15.4], [25, 32]);
+    const wide = (page) => middle(page, [-20.5, -35.8], [50, 64]);
+    const [page, second] = await open("Axial", "Campo");
+    const at = page.over([0.6, 0.45]);
+    page.wheel(-100, { ctrlKey: true, ...at }); page.wheel(-100, { ctrlKey: true, ...at });
+    page.wheel(-100, { ctrlKey: true, ...at }); page.wheel(-100, { ctrlKey: true, ...at });
+    page.wheel(-100, { ctrlKey: true, ...at });
+    near(axial(page), wide(second));
+    page.drag(page.middle, { clientX: page.middle.clientX - 30, clientY: page.middle.clientY + 20 });
+    near(axial(page), wide(second));
+    second.stage.fire("pointerdown", second.middle);
+    second.stage.fire("pointerup", second.middle);
+    page.key("ArrowDown", page.root, { shiftKey: true });
+    near(axial(page), wide(second));
+    // The one that comes later goes there too, however late it is known where.
+    await second.choose(option(page, "Fino"));
+    await second.choose(option(page, "Campo"));
+    near(axial(page), wide(second));
+    // Of two studies nobody knows it: the same way from where each one was.
+    {
+      const [page, second] = await open("Axial", "Doble");
+      const other = (page) => middle(page, [-30.5, -30.8], [50, 64]);
+      for (let i = 0; i < 6; i++) page.click("zoom-in");
+      const before = [axial(page), other(second)];
+      page.drag(page.middle, { clientX: page.middle.clientX - 12, clientY: page.middle.clientY + 9 });
+      const moved = [axial(page), other(second)].map((now, i) => now.map((one, side) => one - before[i][side]));
+      assert(Math.abs(moved[0][0]) > 0.1 && Math.abs(moved[0][1]) > 0.1, moved.join());
+      near(moved[0], moved[1]);
+      // What a person has put apart by hand stays so.
+      page.click("same-size");
+      second.drag(second.middle, { clientX: second.middle.clientX - 25, clientY: second.middle.clientY });
+      const apart = other(second)[0] - axial(page)[0];
+      page.click("same-size");
+      near([other(second)[0] - axial(page)[0]], [apart]);
+    }
+    // In another direction each one stays where it is.
+    {
+      const [page, second] = await open("Axial", "Coronal");
+      for (let i = 0; i < 4; i++) page.click("zoom-in");
+      const { box } = second;
+      page.drag(page.middle, { clientX: page.middle.clientX - 30, clientY: page.middle.clientY + 20 });
+      assert.deepEqual(second.box, box);
+      await same(page, second);
+    }
+  },
+
+  async "the greys go together if it is wanted, and if they are of the same"() {
+    const [page, second] = await open("Axial", "Doble");
+    const type = (page, id, value) => { page.$(id).value = value; page.$(id).fire("change"); };
+    const greys = (page) => ["width", "level"].map((id) => Number(page.$(id).value));
+    const button = page.$("same-grey");
+    assert(!button.hidden && button.attributes["aria-pressed"] === "false" && page.$("greys").hidden);
+    type(second, "width", 400); type(second, "level", 40);
+    assert.notDeepEqual(greys(page), [400, 40]);
+    // Each one says its own on its image.
+    assert.equal(second.$("shade").textContent, "Ancho 400 · Nivel 40 HU");
+    assert.notEqual(page.$("shade").textContent, second.$("shade").textContent);
+    page.click("same-grey");
+    await page.settle();
+    assert.equal(button.attributes["aria-pressed"], "true");
+    assert.deepEqual([greys(page), greys(second)], [[400, 40], [400, 40]], "that of the one in use");
+    assert.equal(page.$("shade").textContent, second.$("shade").textContent);
+    await page.check({ low: -160, high: 240 });
+    // Any way to change it, from any of them.
+    page.drag(page.middle, { clientX: page.middle.clientX + 60, clientY: page.middle.clientY - 30 }, { button: 2 });
+    await page.settle();
+    assert.notDeepEqual(greys(page), [400, 40]);
+    assert.deepEqual(greys(second), greys(page));
+    second.$("windows").children[1].fire("click");
+    await page.settle();
+    assert.deepEqual(greys(page), [1500, -600]);
+    page.key("ArrowDown");
+    await page.settle();
+    assert.deepEqual([greys(page), greys(second)], [[1500, -600], [1500, -600]]);
+    // Another series too; and one that is not in the same unit, never.
+    await second.choose(option(page, "Fino"));
+    assert.deepEqual(greys(second), [1500, -600]);
+    await second.choose(option(page, "Resonancia"));
+    assert(button.hidden && !page.$("greys").hidden);
+    assert(page.$("greys").textContent.includes("HU / sin unidad"), page.$("greys").textContent);
+    assert.notDeepEqual(greys(second), [1500, -600]);
+    type(second, "width", 77);
+    assert.deepEqual(greys(page), [1500, -600]);
+    // A series is comparable with itself, whatever it is in.
+    await page.choose(option(page, "Resonancia"));
+    assert(!button.hidden && page.$("greys").hidden);
+    // Colours have none.
+    await second.choose(option(page, "Eco"));
+    assert(button.hidden && page.$("greys").hidden);
+    assert.equal(second.$("shade").textContent, "");
+    await page.choose(option(page, "Axial"));
+    await second.choose(option(page, "Doble"));
+    page.click("same-grey");
+    type(page, "width", 333);
+    assert.notEqual(greys(second)[0], 333);
   },
 
   async "the same image on both sides has the same measurements"() {
