@@ -64,6 +64,11 @@ with `0.`, anything may change from one to the next.
 - What is seen of an image can be saved as a PNG, with its measurements, its window and "Not
   for diagnosis". It does not say whose it is, unless a person asks for the description and
   the date.
+- `trasluz nifti` saves a series as a NIfTI-1 file, with the values of the files and the
+  place of each voxel in the patient. It refuses one with missing slices, as that file could
+  not tell it.
+- `trasluz tags` lists the elements of a DICOM file. What may say who the patient is, or is
+  not known, is covered unless asked for with `--show-free-text`.
 
 ## 0.1.0-beta.3
 

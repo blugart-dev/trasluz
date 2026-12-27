@@ -42,6 +42,8 @@ into focused modules.
     large ones wait for each other.
   - `api.rs` implements the public parse/read entry points and best-effort UID
     extraction.
+  - `dump.rs` goes through all the elements of a file, one after another, for
+    `trasluz tags`.
   - `charset.rs` reads names and descriptions in the character set that the
     file declares.
   - `repair.rs` lets the study doctor read files that do not follow the
@@ -109,6 +111,8 @@ into focused modules.
 - `src/render/pipeline.rs` provides the public and capped render entry points
   and samples displayed values for automatic windowing.
 - `src/render/png.rs` encodes deterministic 8-bit grayscale or RGB PNG bytes.
+- `src/nifti.rs` writes a volume as a NIfTI-1 file: its matrix, its quaternion and its
+  values.
 
 ### CLI and MCP
 
@@ -117,6 +121,8 @@ into focused modules.
   has the choice of language, the help and errors in words.
 - `src/cli/batch.rs` checks several copies, and writes a line of JSON and a row of a table
   for each one.
+- `src/cli/tags.rs` lists the elements of a file, and covers what may say who the patient
+  is. `src/cli/tags/names.rs` has the names of the elements, and which may be seen.
 - `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
   paths, double click), and decides where the report goes. `src/cli/tone.rs` has
   the colours of the console, and takes out what a copy could order to it.

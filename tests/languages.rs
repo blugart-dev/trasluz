@@ -253,7 +253,8 @@ fn the_name_and_the_caveat_are_always_in_sight() {
             assert!(text.contains(caveat), "{lang}: {text}");
         }
         for command in [
-            "series", "slice", "mip", "probe", "doctor", "mcp", "--window", "--voxel", "--lang",
+            "series", "slice", "mip", "probe", "nifti", "tags", "doctor", "mcp", "--window",
+            "--voxel", "--lang",
         ] {
             assert!(help.contains(command), "{lang}: {command} in {help}");
         }

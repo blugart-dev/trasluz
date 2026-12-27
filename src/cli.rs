@@ -1,7 +1,7 @@
 //! Command-line argument parsing and command execution.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::doctor::{DoctorOptions, Status, diagnose_path};
 use crate::error::Error;
 use crate::i18n::Language;
+use crate::nifti::{Nifti, Unfit};
 use crate::render::{
     RenderedImage, render_mip, render_slice, slice_required_native_slices, write_png,
 };
@@ -21,6 +22,7 @@ mod batch;
 mod doctor;
 mod messages;
 mod options;
+mod tags;
 mod tone;
 
 use messages::{explain, help, said, take_language, with_help};
@@ -210,6 +212,42 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     write_json(&json)
 }
 
+fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+    let series_uid = options.text("series")?;
+    let out = PathBuf::from(options.required("out")?);
+    options.finish()?;
+    let texts = &lang.texts().cli;
+    let is_nii = |name: &OsStr| {
+        name.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".nii")
+    };
+    if !out.file_name().is_some_and(is_nii) {
+        return Err(said(texts.nifti_name.to_string()));
+    }
+    let unfit = |why: Unfit| {
+        let sentence = match why {
+            Unfit::NoVolume => texts.nifti_no_volume,
+            Unfit::Uneven => texts.nifti_uneven,
+            Unfit::TooLarge => texts.nifti_too_large,
+        };
+        said(sentence.to_string())
+    };
+    let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
+    Nifti::check(&selected.volume).map_err(unfit)?;
+    let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
+    selected.load_native_slices(&all_slices)?;
+    let nifti = Nifti::new(&selected.volume).map_err(unfit)?;
+    write_warnings(lang, &selected.volume.warnings)?;
+    nifti.save(&out).map_err(|error| match error {
+        Error::Path { .. } => said((texts.cannot_write)(&out.display().to_string())),
+        other => other,
+    })?;
+    let json = serde_json::to_string(&nifti.summary())
+        .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
+    write_json(&json)
+}
+
 /// The largest side of an image that the server accepts.
 const MAX_MCP_IMAGE_SIZE: usize = 16_384;
 
@@ -285,7 +323,7 @@ fn needs_a_folder(args: &[OsString], lang: Language) -> Error {
 fn is_command(text: &str) -> bool {
     matches!(
         text,
-        "series" | "slice" | "mip" | "probe" | "doctor" | "mcp" | "help"
+        "series" | "slice" | "mip" | "probe" | "nifti" | "tags" | "doctor" | "mcp" | "help"
     )
 }
 
@@ -305,6 +343,8 @@ fn run_command(args: &[OsString], lang: Language) -> Result<u8, Error> {
         "slice" => with_folder(command_slice),
         "mip" => with_folder(command_mip),
         "probe" => with_folder(command_probe),
+        "nifti" => with_folder(command_nifti),
+        "tags" => tags::command(&args[1..], lang).map(|()| 0),
         "doctor" => doctor::command(&args[1..], lang),
         "help" | "--help" | "-h" => write_stdout_line(&help(lang)).map(|()| 0),
         "--version" | "-V" => {

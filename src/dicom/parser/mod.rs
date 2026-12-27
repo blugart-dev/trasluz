@@ -6,6 +6,7 @@ mod cost;
 mod decode;
 mod details;
 mod dicomdir;
+mod dump;
 mod elements;
 mod functional_groups;
 mod layout;
@@ -27,9 +28,10 @@ pub(crate) use api::{
     read_frames,
 };
 pub use api::{parse_dicom, parse_dicom_with_memory_limit, read_dicom};
-pub(crate) use charset::is_unknown_character;
+pub(crate) use charset::{CharacterSet, is_unknown_character};
 pub(crate) use details::{Details, Region};
 pub(crate) use dicomdir::parse_dicomdir;
+pub(crate) use dump::{Content, Element, walk};
 pub(crate) use layout::{StoredPixels, stored_pixels};
 pub(crate) use metadata::digest_of;
 pub(crate) use primitives::{configured_decode_memory_budget, pack_raw_sample};

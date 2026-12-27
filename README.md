@@ -14,7 +14,8 @@ groups, Siemens mosaic unpacking, and multi-volume splitting), CPU
 axial/coronal/sagittal reslicing and MIP, window/level display, voxel probing,
 deterministic 8-bit grayscale/RGB PNG output, color image viewing (RGB, YBR,
 PALETTE COLOR), a study health check (`trasluz doctor`) for folders, DICOMDIR
-media and ZIP copies, and a read-only MCP stdio server. It is both a library
+media and ZIP copies, a list of the elements of a file, NIfTI-1 export, and a
+read-only MCP stdio server. It is both a library
 crate (`trasluz`) and a command-line binary (`trasluz`).
 
 No DICOM or imaging crates are used. The only dependencies are `png`, `serde`,
@@ -273,6 +274,8 @@ trasluz series <dir>
 trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
+trasluz nifti <dir> --series UID --out f.nii
+trasluz tags <file> [--show-free-text]
 trasluz <folder, disc or ZIP>
 trasluz doctor <folder, disc or ZIP> [--out report.html] [--json-out report.json] [--show-free-text]
 trasluz mcp <root-dir> [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]
@@ -283,8 +286,9 @@ All accept `--lang en|es|fr|de|pt|it` ([languages](#languages)).
 
 Flags may be given in any order after `<dir>`, as `--flag value` or
 `--flag=value`. Missing, duplicate, unknown, or invalid options are errors.
-What could not be done exits with 1, a diagnostic on stderr and no partial JSON or
-PNG. `slice`/`mip` do not create missing parent directories for `--out`.
+What could not be done exits with 1, a diagnostic on stderr and no partial JSON, PNG or
+NIfTI. `slice`, `mip` and `nifti` do not create missing parent directories for `--out`,
+and replace a file that is there.
 
 | Exit code | |
 | --- | --- |
@@ -299,7 +303,7 @@ With several copies it is the worst one (see `doctor`). With 2 to 5 the JSON and
 report are written as always. Dropping a copy on the
 program ends with 0 whatever it has: it is for people.
 
-`series`, `slice`, `mip` and `probe` read folders. A ZIP has to be unpacked first,
+`series`, `slice`, `mip`, `probe` and `nifti` read folders. A ZIP has to be unpacked first,
 or checked whole with `doctor`.
 
 ### `trasluz series <dir>`
@@ -425,6 +429,56 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   geometry; geometry-less color series are never presented as measurable
   volumes. MIP, region statistics, volume extrema, line profiles, and scalar
   probing are refused for color images with a clear gray-only reason.
+
+### `trasluz nifti ...`
+
+Saves a grayscale series as one NIfTI-1 file (`.nii`, without compression) for the
+programs of neuroimaging, and writes to stdout what it has: `size`, `spacing_mm`,
+`datatype`, `scl_slope`, `scl_inter`, `affine`, `straight` and `largest_error_mm`.
+
+- **Place.** The voxels are in the order of `probe` (column, row, slice) and `affine`
+  takes them to millimetres towards the right, the front and the head, as NIfTI wants.
+  DICOM, and `probe`, count towards the left and the back: x and y have the other sign.
+- **Values.** The stored ones, with the `RescaleSlope` and `RescaleIntercept` of the
+  files as the scale. If each slice has its own, as in many PET, they are worked out as
+  `float32`. So a CT is in HU and a PET in Bq/ml or counts, not in SUV.
+- With a tilted scanner the matrix (`sform`) leans as the slices do, and there is no
+  quaternion (`qform_code` 0), which cannot say it: `"straight":false`. **Programs that
+  only take right angles would refuse it or, worse, straighten it.**
+- NIfTI has one distance for all slices. If one is missing, or is more than 5 % of a step
+  from its place, the series is refused: nothing is made up to fill it.
+  `largest_error_mm` is how far the worst one is from where the matrix puts it.
+- One volume for each file: each moment, echo or direction of diffusion is a series of
+  its own in `trasluz series`. There are no `.bval` and `.bvec`, nor `.nii.gz`.
+- The file has nothing of the patient in its header. **But from a scan of a head the face
+  can be rebuilt**, and a name written in the pixels stays there.
+- The places and values have been compared with a reader written apart, not with those of
+  dcm2niix, which turns the rows the other way: the same point has another index there.
+
+### `trasluz tags <file>`
+
+Lists the elements of one DICOM file, compressed or not, in their order, with those of its
+sequences further in:
+
+```text
+(0008,0060) CS Modality: CT
+(0008,1140) SQ ReferencedImageSequence:
+  1.
+    (0008,1155) UI ReferencedSOPInstanceUID: <covered>
+(0010,0010) PN PatientName: <covered>
+(0028,0010) US Rows: 512
+(7FE0,0010) OW PixelData: <524288 bytes>
+```
+
+- What may say who, when or where is `<covered>`, and so is **all that is not known not to**:
+  private elements, those that the program has no name for, free text, dates, UIDs that
+  are not of the standard, and a value that does not look as its kind should. How many
+  there are goes to stderr.
+- `--show-free-text` shows all of it, **with the name of the patient**, unlike in `doctor`.
+- Of binary values, only their size. Long texts and lists are cut, with their length.
+- Of a damaged file, what is before the damage, and exit code 1.
+- It says what is there, and not whether it follows the standard: that is for a validator.
+  It does not take the patient out of a file.
 
 ### `trasluz doctor <folder, disc or ZIP>...`
 

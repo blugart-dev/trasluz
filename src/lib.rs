@@ -10,6 +10,7 @@ pub mod error;
 pub mod i18n;
 mod limits;
 pub mod mcp;
+mod nifti;
 pub mod render;
 pub mod viewer;
 pub mod volume;

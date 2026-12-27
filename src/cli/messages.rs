@@ -65,6 +65,7 @@ pub(super) fn help(lang: Language) -> String {
     let texts = &lang.texts().help;
     let copy = format!("<{}>", texts.copy);
     let folder = format!("<{}>", texts.folder);
+    let one_file = format!("<{}>", texts.file);
     let file = lang.texts().console.report_file;
     let usage = lang.labelled(texts.usage, "");
     let mut out = format!("{}\n\n{}\n", heading(lang.texts()), usage.trim_end());
@@ -99,6 +100,11 @@ pub(super) fn help(lang: Language) -> String {
             format!("probe {folder} --series UID --voxel x,y,z"),
             texts.probe,
         ),
+        (
+            format!("nifti {folder} --series UID --out f.nii"),
+            texts.nifti,
+        ),
+        (format!("tags {one_file} [--show-free-text]"), texts.tags),
         (
             format!(
                 "mcp {folder} [--max-size N] [--max-volume-mb N] [--max-cache-mb N] [--show-free-text]"

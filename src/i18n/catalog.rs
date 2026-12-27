@@ -700,6 +700,8 @@ pub(crate) struct Cli {
     pub(crate) needs_a_folder: With1,
     /// The same, when it was given a file.
     pub(crate) only_folders: With1,
+    /// With the name of the command.
+    pub(crate) needs_a_file: With1,
     /// The option, or the variable, and what it was given.
     pub(crate) whole_number: With2,
     pub(crate) positive_number: With2,
@@ -709,6 +711,11 @@ pub(crate) struct Cli {
     pub(crate) bad_plane: With1,
     pub(crate) bad_window: With1,
     pub(crate) no_color_mip: Text,
+    pub(crate) nifti_name: Text,
+    pub(crate) nifti_no_volume: Text,
+    /// The file has one distance for all of them.
+    pub(crate) nifti_uneven: Text,
+    pub(crate) nifti_too_large: Text,
     /// The point asked for and the size of the series.
     pub(crate) outside: With2,
     /// The number asked for and the last one.
@@ -724,6 +731,8 @@ pub(crate) struct Cli {
     /// Any other error, in English.
     pub(crate) technical: With1,
     pub(crate) warning: Text,
+    /// After the elements of a file: how many have their value covered.
+    pub(crate) covered: With1,
 }
 
 /// The page shown by `trasluz help`.
@@ -740,6 +749,10 @@ pub(crate) struct Help {
     pub(crate) slice: Text,
     pub(crate) mip: Text,
     pub(crate) probe: Text,
+    /// Stands for one DICOM file.
+    pub(crate) file: Text,
+    pub(crate) nifti: Text,
+    pub(crate) tags: Text,
     pub(crate) mcp: Text,
     pub(crate) lang: Text,
     /// Before the list of them.

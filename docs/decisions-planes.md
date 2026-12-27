@@ -1,4 +1,4 @@
-# Decisions: planes, fusion and what leaves the viewer
+# Decisions: planes, fusion and what leaves the program
 
 The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewer).
 
@@ -104,3 +104,50 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
   breathing are part of the picture: once sent, there is no page around it to say so.
 - Not done: DICOM objects (SR, GSPS, secondary capture). They would go into an archive as
   if a device had made them, and would have to say whose they are.
+
+## NIfTI
+
+- **The signs are the risk**: with one wrong, left and right are swapped and the image
+  looks as good as before. The voxels are not moved nor turned (`nifti.rs`); only the
+  first two rows of the matrix change their sign, from left and back to right and front.
+  The tests put a point in the patient and look for it in the file, in six ways of lying.
+- dcm2niix turns the rows, so that they go from the feet or the back up. Both files are
+  right, as each one has its matrix. To do the same would be one more place to go wrong,
+  and the index of a voxel would not be that of `probe`.
+- The matrix has the real step from one slice to the next, from the first to the last one.
+  With a tilted scanner it leans, and the voxels stay as they are: to straighten them would
+  be to make values up. The quaternion is only written if the three axes are at right
+  angles, as what it says would be another place.
+- The quaternion has three of its four numbers, with 7 digits. In half a turn, which is the
+  usual way of lying in a scanner seen from NIfTI, the other one comes out as up to 0.0005
+  and not 0: up to some 0.1 mm at the far end of a body. That is of the format. The matrix
+  does not have it.
+- **A missing slice is a refusal** and not a warning. The file would be read without the
+  warning, by a program that takes all slices as even. The limit is 5 % of a step, as for
+  uneven spacing in `doctor`.
+- The stored values and one scale if that is enough, as nothing is lost; if not, `float32`,
+  which has all the digits that 16 bits can give.
+- Not SUV: it depends on what somebody typed (weight, dose), and the file has no place to
+  say how it was worked out.
+- The description says the program and nothing else. Not the date, the series nor the
+  place, that a person would not look for there.
+- Not done: `.nii.gz` (it would need to compress), several volumes in a file, the gradients
+  of diffusion, segmentations.
+
+## The elements of a file
+
+- **What is not known is covered.** `names.rs` says of each element whether it may be seen;
+  one that is not there may not. A list of what to hide would let through the first element
+  that nobody thought of.
+- That an element may be seen is not enough: its value has to be as its kind says. Somebody
+  may write a name in a field that is for a code. Of the body parts and the makers of the
+  machine, only those of a list.
+- UIDs may have a number of the patient or the time inside, so only those of the standard
+  (`1.2.840.10008`) are seen.
+- `--show-free-text` shows all, with the name. In `doctor` the same option does not, as a
+  report has no use for it; who looks at the elements of a file may be looking for that.
+- It reads by itself (`dump.rs`) and not through the parser, which stops at what it does not
+  need: what a damaged file has before the damage is what one wants to see.
+- A value may have orders for the terminal in it: they are taken out, as in `doctor`.
+- Not done: to say whether a file follows the standard, and to take the patient out of it.
+  Both need to be complete to be of use, and there are tools for that.
