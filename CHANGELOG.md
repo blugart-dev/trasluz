@@ -3,6 +3,29 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## 0.1.0-beta.5
+
+- **Images of two people are never put together as a volume.** With the same series UID in
+  their files, `series`, `slice`, `mip`, `probe`, `nifti` and the MCP server made one of
+  the two, without a word and with exit code 0; `doctor` and the viewer did not. Now that
+  series is refused and the reason is in `skipped`. If whose they are is in doubt, there
+  is a warning that says which data differ, and not what they are. **NIfTI files made
+  with an earlier version from a folder with more than one person should be made again.**
+- A series with slices of two studies, or with two points of reference
+  (`FrameOfReferenceUID`), has a warning in all the commands and in the MCP server, and
+  not only in `doctor`.
+- The viewer does not write a small value as "0": in a map of diffusion in mm²/s or of
+  perfusion, the mean, the deviation and the value under the pointer have their first three
+  figures. HU and SUV are as they were.
+- With a PET over a CT, the page says where there is no PET, and whether a slice of it is
+  missing or it does not get that far: before, it looked as if nothing was taken up there.
+  If only a part of the image is without it, that part has blue stripes. It is so in the
+  three planes and in the view that is saved.
+- `tags` covers some names of people that are also of a scanner or of a filter, such as
+  Galan or Ko. The model `Galan 3T` is covered with them.
+- `tags` reads a deflated file in pieces: one of 3 MB made it take 2 GB, and now 8 MB. A
+  value over 1 MB is only counted, and what comes before any damage is listed.
+
 ## 0.1.0-beta.4
 
 - The exit code of `doctor` says its verdict: 0 for `ok` and `notice`, 2 `problem`, 3
