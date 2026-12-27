@@ -55,6 +55,9 @@ with `0.`, anything may change from one to the next.
   slice of one goes through the other. Two different people are not shown side by side,
   and when that is not certain the page says so.
 - While measuring, dragging no longer changes the image, also if it cannot be measured.
+- Three planes in the viewer: the slices of a series and two cuts across them, with a cross
+  that is the same point in the three. Every value is one of the files, nothing is made up
+  between slices, and where one is missing there are stripes.
 
 ## 0.1.0-beta.3
 

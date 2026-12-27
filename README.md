@@ -191,6 +191,17 @@ medical device, and the images it shows are not enough for a diagnosis.**
     over the other, and does not adjust for a patient who breathed, turned or grew.
   - Between slices in different directions, of the same study and point, a dashed line
     shows where the one of the other image goes through.
+- **Three planes** of one series, for the slices of CT, MR, PET and nuclear medicine: its
+  slices and two cuts across them, axial, coronal and sagittal. Clicking or dragging on
+  any of them takes the cross to a point, and the other two go there. Window, value under
+  the pointer, measurements and areas work in all of them.
+  - Nothing is made up between two slices: each row of a cut is a slice of the files, and
+    the distance between them is always written on it. A detail or a measurement across
+    the slices is no finer than that.
+  - Where a slice is missing there is a band of stripes. If more than one in ten is
+    missing, or they are not at even distances, there are no three planes.
+  - The whole series is in memory meanwhile: about 70 MB for 133 slices of 512 x 512, and
+    500 MB for 1000.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -876,8 +887,8 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   slices, and missing leading/trailing slices are undetectable. Siemens mosaic
   geometry must come from top-level DICOM/CSA fields as above; CSA text
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
-- **Viewer:** series in their own plane: no planes in other directions, nor PET over
-  CT. Two series side by side are never aligned by their content, so those of two dates
+- **Viewer:** three planes along the slices and straight across them, not at any angle,
+  nor curved, nor thick; and no PET over CT. Two series side by side are never aligned by their content, so those of two dates
   are only paired by hand; brightness and zoom are of each one. Measurements cannot be moved, nor
   saved when the tab is closed; areas are of one slice, not of a volume. SUV by body
   weight only. An ultrasound made smaller whose calibrated parts still

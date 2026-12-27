@@ -752,6 +752,8 @@ by topic rather than by chronology.
 
 ## Viewer
 
+Three planes, and what follows from them, are in [decisions-planes.md](decisions-planes.md).
+
 - After a drop, the images; `trasluz doctor` still writes only the report. The
   same report is a page of the viewer with links to each series. The page of the
   images begins with the verdict of the copy and its reasons.

@@ -147,7 +147,8 @@ into focused modules.
     parallel, `files.rs` classifies what is not DICOM, `failures.rs` what does
     not open, `lost.rs` finds parts of images that the copy lost,
     `media_checks.rs` checks the ZIP and the `DICOMDIR`, `numbers.rs` looks for
-    missing image numbers, `places.rs` where each image is in the patient, `identity.rs`
+    missing image numbers, `places.rs` where each image is in the patient, `grid.rs`
+    whether they fill a block that can be cut in other directions, `identity.rs`
     compares patients, `patients.rs` says which of them each series is of,
     `stacks.rs` makes sets of the images of a series and
     `series.rs` describes them. `gaps.rs` finds where images are missing, and
@@ -161,20 +162,24 @@ into focused modules.
   `http.rs` reads requests and writes answers, `token.rs` makes the secret of
   the address, `images.rs` reads one image at a time and prepares it,
   `sides.rs` finds towards where the patient is and where a slice is,
-  `overall.rs` makes the two pictures of a whole PET, and
+  `overall.rs` makes the two pictures of a whole PET, `solid.rs` has whole series in
+  memory and `cuts.rs` cuts them across their slices, and
   `page.rs` writes the page, `parts.rs` what it has for one image, and `choices.rs` its
-  list of series. The second image has the same parts with `-b` at the end of their
-  names, and `parts.rs` makes the style be for both. The scripts and
+  list of series. The second image and the third one have the same parts with `-b` and
+  `-c` at the end of their names, and `parts.rs` makes the style be for all. The scripts and
   `viewer.css` are inside the program. `viewer.js` is the page, `panel.js` one image
   with its series, zoom and pointer, and `loader.js` gets the images. With two,
   `link.js` says if they may be together and how they move, and `planes.js` has where
-  the images are (`p/<series>`, from `places.rs`) and its mathematics. Of a panel are
+  the images are (`p/<series>`, from `places.rs`) and its mathematics. With a series in
+  three planes, `cross.js` takes the images to one point. Of a panel are
   `grey.js` (the window), `ruler.js` (the tools to measure, and the value under the
   pointer) and `cine.js` (which plays clips). `measures.js` keeps the measurements and
   writes what they say, and `roi.js` has their mathematics. `alive.js` tells the
   program that the page is still there. An image is sent as 13 `f64`
   (the last one is the length of what follows), a JSON with its unit, sides,
-  calibrated parts, place and thickness, filled up to 8 bytes, and the samples. The
+  calibrated parts, place and thickness, filled up to 8 bytes, and the samples. A cut is
+  sent in the same way (`i/<series>-cor/<n>`), with the distance between slices and where
+  there is nothing. The
   doctor gives it an
   `Album` per series: the images that open,
   in order, what their files were, whether they can be measured, its unit, its clips and
