@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::doctor::{DoctorOptions, Status, diagnose_path};
 use crate::error::Error;
 use crate::i18n::Language;
-use crate::nifti::{Nifti, Unfit};
+use crate::nifti::{Choices, Nifti, Tilt, Unfit, Values};
 use crate::render::{
     RenderedImage, render_mip, render_slice, slice_required_native_slices, write_png,
 };
@@ -215,6 +215,18 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<()
 fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
     let series_uid = options.text("series")?;
     let out = PathBuf::from(options.required("out")?);
+    let choices = Choices {
+        tilt: options.one_of(
+            "tilt",
+            &[("resample", Tilt::Resample), ("matrix", Tilt::Matrix)],
+        )?,
+        values: options
+            .one_of(
+                "scale",
+                &[("standard", Values::Standard), ("philips", Values::Philips)],
+            )?
+            .unwrap_or_default(),
+    };
     options.finish()?;
     let texts = &lang.texts().cli;
     let is_nii = |name: &OsStr| {
@@ -226,19 +238,20 @@ fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<()
         return Err(said(texts.nifti_name.to_string()));
     }
     let unfit = |why: Unfit| {
-        let sentence = match why {
-            Unfit::NoVolume => texts.nifti_no_volume,
-            Unfit::Uneven => texts.nifti_uneven,
-            Unfit::TooLarge => texts.nifti_too_large,
-        };
-        said(sentence.to_string())
+        said(match why {
+            Unfit::NoVolume => texts.nifti_no_volume.to_string(),
+            Unfit::Uneven => texts.nifti_uneven.to_string(),
+            Unfit::TooLarge => texts.nifti_too_large.to_string(),
+            Unfit::Tilted(degrees) => (texts.nifti_tilted)(&lang.decimal(degrees, 1)),
+            Unfit::NoPhilipsScale => texts.nifti_no_philips_scale.to_string(),
+        })
     };
     let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
-    Nifti::check(&selected.volume).map_err(unfit)?;
+    Nifti::check(&selected.volume, choices).map_err(unfit)?;
     let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
     selected.load_native_slices(&all_slices)?;
-    let nifti = Nifti::new(&selected.volume).map_err(unfit)?;
-    write_warnings(lang, &selected.volume.warnings)?;
+    let nifti = Nifti::new(&selected.volume, choices).map_err(unfit)?;
+    write_warnings(lang, &nifti.warnings())?;
     nifti.save(&out).map_err(|error| match error {
         Error::Path { .. } => said((texts.cannot_write)(&out.display().to_string())),
         other => other,

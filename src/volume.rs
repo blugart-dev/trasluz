@@ -19,6 +19,7 @@ mod directory;
 mod folders;
 mod geometry;
 mod grouping;
+mod philips;
 mod selected;
 
 pub use assemble::assemble_series;
@@ -301,6 +302,10 @@ pub struct Volume {
     pub z_positions_mm: Vec<f64>,
     /// Present when the stack has a linear in-plane shear (gantry tilt).
     pub gantry_tilt: Option<GantryTilt>,
+    /// Of an MR of Philips with its private scale: for each slice, what a stored
+    /// value is multiplied by and what is added then to get the value of the
+    /// maker. `None` in a slice that does not say it without a doubt.
+    pub(crate) philips: Vec<Option<[f64; 2]>>,
     pub data: Vec<SliceData>,
 }
 

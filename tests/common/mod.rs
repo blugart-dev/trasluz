@@ -27,6 +27,7 @@ pub mod jpeg;
 pub mod jpeg_dct;
 pub mod jpeg_ls;
 pub mod mcp;
+pub mod nifti;
 pub mod pack;
 pub mod viewer;
 

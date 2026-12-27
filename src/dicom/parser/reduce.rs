@@ -11,6 +11,7 @@ use crate::limits::{INFLATING, Permit};
 
 use super::details::{is_detail_item_element, is_detail_sequence};
 use super::metadata::is_known_non_image_sop_class;
+use super::philips::{TAG_FRAME_SEQUENCE, is_scale_element};
 use super::pixel_data::parse_dataset;
 use super::primitives::*;
 use super::sequences::is_functional_group_field_sequence;
@@ -52,6 +53,8 @@ pub(super) enum Keep {
     Dimensions,
     /// The items of the sequences of `details`.
     Details,
+    /// The items of the private sequence of a frame of Philips.
+    Philips,
     Records,
     Nothing,
 }
@@ -87,6 +90,7 @@ impl Keep {
             (Self::Groups, tag) if is_functional_group_field_sequence(tag) => {
                 Part::Items(Self::Groups)
             }
+            (Self::Groups, TAG_FRAME_SEQUENCE) => Part::Items(Self::Philips),
             (Self::Image | Self::Groups, tag) => {
                 largest_value(tag).map_or(Part::Unused, Part::Value)
             }
@@ -94,6 +98,7 @@ impl Keep {
             (Self::Directory, TAG_DIRECTORY_RECORD_SEQUENCE) => Part::Items(Self::Records),
             (Self::Dimensions, tag) => value(is_dimension_element(tag)),
             (Self::Details, tag) => value(is_detail_item_element(tag)),
+            (Self::Philips, tag) => value(is_scale_element(tag)),
             (Self::Records, tag) => value(is_record_element(tag)),
             _ => Part::Unused,
         }
@@ -373,6 +378,9 @@ impl<'a> Reducer<'a> {
             if !undefined || !implicit && header.vr != Some(*b"SQ") {
                 part = Part::Unused;
             }
+        }
+        if header.tag == TAG_FRAME_SEQUENCE && !implicit && header.vr != Some(*b"SQ") {
+            part = Part::Unused;
         }
         if !matches!(part, Part::Unused) {
             self.charge_element(keep)?;

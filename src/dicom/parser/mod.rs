@@ -13,6 +13,7 @@ mod layout;
 mod metadata;
 mod mosaic;
 mod palette;
+mod philips;
 mod pixel_data;
 mod primitives;
 mod reduce;

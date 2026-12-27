@@ -192,6 +192,7 @@ pub(super) fn top_level_functional_group(fields: &RawFields) -> FunctionalGroup 
     fg.rescale_intercept = fields.rescale_intercept;
     fg.spacing_between_slices = fields.spacing_between_slices;
     fg.slice_thickness = fields.slice_thickness;
+    fg.philips_scale = fields.details.mr_scale.whole();
     fg
 }
 
@@ -288,6 +289,7 @@ pub(super) fn frame_metadata_from_group(
             .image_type
             .clone()
             .unwrap_or_else(|| Arc::from(Vec::<String>::new())),
+        philips_scale: fg.philips_scale,
     })
 }
 

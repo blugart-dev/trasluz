@@ -5,6 +5,10 @@
 //! counts towards the left and the back of the patient, and NIfTI towards the
 //! right and the front: the first two rows of the matrix change their sign, and
 //! nothing else does.
+//!
+//! What the file cannot tell as it is, is not decided here: a tilted scanner is
+//! refused until somebody says what to do with it, and the scale of Philips is
+//! used only if it is asked for.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -13,17 +17,18 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::Error;
-use crate::volume::Volume;
+use crate::volume::{SliceData, Volume};
+
+mod place;
+mod upright;
+
+use place::Place;
+use upright::Upright;
 
 const HEADER: usize = 348;
 /// The header and four zeros, that say that there is nothing between it and
 /// the voxels.
 const VOXELS_AT: usize = HEADER + 4;
-/// How far a slice may be from its place, as a part of the distance between two:
-/// the file has one distance for all.
-const OUT_OF_PLACE: f64 = 0.05;
-/// How far from a right angle two axes may be, as a cosine.
-const RIGHT_ANGLE: f64 = 1e-4;
 
 const INT16: i16 = 4;
 const FLOAT32: i16 = 16;
@@ -32,10 +37,8 @@ const MILLIMETRES: u8 = 2;
 /// Told from the scanner, and not from any atlas.
 const OF_THE_SCANNER: i16 = 1;
 
-type Vector = [f64; 3];
-
 /// Why a series cannot be a NIfTI file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Unfit {
     /// Its images do not say where they are, are in colour, or there is only one.
     NoVolume,
@@ -43,6 +46,37 @@ pub(crate) enum Unfit {
     /// tell it.
     Uneven,
     TooLarge,
+    /// The scanner was tilted this many degrees, and nobody has said what to do.
+    Tilted(f64),
+    /// The scale of Philips was asked for, and some slice does not say it without
+    /// a doubt.
+    NoPhilipsScale,
+}
+
+/// What to do with the slices of a tilted scanner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tilt {
+    /// To move them until they are one on top of another.
+    Resample,
+    /// To leave them as they are, and say it only in the matrix.
+    Matrix,
+}
+
+/// Which values to save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Values {
+    /// Those of the rescale of the standard, as everywhere else in the program.
+    #[default]
+    Standard,
+    /// Those that Philips calls floating point, by its private scale.
+    Philips,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Choices {
+    pub(crate) tilt: Option<Tilt>,
+    pub(crate) values: Values,
 }
 
 /// How the values are stored.
@@ -54,8 +88,8 @@ enum Stored {
         slope: f64,
         intercept: f64,
     },
-    /// Each slice has its own scale: the values, worked out.
-    Values,
+    /// Worked out: each slice has its own scale, or was moved.
+    Worked,
 }
 
 /// What a file has, for who has asked for it.
@@ -63,155 +97,43 @@ enum Stored {
 pub(crate) struct Summary {
     /// Columns, rows and slices.
     size: [usize; 3],
-    spacing_mm: Vector,
+    spacing_mm: [f64; 3],
     datatype: &'static str,
     scl_slope: f64,
     scl_inter: f64,
+    /// Which ones they are, as they were asked for.
+    values: Values,
     /// From a voxel to millimetres towards the right, the front and the head.
     affine: [[f64; 4]; 3],
-    /// Whether the slices go straight up. If not, as with a tilted scanner, only
-    /// the matrix says it, and there is no quaternion.
+    /// Whether the slices go straight up. If not, only the matrix says it, and
+    /// there is no quaternion.
     straight: bool,
+    /// Of the scanner, if it was tilted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gantry_tilt_deg: Option<f64>,
+    /// Whether the slices were moved within their plane to go straight up, and
+    /// the value where nothing was acquired.
+    resampled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fill_value: Option<f64>,
     /// How far the worst slice is from where the matrix puts it.
     largest_error_mm: f64,
-}
-
-/// Where the voxels of a volume are, as NIfTI says it.
-struct Place {
-    /// How far the next column, the next row and the next slice are.
-    steps: [Vector; 3],
-    origin: Vector,
-    largest_error_mm: f64,
-}
-
-fn dot(a: Vector, b: Vector) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
-fn length(vector: Vector) -> f64 {
-    dot(vector, vector).sqrt()
-}
-
-/// From left, back and head to right, front and head.
-fn turned([left, back, head]: Vector) -> Vector {
-    // Never "-0".
-    [0.0 - left, 0.0 - back, head]
-}
-
-impl Place {
-    fn of(volume: &Volume) -> Result<Self, Unfit> {
-        if volume.color || !volume.has_geometry || volume.slices < 2 {
-            return Err(Unfit::NoVolume);
-        }
-        let origins: Vec<Vector> = (0..volume.slices)
-            .map(|slice| volume.patient_mm(0, 0, slice))
-            .collect::<Result<_, _>>()
-            .map_err(|_| Unfit::NoVolume)?;
-        let (first, last) = (origins[0], origins[origins.len() - 1]);
-        // From end to end, so that small differences do not add up.
-        let step: Vector =
-            std::array::from_fn(|axis| (last[axis] - first[axis]) / (origins.len() - 1) as f64);
-        let error = |(slice, origin): (usize, &Vector)| {
-            let away =
-                std::array::from_fn(|axis| origin[axis] - first[axis] - step[axis] * slice as f64);
-            length(away)
-        };
-        let largest_error_mm = origins.iter().enumerate().map(error).fold(0.0, f64::max);
-        let [_, row_mm, col_mm] = volume.spacing_mm;
-        let good = largest_error_mm <= OUT_OF_PLACE * length(step)
-            && [length(step), row_mm, col_mm]
-                .iter()
-                .all(|mm| mm.is_finite() && *mm > 0.0);
-        if !good {
-            return Err(Unfit::Uneven);
-        }
-        let steps = [
-            volume.row_dir.map(|part| part * col_mm),
-            volume.col_dir.map(|part| part * row_mm),
-            step,
-        ];
-        Ok(Self {
-            steps: steps.map(turned),
-            origin: turned(first),
-            largest_error_mm,
-        })
-    }
-
-    fn spacing(&self) -> Vector {
-        self.steps.map(length)
-    }
-
-    fn directions(&self) -> [Vector; 3] {
-        self.steps.map(|step| {
-            let mm = length(step);
-            step.map(|part| part / mm)
-        })
-    }
-
-    fn is_straight(&self) -> bool {
-        let [a, b, c] = self.directions();
-        [dot(a, b), dot(a, c), dot(b, c)]
-            .iter()
-            .all(|cosine| cosine.abs() <= RIGHT_ANGLE)
-    }
-
-    fn affine(&self) -> [[f64; 4]; 3] {
-        std::array::from_fn(|axis| {
-            let [a, b, c] = self.steps.map(|step| step[axis]);
-            [a, b, c, self.origin[axis]]
-        })
-    }
-
-    /// The turn as a quaternion, without its first number, and whether the third
-    /// axis goes the other way: a turn alone cannot be a mirror.
-    fn quaternion(&self) -> ([f64; 3], f64) {
-        let [a, b, mut c] = self.directions();
-        let cross = [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ];
-        let way = if dot(cross, c) < 0.0 { -1.0 } else { 1.0 };
-        c = c.map(|part| part * way);
-        // Four times the square of each number: the largest one is not near zero.
-        let squares = [
-            1.0 + a[0] + b[1] + c[2],
-            1.0 + a[0] - b[1] - c[2],
-            1.0 - a[0] + b[1] - c[2],
-            1.0 - a[0] - b[1] + c[2],
-        ];
-        let largest = (0..4)
-            .max_by(|&i, &j| squares[i].total_cmp(&squares[j]))
-            .unwrap_or(0);
-        let (yz, xz, xy) = (b[2] - c[1], c[0] - a[2], a[1] - b[0]);
-        let numbers = match largest {
-            0 => [squares[0], yz, xz, xy],
-            1 => [yz, squares[1], b[0] + a[1], c[0] + a[2]],
-            2 => [xz, b[0] + a[1], squares[2], c[1] + b[2]],
-            _ => [xy, c[0] + a[2], c[1] + b[2], squares[3]],
-        };
-        let size = numbers.iter().map(|one| one * one).sum::<f64>().sqrt();
-        // The first one is taken for positive.
-        let sign = if numbers[0] < 0.0 { -1.0 } else { 1.0 };
-        let [_, x, y, z] = numbers.map(|one| one * sign / size);
-        ([x, y, z], way)
-    }
+    warnings: Vec<String>,
 }
 
 impl Stored {
-    fn of(volume: &Volume) -> Self {
-        let scale = |at: usize| {
-            let slice = &volume.data[at];
-            (slice.signed, slice.slope, slice.intercept)
-        };
-        let (signed, slope, intercept) = scale(0);
-        match (1..volume.data.len()).all(|at| scale(at) == scale(0)) {
+    fn of(volume: &Volume, scales: &[[f64; 2]]) -> Self {
+        let kind = |at: usize| (volume.data[at].signed, scales[at]);
+        let (signed, [slope, intercept]) = kind(0);
+        let even = (1..scales.len()).all(|at| kind(at) == kind(0));
+        // In NIfTI, a slope of 0 is that there is no scale.
+        match even && slope as f32 != 0.0 {
             true => Self::Raw {
                 signed,
                 slope,
                 intercept,
             },
-            false => Self::Values,
+            false => Self::Worked,
         }
     }
 
@@ -220,7 +142,7 @@ impl Stored {
         match self {
             Self::Raw { signed: true, .. } => (INT16, "int16", 16),
             Self::Raw { signed: false, .. } => (UINT16, "uint16", 16),
-            Self::Values => (FLOAT32, "float32", 32),
+            Self::Worked => (FLOAT32, "float32", 32),
         }
     }
 
@@ -229,7 +151,7 @@ impl Stored {
             Self::Raw {
                 slope, intercept, ..
             } => (slope, intercept),
-            Self::Values => (1.0, 0.0),
+            Self::Worked => (1.0, 0.0),
         }
     }
 }
@@ -283,63 +205,144 @@ fn header(size: [i16; 3], place: &Place, stored: Stored) -> [u8; HEADER] {
 /// A volume that fits in a file, with all its slices loaded.
 pub(crate) struct Nifti<'a> {
     volume: &'a Volume,
+    choices: Choices,
+    /// Of the volume, and then of the file.
+    leans: bool,
     place: Place,
+    /// Slope and intercept of each slice.
+    scales: Vec<[f64; 2]>,
     stored: Stored,
     size: [i16; 3],
+    /// If the slices are moved, and the value where there are none.
+    upright: Option<(Upright, f64)>,
+}
+
+fn sides(sides: [usize; 3]) -> Result<[i16; 3], Unfit> {
+    let [cols, rows, slices] = sides.map(i16::try_from);
+    match (cols, rows, slices) {
+        (Ok(cols), Ok(rows), Ok(slices)) => Ok([cols, rows, slices]),
+        _ => Err(Unfit::TooLarge),
+    }
+}
+
+fn value(slice: &SliceData, [slope, intercept]: [f64; 2], at: usize) -> f64 {
+    f64::from(slice.raw_value_at(at)) * slope + intercept
 }
 
 impl<'a> Nifti<'a> {
     /// Whether it fits, before its slices are loaded.
-    pub(crate) fn check(volume: &Volume) -> Result<(), Unfit> {
-        Self::sides(volume)?;
-        Place::of(volume).map(|_| ())
+    pub(crate) fn check(volume: &'a Volume, choices: Choices) -> Result<(), Unfit> {
+        Self::plan(volume, choices).map(|_| ())
     }
 
-    fn sides(volume: &Volume) -> Result<[i16; 3], Unfit> {
-        let side = |count: usize| i16::try_from(count).map_err(|_| Unfit::TooLarge);
-        Ok([side(volume.cols)?, side(volume.rows)?, side(volume.slices)?])
-    }
-
-    pub(crate) fn new(volume: &'a Volume) -> Result<Self, Unfit> {
+    fn plan(volume: &'a Volume, choices: Choices) -> Result<Self, Unfit> {
+        let size = sides([volume.cols, volume.rows, volume.slices])?;
         let place = Place::of(volume)?;
+        let scales: Option<Vec<[f64; 2]>> = match choices.values {
+            Values::Standard => Some(
+                (volume.data.iter())
+                    .map(|slice| [slice.slope, slice.intercept])
+                    .collect(),
+            ),
+            Values::Philips => volume.philips.iter().copied().collect(),
+        };
+        let scales = scales
+            .filter(|scales| scales.len() == volume.slices)
+            .ok_or(Unfit::NoPhilipsScale)?;
+        let mut plan = Self {
+            volume,
+            choices,
+            leans: place.leans,
+            place,
+            stored: Stored::of(volume, &scales),
+            scales,
+            size,
+            upright: None,
+        };
+        if plan.leans {
+            let degrees = (volume.gantry_tilt.as_ref()).map_or(0.0, |tilt| tilt.angle_deg);
+            match choices.tilt {
+                None => return Err(Unfit::Tilted(degrees)),
+                Some(Tilt::Matrix) => {}
+                Some(Tilt::Resample) => {
+                    let upright = Upright::of(volume).ok_or(Unfit::Uneven)?;
+                    let [cols, rows] = upright.size;
+                    plan.size = sides([cols, rows, volume.slices])?;
+                    plan.place = plan.place.straightened(volume, upright.start);
+                    plan.stored = Stored::Worked;
+                    plan.upright = Some((upright, 0.0));
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    pub(crate) fn new(volume: &'a Volume, choices: Choices) -> Result<Self, Unfit> {
+        let mut nifti = Self::plan(volume, choices)?;
         let whole = volume.data.len() == volume.slices
             && (volume.data.iter()).all(|slice| slice.raw.len() == volume.rows * volume.cols);
         if !whole {
             return Err(Unfit::NoVolume);
         }
-        Ok(Self {
-            volume,
-            place,
-            stored: Stored::of(volume),
-            size: Self::sides(volume)?,
-        })
+        if let Some((_, empty)) = &mut nifti.upright {
+            // Air, in a CT, and nothing in the rest.
+            *empty = (volume.data.iter().zip(&nifti.scales))
+                .flat_map(|(slice, scale)| (0..slice.raw.len()).map(|at| value(slice, *scale, at)))
+                .fold(f64::INFINITY, f64::min);
+        }
+        Ok(nifti)
     }
 
     pub(crate) fn summary(&self) -> Summary {
         let (scl_slope, scl_inter) = self.stored.scale();
+        let mut warnings = self.volume.warnings.clone();
+        if let Some((_, empty)) = &self.upright {
+            warnings.push(format!(
+                "the slices were moved within their plane to stand one on top of another: their values are interpolated between the pixels of each slice, and there is {empty} where nothing was acquired"
+            ));
+        } else if self.leans {
+            warnings.push(
+                "the slices lean, and only the matrix of the file (sform) says it: ITK, and the programs that are made with it, do not open a file like this"
+                    .to_string(),
+            );
+        }
+        let tilt = self.volume.gantry_tilt.as_ref().filter(|_| self.leans);
         Summary {
-            size: [self.volume.cols, self.volume.rows, self.volume.slices],
+            size: self.size.map(|side| side as usize),
             spacing_mm: self.place.spacing(),
             datatype: self.stored.kind().1,
             scl_slope,
             scl_inter,
+            values: self.choices.values,
             affine: self.place.affine(),
             straight: self.place.is_straight(),
+            gantry_tilt_deg: tilt.map(|tilt| tilt.signed_angle_deg),
+            resampled: self.upright.is_some(),
+            fill_value: self.upright.as_ref().map(|(_, empty)| *empty),
             largest_error_mm: self.place.largest_error_mm,
+            warnings,
         }
+    }
+
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        self.summary().warnings
     }
 
     fn write_to(&self, mut out: impl Write) -> io::Result<()> {
         out.write_all(&header(self.size, &self.place, self.stored))?;
         out.write_all(&[0; VOXELS_AT - HEADER])?;
-        for slice in &self.volume.data {
-            let bytes: Vec<u8> = match self.stored {
+        for (at, (slice, scale)) in self.volume.data.iter().zip(&self.scales).enumerate() {
+            let real = |values: Vec<f32>| values.into_iter().flat_map(f32::to_le_bytes).collect();
+            let value = |at: usize| value(slice, *scale, at);
+            let bytes: Vec<u8> = match (&self.upright, self.stored) {
+                (Some((upright, empty)), _) => real(upright.slice(self.volume, at, value, *empty)),
                 // The same bits, with sign or without it.
-                Stored::Raw { .. } => slice.raw.iter().flat_map(|raw| raw.to_le_bytes()).collect(),
-                Stored::Values => (0..slice.raw.len())
-                    .map(|at| f64::from(slice.raw_value_at(at)) * slice.slope + slice.intercept)
-                    .flat_map(|value| (value as f32).to_le_bytes())
-                    .collect(),
+                (None, Stored::Raw { .. }) => {
+                    slice.raw.iter().flat_map(|raw| raw.to_le_bytes()).collect()
+                }
+                (None, Stored::Worked) => {
+                    real((0..slice.raw.len()).map(|at| value(at) as f32).collect())
+                }
             };
             out.write_all(&bytes)?;
         }
@@ -354,72 +357,5 @@ impl<'a> Nifti<'a> {
             let _ = fs::remove_file(path);
             lost(error)
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The formula of the standard, from the quaternion back to the axes.
-    fn axes([b, c, d]: [f64; 3], way: f64) -> [Vector; 3] {
-        let a = (1.0 - b * b - c * c - d * d).max(0.0).sqrt();
-        [
-            [
-                a * a + b * b - c * c - d * d,
-                2.0 * (b * c + a * d),
-                2.0 * (b * d - a * c),
-            ],
-            [
-                2.0 * (b * c - a * d),
-                a * a + c * c - b * b - d * d,
-                2.0 * (c * d + a * b),
-            ],
-            [
-                2.0 * (b * d + a * c),
-                2.0 * (c * d - a * b),
-                a * a + d * d - c * c - b * b,
-            ]
-            .map(|part| part * way),
-        ]
-    }
-
-    #[test]
-    fn a_quaternion_says_the_same_as_the_matrix() {
-        let axis = |at: usize, sign: f64| -> Vector {
-            std::array::from_fn(|i| if i == at { sign } else { 0.0 })
-        };
-        let mut all = Vec::new();
-        // Every way of lying along the axes, mirrored or not: some have no first
-        // number, where the usual formula divides by zero.
-        for order in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ] {
-            for signs in 0..8 {
-                let sign = |i: usize| if signs >> i & 1 == 1 { -1.0 } else { 1.0 };
-                all.push([0, 1, 2].map(|i| axis(order[i], sign(i))));
-            }
-        }
-        // And leaning.
-        let (sin, cos) = 0.3_f64.sin_cos();
-        all.push([[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]]);
-        all.push([[cos, 0.0, sin], [0.0, -1.0, 0.0], [-sin, 0.0, cos]]);
-        for steps in all {
-            let place = Place {
-                steps,
-                origin: [0.0; 3],
-                largest_error_mm: 0.0,
-            };
-            let (numbers, way) = place.quaternion();
-            let back = axes(numbers, way);
-            for (one, other) in back.iter().flatten().zip(steps.iter().flatten()) {
-                assert!((one - other).abs() < 1e-7, "{steps:?}: {back:?}");
-            }
-        }
     }
 }

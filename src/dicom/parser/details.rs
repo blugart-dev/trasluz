@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::error::Error;
 
+use super::philips::{MrScale, is_scale_element};
 use super::primitives::*;
 use super::sequences::{
     SequenceContext, next_item_header, parse_sequence_from_header, skip_value_after_header,
@@ -81,7 +82,7 @@ pub(super) const fn is_detail(tag: Tag) -> bool {
             | TAG_PHILIPS_PET_CREATOR
             | TAG_PHILIPS_SUV_FACTOR
             | TAG_PHILIPS_ACTIVITY_FACTOR
-    )
+    ) || is_scale_element(tag)
 }
 
 pub(super) const fn is_detail_sequence(tag: Tag) -> bool {
@@ -167,6 +168,8 @@ pub(crate) struct Details {
     /// Animals on four legs have other names for their sides.
     pub(crate) is_person: bool,
     pub(crate) pet: Pet,
+    /// Of an MR of Philips with one image. That of each frame is in its metadata.
+    pub(super) mr_scale: MrScale,
     pub(crate) regions: Vec<Region>,
 }
 
@@ -184,6 +187,7 @@ impl Default for Details {
             patient_orientation: Vec::new(),
             is_person: true,
             pet: Pet::default(),
+            mr_scale: MrScale::default(),
             regions: Vec::new(),
         }
     }
@@ -290,6 +294,10 @@ pub(super) fn take_detail(
         }
         TAG_PHILIPS_ACTIVITY_FACTOR if pet.philips.is_theirs => {
             number(&[*b"DS"], "activity factor of Philips").map(|by| pet.philips.to_activity = by)
+        }
+        tag if is_scale_element(tag) => {
+            details.mr_scale.take(header, value);
+            Ok(())
         }
         _ => Ok(()),
     };

@@ -710,12 +710,17 @@ pub(crate) struct Cli {
     pub(crate) bad_voxel: With1,
     pub(crate) bad_plane: With1,
     pub(crate) bad_window: With1,
+    /// The option, the words that it takes and what it was given.
+    pub(crate) one_of: With3,
     pub(crate) no_color_mip: Text,
     pub(crate) nifti_name: Text,
     pub(crate) nifti_no_volume: Text,
     /// The file has one distance for all of them.
     pub(crate) nifti_uneven: Text,
     pub(crate) nifti_too_large: Text,
+    /// The degrees, and the two ways to save it.
+    pub(crate) nifti_tilted: With1,
+    pub(crate) nifti_no_philips_scale: Text,
     /// The point asked for and the size of the series.
     pub(crate) outside: With2,
     /// The number asked for and the last one.

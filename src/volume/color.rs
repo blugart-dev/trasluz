@@ -297,6 +297,7 @@ fn assemble_pictures(
         normal: stack.orientation.normal,
         z_positions_mm: stack.positions,
         gantry_tilt: None,
+        philips: Vec::new(),
         data,
     };
     ensure_volume_memory_budget(&volume)?;

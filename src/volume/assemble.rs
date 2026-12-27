@@ -19,7 +19,7 @@ use super::grouping::{
 use super::{
     AssembledSeries, DUPLICATE_EPS, EVEN_SPACING_TOLERANCE, GantryTilt, ORIENTATION_EPS,
     SPACING_ABS_TOL, SPACING_REL_TOL, SliceCandidate, SliceData, TILT_EPS, TILT_ROUNDING_EPS,
-    TILT_WARNING_DEGREES, TILT_WARNING_EPS, Volume,
+    TILT_WARNING_DEGREES, TILT_WARNING_EPS, Volume, philips,
 };
 
 /// Slope and intercept of an image, to be compared.
@@ -131,6 +131,14 @@ pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Er
 
     if modality == "CT" {
         warnings.extend(rescale_warnings(images));
+    }
+    match images.iter().filter(|image| image.rescale_slope == 0.0) {
+        flat if flat.clone().next().is_none() => {}
+        flat => warnings.push(format!(
+            "RescaleSlope is 0 in {} of {} slice(s): all the pixels of each have the same value, its RescaleIntercept",
+            flat.count(),
+            images.len()
+        )),
     }
 
     for image in images {
@@ -464,6 +472,7 @@ pub(super) fn assemble_series_single(images: &[DicomImage]) -> Result<Volume, Er
         normal: oriented_normal,
         z_positions_mm,
         gantry_tilt,
+        philips: Vec::new(),
         data,
     })
 }
@@ -645,6 +654,7 @@ pub(super) fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<Assemb
             volume.description = Some(descriptions[group_index].clone());
         }
         let slice_sources = ordered_sources(&group_candidates, &volume)?;
+        philips::take(&mut volume, images, &slice_sources);
         assembled.push(AssembledSeries {
             volume,
             slice_sources,

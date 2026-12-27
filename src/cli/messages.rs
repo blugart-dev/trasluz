@@ -101,7 +101,9 @@ pub(super) fn help(lang: Language) -> String {
             texts.probe,
         ),
         (
-            format!("nifti {folder} --series UID --out f.nii"),
+            format!(
+                "nifti {folder} --series UID --out f.nii [--tilt resample|matrix] [--scale standard|philips]"
+            ),
             texts.nifti,
         ),
         (format!("tags {one_file} [--show-free-text]"), texts.tags),

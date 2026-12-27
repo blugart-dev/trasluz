@@ -36,6 +36,7 @@ pub(super) fn fallback_metadata(image: &DicomImage) -> FrameMetadata {
         cardiac_cycle_position: None,
         frame_type: Arc::from(Vec::<String>::new()),
         image_type: Arc::from(Vec::<String>::new()),
+        philips_scale: None,
     }
 }
 

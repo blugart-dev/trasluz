@@ -129,6 +129,28 @@ impl Options {
             .ok_or_else(|| said((self.texts().cli.bad_voxel)(&text)))
     }
 
+    /// What one of these words stands for, if the option is there.
+    pub(super) fn one_of<T: Copy>(
+        &mut self,
+        name: &str,
+        words: &[(&str, T)],
+    ) -> Result<Option<T>, Error> {
+        if !self.values.contains_key(name) {
+            return Ok(None);
+        }
+        let text = self.text(name)?;
+        let found = words.iter().find(|(word, _)| *word == text);
+        found.map(|(_, meaning)| Some(*meaning)).ok_or_else(|| {
+            let names: Vec<String> = words.iter().map(|(word, _)| word.to_string()).collect();
+            let option = format!("--{name}");
+            said((self.texts().cli.one_of)(
+                &option,
+                &self.lang.either(&names),
+                &text,
+            ))
+        })
+    }
+
     /// Fails if there is any option that nobody asked for.
     pub(super) fn finish(&self) -> Result<(), Error> {
         match self.values.keys().next() {

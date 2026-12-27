@@ -231,6 +231,8 @@ pub struct FrameMetadata {
     pub cardiac_cycle_position: Option<Arc<str>>,
     pub frame_type: Arc<[String]>,
     pub image_type: Arc<[String]>,
+    /// Slope and intercept of the private scale of an MR of Philips.
+    pub(crate) philips_scale: Option<[f64; 2]>,
 }
 
 impl FrameMetadata {
@@ -539,6 +541,7 @@ pub(super) struct FunctionalGroup {
     pub(super) cardiac_cycle_position: Option<Arc<str>>,
     pub(super) frame_type: Option<Arc<[String]>>,
     pub(super) image_type: Option<Arc<[String]>>,
+    pub(super) philips_scale: Option<[f64; 2]>,
     pub(super) warnings: Warnings,
 }
 
@@ -578,6 +581,7 @@ impl FunctionalGroup {
             cardiac_cycle_position,
             frame_type,
             image_type,
+            philips_scale,
         );
     }
 }

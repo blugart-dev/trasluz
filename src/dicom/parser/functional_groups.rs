@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::error::Error;
 
+use super::philips::{TAG_FRAME_SEQUENCE, scale_of_frame};
 use super::primitives::*;
 use super::sequences::*;
 use super::tags::*;
@@ -297,6 +298,9 @@ pub(super) fn parse_fg_item(
                 fg.overlay_from(item);
             }
             continue;
+        }
+        if header.tag == TAG_FRAME_SEQUENCE {
+            fg.philips_scale = scale_of_frame(data, *pos, &header, ctx);
         }
         if header.length == UNDEFINED_LENGTH || (!ctx.implicit && header.vr == Some(*b"SQ")) {
             skip_value_after_header(data, pos, ctx.bound, ctx.implicit, ctx.depth, &header)?;
