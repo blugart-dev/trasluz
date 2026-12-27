@@ -225,6 +225,47 @@ const checks = {
     for (const box of items(page)[0].children.slice(3)) page.key("ArrowDown", box);
     assert.equal(page.at, slice);
   },
+
+  async "a box never keeps a threshold that is not used"() {
+    const page = await open("Cuerpo");
+    await ball(page, [10.5, 9.5, 14.5, 9.5]);
+    const box = () => items(page)[0].children[4], from = page.$("from");
+    // What was asked for once is not asked for again: each has its own numbers.
+    for (const [which, good, next] of [[box, "70", "55"], [() => from, "80", "65"]]) {
+      await every(page, "part", 41);
+      await page.write(which(), good);
+      assert.deepEqual([which().value, last(page).rule], [good, good + ".000p"]);
+      const count = asked(page).length, text = listed(page)[0];
+      // With Enter, and still with the focus there.
+      for (const wrong of ["150", "0", "-5", "", "1e30"]) {
+        await page.write(which(), wrong);
+        assert.equal(which().value, good, `${wrong} with Enter`);
+        // Or by going elsewhere.
+        await page.leave(which(), wrong);
+        assert.equal(which().value, good, `${wrong} and away`);
+      }
+      // What a browser does not take for a number is not told as a change.
+      page.world.document.activeElement = which();
+      which().value = "";
+      await page.leave(which());
+      assert.equal(which().value, good);
+      assert.deepEqual([asked(page).length, listed(page)[0]], [count, text]);
+      // While it is being written, nothing is taken away from the hand.
+      page.world.document.activeElement = which();
+      which().value = "5";
+      page.key("ArrowDown");
+      await page.settle();
+      assert.equal(which().value, "5");
+      await page.leave(which(), next);
+      assert.deepEqual([which().value, last(page).rule], [next, next + ".000p"]);
+    }
+    // One that goes away with the focus in it.
+    page.world.document.activeElement = box();
+    const gone = box();
+    page.click("erase-volumes");
+    await page.leave(gone, "3");
+    assert.deepEqual(listed(page), []);
+  },
 };
 
 await run(checks);

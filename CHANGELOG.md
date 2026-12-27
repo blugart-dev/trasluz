@@ -19,6 +19,8 @@ with `0.`, anything may change from one to the next.
   numbers of the viewer. They refused it with a reason that was not true.
 - `pet_volume` says that the series is to be put in a folder of its own when a folder further
   in has the same slices with other values. It asked for a PET with SUV, which it was.
+- **The box of a threshold does not keep a value that is not used.** With one that cannot be,
+  as 150 %, it stayed there next to the numbers of the one before.
 
 ## 0.1.0-beta.7
 

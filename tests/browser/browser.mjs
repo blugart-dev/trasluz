@@ -269,6 +269,21 @@ export class Page {
   }
   key(name, target = this.root, more = {}) { return this.window.fire("keydown", { key: name, target, ...more }); }
   click(id) { this.$(id).fire("click"); }
+  // Something is written in a box, that keeps the focus, and Enter is pressed.
+  async write(box, value) {
+    this.world.document.activeElement = box;
+    box.value = value;
+    box.fire("change");
+    await this.settle();
+  }
+  // The focus goes elsewhere: if what was `typed` had no Enter, it is taken now.
+  async leave(box, typed) {
+    if (typed !== undefined) box.value = typed;
+    if (typed !== undefined) box.fire("change");
+    this.world.document.activeElement = null;
+    box.fire("blur");
+    await this.settle();
+  }
   async slide(id, value) {
     this.$(id).value = value;
     this.$(id).fire("input");

@@ -148,19 +148,27 @@ window.petVolumes = function (viewer) {
   }
 
   // What a rule is in a list and its number, and what they are told to be.
-  function tellRule(which, least, { kind, part, suv: value }) {
-    which.value = kind;
-    least.hidden = kind === "all";
+  const leastOf = ({ kind, part, suv: value }) => (kind === "part" ? part : value);
+  function tellRule(which, least, its) {
+    which.value = its.kind;
+    least.hidden = its.kind === "all";
     // Who is writing there has not finished.
-    if (document.activeElement !== least) least.value = kind === "part" ? part : value;
+    if (document.activeElement !== least) least.value = leastOf(its);
   }
   // `set` is given what the hand makes of the rule that `now` says.
   function hearRule(which, least, now, set) {
     which.addEventListener("change", () => set({ ...now(), kind: which.value }));
+    // One that cannot be is not left there: it would seem to be the one that is used.
+    // Its ball may have gone meanwhile.
+    const tell = () => {
+      if (now()) least.value = leastOf(now());
+    };
     least.addEventListener("change", () => {
-      const kind = now().kind;
-      if (kind !== "all") set({ ...now(), [kind]: Number(least.value) });
+      const kind = now()?.kind;
+      if (kind && kind !== "all") set({ ...now(), [kind]: Number(least.value) });
+      tell();
     });
+    least.addEventListener("blur", tell);
   }
 
   // What is said of one ball, and what can be done with it.
@@ -184,7 +192,7 @@ window.petVolumes = function (viewer) {
     for (const one of ["type", "step", "min", "aria-label"]) least.setAttribute(one, from.getAttribute(one));
     // It has its own use for the keys.
     least.classList.add("own");
-    hearRule(which, least, () => its().rule, (wanted) => store.change(its(), { rule: wanted }));
+    hearRule(which, least, () => its()?.rule, (wanted) => store.change(its(), { rule: wanted }));
     item.replaceChildren(place, forget, go, which, least);
     return item;
   }
