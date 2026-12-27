@@ -166,7 +166,7 @@ The rest of the decisions of the viewer are in [decisions-viewer.md](decisions-v
   - Each block is written in the smallest of three ways: with repetitions, only with codes
     for each byte, or as it is. Images with noise have few repetitions, and a short one may
     take more than its bytes. Those of three bytes are not looked for: the search is simpler,
-    and in nine public series the size is within two points in a hundred of that of `gzip -6`.
+    and in eight public series the size is within two points in a hundred of that of `gzip -6`.
   - No name and no date in its header: the name may be that of a person.
   - The name of the file says which one it is. An option could be at odds with it, and then
     the programs that go by the name would not open it.
