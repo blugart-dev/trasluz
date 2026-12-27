@@ -317,7 +317,7 @@ fn more(lang: Language) -> String {
 <p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
 <p class=\"help\" id=\"about-crossing\" hidden>{about_crossing}</p>
 <p class=\"help\" id=\"about-suv\" hidden>{about_suv}</p>
-<p class=\"help\" id=\"no-suv\" hidden>{no_suv}</p>
+<p class=\"help\" id=\"no-suv\" hidden></p>
 <p class=\"help\">{about_sides}</p>
 <p class=\"help\">{about_position}</p>
 <p class=\"help\" id=\"about-levels\">{about_levels}</p>
@@ -332,7 +332,6 @@ fn more(lang: Language) -> String {
         how_to_play = esc(texts.how_to_play),
         about_crossing = esc(texts.about_crossing),
         about_suv = esc(texts.about_suv),
-        no_suv = esc(texts.no_suv),
         about_sides = esc(texts.about_sides),
         about_position = esc(texts.about_position),
         about_levels = esc(texts.about_levels),

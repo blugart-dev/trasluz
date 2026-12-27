@@ -16,6 +16,8 @@ pub(crate) struct Album {
     pub(crate) unit: Unit,
     /// Of a PET: its files ask for windows that tell little.
     pub(crate) is_pet: bool,
+    /// Of a PET that is not in uptake.
+    pub(crate) no_uptake: Option<NoUptake>,
     /// Only for who looks at the images in this computer: people write there
     /// what they want, names too.
     pub(crate) description: Option<String>,
@@ -76,6 +78,56 @@ impl Unit {
             _ => 1.0,
         }
     }
+}
+
+/// Something that the files say, or should, to work out the uptake of a PET.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Datum {
+    Units,
+    Rescale,
+    Weight,
+    Injection,
+    Dose,
+    HalfLife,
+    InjectionTime,
+    DecayCorrection,
+    SeriesTime,
+    AcquisitionTime,
+    PhilipsFactors,
+}
+
+/// Why a PET has no uptake: which datum is missing or does not fit the others.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NoUptake {
+    /// It is not there, or it cannot be read.
+    Missing(Datum),
+    /// Nobody weighs that, and no dose is like that.
+    Wrong(Datum, f64),
+    /// They are in something else.
+    OtherUnits(String),
+    /// It is an uptake by the surface of the body, or by something else.
+    NotByWeight,
+    /// By its name in the standard: `ATTN` or `DECY`.
+    NotCorrected(&'static str),
+    /// `DecayCorrection` is another one than `START` and `ADMIN`.
+    OtherMoment(String),
+    SeveralInjections,
+    /// The two elements that have its hour do not agree.
+    TwoInjectionTimes,
+    /// The series begins before the injection, or a day later.
+    FarApart {
+        injection: String,
+        series: String,
+    },
+    /// Some image was made before the series begins, or a day later.
+    AcquiredApart,
+    /// The decay that the scanner took into account and the one of its hours.
+    Decay {
+        said: f64,
+        expected: f64,
+    },
+    PhilipsDisagrees,
+    SlicesDiffer,
 }
 
 /// Images of one file that follow each other in time.

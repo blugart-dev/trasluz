@@ -188,6 +188,8 @@ const checks = {
     assert.equal(without.$("unit").textContent, "Bq/ml");
     assert.equal(without.$("about-suv").hidden, true);
     assert.equal(without.$("no-suv").hidden, false);
+    // Which datum it is, and not only that something is missing.
+    assert.match(without.$("no-suv").textContent, /^Sin SUV: .*\(PatientWeight\)/);
     const ct = await open("Torax");
     assert(ct.$("about-suv").hidden && ct.$("no-suv").hidden);
   },

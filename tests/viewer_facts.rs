@@ -272,51 +272,113 @@ fn a_doubt_in_any_of_it_leaves_a_pet_without_uptake() {
         change(&mut dose);
         dose
     };
-    let cases: Vec<(&str, Dose)> = vec![
-        ("counts", changed(&|dose| dose.units = "CNTS")),
-        ("no units", changed(&|dose| dose.units = "")),
+    let cases: Vec<(&str, &str, Dose)> = vec![
+        ("counts", "CNTS", changed(&|dose| dose.units = "CNTS")),
+        ("no units", "Units", changed(&|dose| dose.units = "")),
         (
             "by surface",
+            "SUVType",
             changed(&|dose| (dose.units, dose.suv_type) = ("GML", "BSA")),
         ),
-        ("no weight", changed(&|dose| dose.weight = "")),
-        ("weight 0", changed(&|dose| dose.weight = "0")),
-        ("no dose", changed(&|dose| dose.dose = "")),
-        ("dose in MBq", changed(&|dose| dose.dose = "370")),
-        ("no half-life", changed(&|dose| dose.half_life = "")),
-        ("half-life 0", changed(&|dose| dose.half_life = "0")),
-        ("two doses", changed(&|dose| dose.injections = 2)),
-        ("not told of the dose", changed(&|dose| dose.injections = 0)),
-        ("no attenuation", changed(&|dose| dose.corrected = "DECY")),
-        ("no decay", changed(&|dose| dose.corrected = "ATTN")),
-        ("decay NONE", changed(&|dose| dose.decay = "NONE")),
-        ("decay unknown", changed(&|dose| dose.decay = "")),
+        (
+            "no weight",
+            "PatientWeight",
+            changed(&|dose| dose.weight = ""),
+        ),
+        (
+            "weight 0",
+            "PatientWeight): 0 kg",
+            changed(&|dose| dose.weight = "0"),
+        ),
+        (
+            "no dose",
+            "RadionuclideTotalDose",
+            changed(&|dose| dose.dose = ""),
+        ),
+        (
+            "dose in MBq",
+            "RadionuclideTotalDose): 370 Bq",
+            changed(&|dose| dose.dose = "370"),
+        ),
+        (
+            "no half-life",
+            "RadionuclideHalfLife",
+            changed(&|dose| dose.half_life = ""),
+        ),
+        (
+            "half-life 0",
+            "RadionuclideHalfLife): 0 s",
+            changed(&|dose| dose.half_life = "0"),
+        ),
+        (
+            "two doses",
+            "more than one injection",
+            changed(&|dose| dose.injections = 2),
+        ),
+        (
+            "not told of the dose",
+            "RadiopharmaceuticalInformationSequence",
+            changed(&|dose| dose.injections = 0),
+        ),
+        (
+            "no attenuation",
+            "ATTN",
+            changed(&|dose| dose.corrected = "DECY"),
+        ),
+        ("no decay", "DECY", changed(&|dose| dose.corrected = "ATTN")),
+        (
+            "decay NONE",
+            "DecayCorrection: NONE",
+            changed(&|dose| dose.decay = "NONE"),
+        ),
+        (
+            "decay unknown",
+            "DecayCorrection",
+            changed(&|dose| dose.decay = ""),
+        ),
         (
             "no hour",
+            "RadiopharmaceuticalStartTime",
             changed(&|dose| (dose.start, dose.start_date_time) = ("", "")),
         ),
-        ("two hours", changed(&|dose| dose.start = "093000")),
+        (
+            "two hours",
+            "two different times",
+            changed(&|dose| dose.start = "093000"),
+        ),
         (
             "another day",
+            "2024-03-01 10:00",
             changed(&|dose| dose.start_date_time = "20240301100000"),
         ),
         (
             "after the scan",
+            "12:00",
             changed(&|dose| (dose.start, dose.start_date_time) = ("120000", "")),
         ),
         // As a series that was made again hours later says.
         (
             "series made later",
+            "before the time of their series",
             changed(&|dose| dose.series[1] = "150000"),
         ),
         (
             "series long before",
+            "DecayFactor",
             changed(&|dose| dose.series[1] = "103000"),
         ),
-        ("wrong hour", changed(&|dose| dose.series[1] = "11")),
-        ("another decay", changed(&|dose| dose.decay_factor = "1.35")),
+        (
+            "wrong hour",
+            "SeriesTime",
+            changed(&|dose| dose.series[1] = "11"),
+        ),
+        (
+            "another decay",
+            "DecayFactor 1.350",
+            changed(&|dose| dose.decay_factor = "1.35"),
+        ),
     ];
-    for (name, dose) in cases {
+    for (name, why, dose) in cases {
         let dir = pet(&dose);
         let open = Open::new(dir.path(), Language::En);
         let picture = open.picture(1, 2);
@@ -327,14 +389,85 @@ fn a_doubt_in_any_of_it_leaves_a_pet_without_uptake() {
             "{name}"
         );
         assert!(picture.high > picture.low, "{name}");
-        assert!(open.page().contains("data-nosuv"), "{name}");
+        // Which datum it is, by its name in the standard.
+        let said = no_uptake(&open);
+        assert!(said.contains(why), "{name}: {said}");
     }
     // Two weights in one series.
     let dir = study("facts-two-weights", |spec, slice| {
         let weight = if slice == 5 { "80" } else { "70" };
         dosed(spec, slice, &Dose { weight, ..USUAL });
     });
-    assert_eq!(first_picture(&dir).unit, "Bq/ml");
+    let open = Open::new(dir.path(), Language::En);
+    assert_eq!(open.picture(1, 0).unit, "Bq/ml");
+    let said = no_uptake(&open);
+    assert!(said.contains("not all the images"), "{said}");
+}
+
+/// Why the first series has no uptake, as the page has it.
+fn no_uptake(open: &Open) -> String {
+    let page = open.page();
+    let (_, rest) = page.split_once("data-nosuv=\"").expect("a reason");
+    let said = rest.split_once('"').unwrap().0;
+    said.replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// Each reason in the words of who reads it, and the datum in those of the files.
+#[test]
+fn why_there_is_no_uptake_is_said_in_six_languages() {
+    let doubts = [
+        (
+            "PatientWeight",
+            Dose {
+                weight: "",
+                ..USUAL
+            },
+        ),
+        (
+            "370 Bq",
+            Dose {
+                dose: "370",
+                ..USUAL
+            },
+        ),
+        (
+            "ATTN",
+            Dose {
+                corrected: "DECY",
+                ..USUAL
+            },
+        ),
+        (
+            "2024-03-01",
+            Dose {
+                start_date_time: "20240301100000",
+                ..USUAL
+            },
+        ),
+        (
+            "DecayFactor 1",
+            Dose {
+                decay_factor: "1.35",
+                ..USUAL
+            },
+        ),
+    ];
+    let mut all = Vec::new();
+    for (datum, dose) in &doubts {
+        let dir = pet(dose);
+        for lang in ["en", "es", "fr", "de", "pt", "it"] {
+            let open = Open::new(dir.path(), Language::parse(lang).unwrap());
+            let said = no_uptake(&open);
+            assert!(
+                said.contains(datum) && said.contains("SUV"),
+                "{lang}: {said}"
+            );
+            all.push(said);
+        }
+    }
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 6 * doubts.len());
 }
 
 const PHILIPS: &str = "Philips PET Private Group";
@@ -402,16 +535,17 @@ fn a_pet_of_philips_with_a_doubt_has_no_uptake() {
         change(&mut dose);
         dose
     };
-    for (name, maker, suv, activity, dose) in [
-        ("another maker", "ACME PET", SUV, "11.5", COUNTS),
-        ("no maker", "", SUV, "11.5", COUNTS),
-        ("not worked out", PHILIPS, "0", "11.5", COUNTS),
-        ("negative", PHILIPS, "-0.0031779", "-11.5", COUNTS),
-        ("no uptake", PHILIPS, "", "11.5", COUNTS),
-        ("no activity", PHILIPS, SUV, "", COUNTS),
-        ("no number", PHILIPS, "NaN", "11.5", COUNTS),
+    for (name, why, maker, suv, activity, dose) in [
+        ("another maker", "CNTS", "ACME PET", SUV, "11.5", COUNTS),
+        ("no maker", "CNTS", "", SUV, "11.5", COUNTS),
+        ("not worked out", "7053", PHILIPS, "0", "11.5", COUNTS),
+        ("negative", "7053", PHILIPS, "-0.0031779", "-11.5", COUNTS),
+        ("no uptake", "7053", PHILIPS, "", "11.5", COUNTS),
+        ("no activity", "7053", PHILIPS, SUV, "", COUNTS),
+        ("no number", "7053", PHILIPS, "NaN", "11.5", COUNTS),
         (
             "no weight",
+            "PatientWeight",
             PHILIPS,
             SUV,
             "11.5",
@@ -419,6 +553,7 @@ fn a_pet_of_philips_with_a_doubt_has_no_uptake() {
         ),
         (
             "no dose",
+            "RadionuclideTotalDose",
             PHILIPS,
             SUV,
             "11.5",
@@ -426,6 +561,7 @@ fn a_pet_of_philips_with_a_doubt_has_no_uptake() {
         ),
         (
             "made again later",
+            "their series",
             PHILIPS,
             SUV,
             "11.5",
@@ -433,6 +569,7 @@ fn a_pet_of_philips_with_a_doubt_has_no_uptake() {
         ),
         (
             "no attenuation",
+            "ATTN",
             PHILIPS,
             SUV,
             "11.5",
@@ -440,7 +577,10 @@ fn a_pet_of_philips_with_a_doubt_has_no_uptake() {
         ),
     ] {
         let dir = philips(maker, suv, activity, &dose);
-        assert_eq!(first_picture(&dir).unit, "", "{name}");
+        let open = Open::new(dir.path(), Language::En);
+        assert_eq!(open.picture(1, 0).unit, "", "{name}");
+        let said = no_uptake(&open);
+        assert!(said.contains(why), "{name}: {said}");
     }
     // One slice says another thing.
     let dir = study("facts-philips-one", |spec, slice| {

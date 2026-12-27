@@ -10,6 +10,7 @@ use super::cuts::Cut;
 use super::images::{goes_over, usable_grid};
 use super::places::Places;
 use super::solid::Solid;
+use super::uptake::why;
 use crate::doctor::{
     Album, Clip, DoctorReport, Gap, Language, SeriesReport, Unit, colour, esc, number, ranges,
     title,
@@ -280,8 +281,12 @@ impl List<'_> {
             about => format!(" data-about=\"{}\"", esc(&about)),
         };
         if album.is_pet {
-            let is_suv = matches!(album.unit, Unit::Suv(_));
-            about.push_str(if is_suv { " data-suv" } else { " data-nosuv" });
+            match &album.no_uptake {
+                Some(reason) => {
+                    let _ = write!(about, " data-nosuv=\"{}\"", esc(&why(reason, lang)));
+                }
+                None => about.push_str(" data-suv"),
+            }
         }
         // Writing to a String cannot fail.
         let _ = write!(

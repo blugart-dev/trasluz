@@ -643,6 +643,7 @@ fn build_report(
     }));
     let scanner = OF_SLICES.contains(&draft.modality.as_str());
     let images: Vec<&DicomImage> = files.iter().map(|&at| &draft.parsed[at].image).collect();
+    let (unit, no_uptake) = unit_of(&draft.modality, &images);
     BuiltSeries {
         role,
         report,
@@ -660,8 +661,9 @@ fn build_report(
             measurable: has_positions
                 && scanner
                 && matches!(stack.role, Role::Volume | Role::Single),
-            unit: unit_of(&draft.modality, &images),
+            unit,
             is_pet: draft.modality == "PT",
+            no_uptake,
             description: draft.description.clone(),
             date: images
                 .iter()

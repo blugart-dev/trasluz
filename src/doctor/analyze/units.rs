@@ -1,8 +1,10 @@
 //! In what the values of a series are, only if its files leave no doubt: a
 //! wrong number is worse than none.
 
+use std::ops::RangeInclusive;
+
 use crate::dicom::{Details, DicomImage};
-use crate::doctor::Unit;
+use crate::doctor::{Datum, NoUptake, Unit};
 
 const DAY: f64 = 24.0 * 3600.0;
 /// Seconds that two clocks of one scanner may differ in.
@@ -12,23 +14,27 @@ const SAME_DECAY: f64 = 0.01;
 /// The same for the uptake that Philips gives and the one that is worked out.
 const SAME_UPTAKE: f64 = 0.02;
 
-/// Of images without colour and of one series.
-pub(super) fn unit_of(modality: &str, images: &[&DicomImage]) -> Unit {
+/// Of images without colour and of one series. Of a PET that is not in uptake, why
+/// it is not too.
+pub(super) fn unit_of(modality: &str, images: &[&DicomImage]) -> (Unit, Option<NoUptake>) {
     let all = |has: &dyn Fn(&DicomImage) -> bool| {
         !images.is_empty() && images.iter().all(|image| !image.is_color() && has(image))
     };
     match modality {
-        "CT" if all(&is_hounsfield) => Unit::Hounsfield,
-        "PT" => {
-            if let Some(factor) = suv_of_all(images) {
-                Unit::Suv(factor)
-            } else if all(&|image| is_in(&image.details, "BQML")) {
-                Unit::Activity
-            } else {
-                Unit::Unknown
+        "CT" if all(&is_hounsfield) => (Unit::Hounsfield, None),
+        "PT" => match suv_of_all(images) {
+            Ok(factor) => (Unit::Suv(factor), None),
+            Err(why) => {
+                let activity = all(&|image| is_in(&image.details, "BQML"));
+                let unit = if activity {
+                    Unit::Activity
+                } else {
+                    Unit::Unknown
+                };
+                (unit, Some(why))
             }
-        }
-        _ => Unit::Unknown,
+        },
+        _ => (Unit::Unknown, None),
     }
 }
 
@@ -41,98 +47,132 @@ fn is_in(details: &Details, units: &str) -> bool {
     details.has_rescale && details.pet.units.as_deref() == Some(units)
 }
 
-fn suv_of_all(images: &[&DicomImage]) -> Option<f64> {
-    let first = suv_factor(images.first()?)?;
-    let same = |factor: f64| (factor / first - 1.0).abs() < 1e-6;
-    if !images
+fn suv_of_all(images: &[&DicomImage]) -> Result<f64, NoUptake> {
+    let mut factors = Vec::with_capacity(images.len());
+    for image in images {
+        factors.push(suv_factor(image)?);
+    }
+    let first = *factors.first().ok_or(NoUptake::Missing(Datum::Units))?;
+    if factors
         .iter()
-        .all(|image| suv_factor(image).is_some_and(same))
+        .any(|factor| (factor / first - 1.0).abs() >= 1e-6)
     {
-        return None;
+        return Err(NoUptake::SlicesDiffer);
     }
     // Where two places of the bed meet, a slice may have the hour of one and
     // the decay of the other. In counts, the factor is of the scanner itself.
-    let (good, bad): (Vec<_>, Vec<_>) = images
+    let checked: Vec<Option<NoUptake>> = images
         .iter()
         .filter(|image| is_in(&image.details, "BQML"))
-        .filter_map(|image| decay_fits(image))
-        .partition(|fits| *fits);
-    (bad.is_empty() || good.len() > bad.len()).then_some(first)
+        .filter_map(|image| wrong_decay(image))
+        .collect();
+    let bad = checked.iter().flatten().count();
+    match checked.iter().flatten().next() {
+        Some(why) if 2 * bad >= checked.len() => Err(why.clone()),
+        _ => Ok(first),
+    }
 }
 
 /// What the values of an image are multiplied by to get the standardized
 /// uptake value by body weight, in g/ml: the activity of a place, over the
 /// dose shared out evenly in the whole body.
-fn suv_factor(image: &DicomImage) -> Option<f64> {
+fn suv_factor(image: &DicomImage) -> Result<f64, NoUptake> {
     let details = &*image.details;
     let pet = &details.pet;
-    if image.is_color() {
-        return None;
+    let units = pet.units.as_deref().unwrap_or_default();
+    if units.is_empty() || image.is_color() {
+        return Err(NoUptake::Missing(Datum::Units));
     }
-    if is_in(details, "GML") {
-        let by_weight = pet.suv_type.as_deref().is_none_or(|kind| kind == "BW");
-        by_weight.then_some(1.0)
-    } else if is_in(details, "BQML") {
-        uptake_of_activity(image)
-    } else if is_in(details, "CNTS") {
+    if !details.has_rescale {
+        return Err(NoUptake::Missing(Datum::Rescale));
+    }
+    match units {
+        "GML" => match pet.suv_type.as_deref() {
+            None | Some("BW") => Ok(1.0),
+            Some(_) => Err(NoUptake::NotByWeight),
+        },
+        "BQML" => uptake_of_activity(image),
         // The scanner of Philips says it apart, and also how to get the
         // activity. What is private is not in the standard: it is believed only
         // if both ways lead to the same.
-        let positive = |factor: Option<f64>| factor.filter(|by| by.is_finite() && *by > 0.0);
-        let said = positive(pet.philips.to_uptake)?;
-        let worked_out = positive(pet.philips.to_activity)? * uptake_of_activity(image)?;
-        ((worked_out / said - 1.0).abs() <= SAME_UPTAKE).then_some(said)
-    } else {
-        None
+        "CNTS" => {
+            let [to_uptake, to_activity] = [pet.philips.to_uptake, pet.philips.to_activity];
+            if to_uptake.or(to_activity).is_none() {
+                return Err(NoUptake::OtherUnits(units.to_string()));
+            }
+            let positive = |factor: Option<f64>| {
+                let good = factor.filter(|by| by.is_finite() && *by > 0.0);
+                good.ok_or(NoUptake::Missing(Datum::PhilipsFactors))
+            };
+            let said = positive(to_uptake)?;
+            let worked_out = positive(to_activity)? * uptake_of_activity(image)?;
+            match (worked_out / said - 1.0).abs() <= SAME_UPTAKE {
+                true => Ok(said),
+                false => Err(NoUptake::PhilipsDisagrees),
+            }
+        }
+        other => Err(NoUptake::OtherUnits(other.to_string())),
     }
 }
 
 /// The same, of an image that is in Bq/ml.
-fn uptake_of_activity(image: &DicomImage) -> Option<f64> {
+fn uptake_of_activity(image: &DicomImage) -> Result<f64, NoUptake> {
     let pet = &image.details.pet;
-    let corrected = |what: &str| pet.corrected.iter().any(|one| one == what);
-    // With two doses, nobody knows which one is seen.
-    if !corrected("ATTN") || !corrected("DECY") || pet.doses != 1 {
-        return None;
+    for correction in ["ATTN", "DECY"] {
+        if !pet.corrected.iter().any(|one| one == correction) {
+            return Err(NoUptake::NotCorrected(correction));
+        }
     }
-    let grams = 1000.0 * pet.weight_kg.filter(|kg| (0.2..=500.0).contains(kg))?;
+    // With two doses, nobody knows which one is seen.
+    match pet.doses {
+        0 => return Err(NoUptake::Missing(Datum::Injection)),
+        1 => {}
+        _ => return Err(NoUptake::SeveralInjections),
+    }
+    let within = |datum: Datum, value: Option<f64>, range: RangeInclusive<f64>| match value {
+        Some(value) if range.contains(&value) => Ok(value),
+        Some(value) if value.is_finite() => Err(NoUptake::Wrong(datum, value)),
+        _ => Err(NoUptake::Missing(datum)),
+    };
+    let grams = 1000.0 * within(Datum::Weight, pet.weight_kg, 0.2..=500.0)?;
     // Some write it in MBq.
-    let dose = pet.dose_bq.filter(|dose| (1e5..=1e11).contains(dose))?;
-    let half_life = pet.half_life_s.filter(|time| (1.0..=1e8).contains(time))?;
-    let elapsed = match pet.decay_correction.as_deref()? {
+    let dose = within(Datum::Dose, pet.dose_bq, 1e5..=1e11)?;
+    let half_life = within(Datum::HalfLife, pet.half_life_s, 1.0..=1e8)?;
+    let elapsed = match pet.decay_correction.as_deref().unwrap_or_default() {
+        "" => return Err(NoUptake::Missing(Datum::DecayCorrection)),
         // The values are already as they were when it was given.
         "ADMIN" => 0.0,
         "START" => until_start(image)?,
-        _ => return None,
+        other => return Err(NoUptake::OtherMoment(other.to_string())),
     };
-    Some(grams / (dose * (-elapsed / half_life).exp2()))
+    Ok(grams / (dose * (-elapsed / half_life).exp2()))
 }
 
 /// When the series begins, and how long after it each frame does, in seconds.
-fn start_of(image: &DicomImage) -> Option<(f64, Vec<f64>)> {
+fn start_of(image: &DicomImage) -> Result<(f64, Vec<f64>), NoUptake> {
     let details = &*image.details;
-    let day = days(details.series_date.as_deref()?)?;
-    let start = day + seconds(details.series_time.as_deref()?)?;
-    let day_of_images = match details.acquisition_date.as_deref() {
-        Some(date) => days(date)?,
-        None => day,
-    };
+    let of = |date: Option<&str>, time: Option<&str>| Some(days(date?)? + seconds(time?)?);
+    let date = details.series_date.as_deref();
+    let start =
+        of(date, details.series_time.as_deref()).ok_or(NoUptake::Missing(Datum::SeriesTime))?;
+    let date_of_images = details.acquisition_date.as_deref().or(date);
     let mut waited = Vec::new();
     for frame in &image.frame_metadata {
-        waited.push(day_of_images + seconds(frame.acquisition_time.as_deref()?)? - start);
+        let moment = of(date_of_images, frame.acquisition_time.as_deref());
+        waited.push(moment.ok_or(NoUptake::Missing(Datum::AcquisitionTime))? - start);
     }
-    Some((start, waited))
+    Ok((start, waited))
 }
 
-/// Whether the decay that the scanner took into account is the one until the
-/// series begins, if it says it.
-fn decay_fits(image: &DicomImage) -> Option<bool> {
+/// Whether the decay that the scanner took into account is not the one until the
+/// series begins. `None` if it does not say it.
+fn wrong_decay(image: &DicomImage) -> Option<Option<NoUptake>> {
     let pet = &image.details.pet;
     if pet.decay_correction.as_deref() != Some("START") {
         return None;
     }
     let (said, half_life) = (pet.decay_factor?, pet.half_life_s?);
-    let (_, waited) = start_of(image)?;
+    let (_, waited) = start_of(image).ok()?;
     let [wait] = waited.as_slice() else {
         return None;
     };
@@ -145,36 +185,67 @@ fn decay_fits(image: &DicomImage) -> Option<bool> {
         1.0
     };
     let fits = |expected: f64| (said / expected - 1.0).abs() < SAME_DECAY;
-    Some(fits(at_start) || fits(at_start * during))
+    let expected = at_start * during;
+    let wrong = !fits(at_start) && !fits(expected);
+    Some(wrong.then_some(NoUptake::Decay { said, expected }))
+}
+
+/// A day and an hour that were understood, for a person.
+fn moment(date: &str, time: &str) -> String {
+    let (date, time) = (date.trim(), time.trim());
+    match (
+        date.get(..4),
+        date.get(4..6),
+        date.get(6..),
+        time.get(..2),
+        time.get(2..4),
+    ) {
+        (Some(year), Some(month), Some(day), Some(hour), Some(minute)) => {
+            format!("{year}-{month}-{day} {hour}:{minute}")
+        }
+        _ => format!("{date} {time}"),
+    }
 }
 
 /// Seconds from the injection to the moment to which the values are
 /// corrected, if it is the one of the series. Programs that make the series
 /// again may write another one there: then it does not fit the rest.
-fn until_start(image: &DicomImage) -> Option<f64> {
+fn until_start(image: &DicomImage) -> Result<f64, NoUptake> {
     let details = &*image.details;
     let pet = &details.pet;
     let (start, waited) = start_of(image)?;
     if waited.is_empty() || !waited.iter().all(|wait| (-SAME_TIME..DAY).contains(wait)) {
-        return None;
+        return Err(NoUptake::AcquiredApart);
     }
-    let time = match pet.start_time.as_deref() {
-        Some(time) => Some(seconds(time)?),
-        None => None,
-    };
-    let injected = match pet.start_date_time.as_deref() {
+    let unknown = NoUptake::Missing(Datum::InjectionTime);
+    let read = |time: &str| seconds(time).ok_or(unknown.clone());
+    let alone = pet.start_time.as_deref();
+    let time = alone.map(read).transpose()?;
+    let series_date = details.series_date.as_deref().unwrap_or_default();
+    let (date, hour) = match pet.start_date_time.as_deref() {
         // With an hour of another place, only the one without date can tell.
         Some(moment) if !moment.contains(['+', '-']) => {
-            let (date, hour) = moment.split_at_checked(8)?;
-            let hour = seconds(hour)?;
-            if time.is_some_and(|time| (time - hour).abs() > SAME_TIME) {
-                return None;
+            let (date, hour) = moment.split_at_checked(8).ok_or(unknown.clone())?;
+            let same = |time: f64| Ok((time - read(hour)?).abs() <= SAME_TIME);
+            if !time.map_or(Ok(true), same)? {
+                return Err(NoUptake::TwoInjectionTimes);
             }
-            days(date)? + hour
+            (date, hour)
         }
-        _ => days(details.series_date.as_deref()?)? + time?,
+        _ => (series_date, alone.ok_or(unknown.clone())?),
     };
-    Some(start - injected).filter(|elapsed| (0.0..DAY).contains(elapsed))
+    let injected = days(date).ok_or(unknown.clone())? + read(hour)?;
+    let elapsed = start - injected;
+    if !(0.0..DAY).contains(&elapsed) {
+        return Err(NoUptake::FarApart {
+            injection: moment(date, hour),
+            series: moment(
+                series_date,
+                details.series_time.as_deref().unwrap_or_default(),
+            ),
+        });
+    }
+    Ok(elapsed)
 }
 
 fn digits(text: &str) -> Option<u32> {

@@ -446,7 +446,8 @@ window.imagePanel = function (given) {
     $("about").textContent = about || "";
     saver.begin();
     $("about-suv").hidden = !("suv" in option.dataset);
-    $("no-suv").hidden = !("nosuv" in option.dataset);
+    $("no-suv").hidden = !option.dataset.nosuv;
+    $("no-suv").textContent = option.dataset.nosuv || "";
     shown = null;
     grey.forget();
     ruler.clear();

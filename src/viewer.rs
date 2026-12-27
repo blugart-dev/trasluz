@@ -28,6 +28,7 @@ mod places;
 mod sides;
 mod solid;
 mod token;
+mod uptake;
 
 use crowd::{Crowd, Guest};
 use http::{Answer, Refusal};

@@ -3,7 +3,7 @@
 
 mod viewer;
 
-pub(crate) use viewer::ViewerTexts;
+pub(crate) use viewer::{Uptake, ViewerTexts};
 
 type Text = &'static str;
 /// A text with one, two or three pieces of data.
@@ -38,6 +38,7 @@ pub(crate) struct Catalog {
     pub(crate) advice: Advice,
     pub(crate) viewing: Viewing,
     pub(crate) viewer: ViewerTexts,
+    pub(crate) uptake: Uptake,
     pub(crate) limits: Limits,
     pub(crate) page: PageTexts,
     pub(crate) inputs: Inputs,

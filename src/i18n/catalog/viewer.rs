@@ -50,7 +50,6 @@ pub(crate) struct ViewerTexts {
     pub(crate) about_sides: Text,
     /// Of a PET whose values are SUV.
     pub(crate) about_suv: Text,
-    pub(crate) no_suv: Text,
     /// Next to the number of the image: "Thickness [mm]", filled in the page.
     pub(crate) thickness: Text,
     pub(crate) about_position: Text,
@@ -162,4 +161,40 @@ pub(crate) struct ViewerTexts {
     pub(crate) from_front: Text,
     pub(crate) from_side: Text,
     pub(crate) about_overall: Text,
+}
+
+/// Why a PET has no uptake.
+pub(crate) struct Uptake {
+    /// Before the reason.
+    pub(crate) without: With1,
+    /// With one of the data below, and its name in the standard.
+    pub(crate) missing: With1,
+    /// The same, with its value.
+    pub(crate) wrong: With2,
+    pub(crate) other_units: With1,
+    pub(crate) not_by_weight: Text,
+    pub(crate) no_attenuation: Text,
+    pub(crate) no_decay: Text,
+    pub(crate) other_moment: With1,
+    pub(crate) several_injections: Text,
+    pub(crate) two_injection_times: Text,
+    /// The day and the hour of the injection, and those of the series.
+    pub(crate) far_apart: With2,
+    pub(crate) acquired_apart: Text,
+    /// The factor that the file says, and that of its hours.
+    pub(crate) decay: With2,
+    pub(crate) philips_disagrees: Text,
+    pub(crate) slices_differ: Text,
+
+    pub(crate) units: Text,
+    pub(crate) rescale: Text,
+    pub(crate) weight: Text,
+    pub(crate) injection: Text,
+    pub(crate) dose: Text,
+    pub(crate) half_life: Text,
+    pub(crate) injection_time: Text,
+    pub(crate) decay_correction: Text,
+    pub(crate) series_time: Text,
+    pub(crate) acquisition_time: Text,
+    pub(crate) philips_factors: Text,
 }
