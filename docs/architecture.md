@@ -149,6 +149,8 @@ What depends on what goes one way: `dicom` knows nothing of the rest; `volume` u
 - `src/cli/batch.rs` checks several copies, and writes a line of JSON and a row of a table
   for each one.
 - `src/cli/nifti.rs` saves one series as NIfTI, or all those of a folder.
+- `src/cli/pet.rs` measures a ball of a PET, as `src/mcp/pet.rs` does for the server: both
+  ask `src/viewer/measure.rs`.
 - `src/cli/tags.rs` lists the elements of a file, and covers what may say who the patient
   is. `src/cli/tags/names.rs` has the names of the elements, and which may be seen.
 - `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
@@ -210,6 +212,7 @@ ends. In `src/viewer/`, in Rust:
   `solid.rs` has whole series in memory: `cuts.rs` cuts them across their slices and
   `fusion.rs` finds a PET at the pixels of an image of another series. `overall.rs` makes
   the two pictures of a whole PET, and `voi.rs` measures what there is in a ball of it.
+  `measure.rs` gives those numbers to the commands and to the MCP server.
 - `sides.rs` finds towards where the patient is and where a slice is, and `places.rs`
   where all the images of a series are.
 - `page.rs` writes the page, `parts.rs` what it has for one image, `choices.rs` its list

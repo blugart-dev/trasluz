@@ -112,6 +112,12 @@ pub(super) fn help(lang: Language) -> String {
         ),
         (
             format!(
+                "pet-volume {folder} --series UID --voxel x,y,z | --point x,y,z --radius MM [--percent N | --suv N]"
+            ),
+            texts.pet_volume,
+        ),
+        (
+            format!(
                 "nifti {folder} --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale standard|philips] [--force]"
             ),
             texts.nifti,

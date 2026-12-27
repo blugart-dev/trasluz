@@ -561,6 +561,22 @@ pub(crate) struct Cli {
     /// The option and the largest value.
     pub(crate) at_most: With2,
     pub(crate) bad_voxel: With1,
+    pub(crate) bad_point: With1,
+    /// The option and what it was given.
+    pub(crate) above_zero: With2,
+    pub(crate) one_middle: Text,
+    pub(crate) one_threshold: Text,
+    /// What it takes to measure a volume.
+    pub(crate) pet_only: Text,
+    /// The folder has other slices of the series further in.
+    pub(crate) pet_other_slices: Text,
+    pub(crate) pet_unreadable: Text,
+    pub(crate) pet_outside: Text,
+    pub(crate) pet_missing: Text,
+    pub(crate) pet_too_many: Text,
+    pub(crate) pet_empty: Text,
+    /// The SUV that nothing gets to.
+    pub(crate) pet_below: With1,
     pub(crate) bad_plane: With1,
     pub(crate) bad_window: With1,
     /// The option, the words that it takes and what it was given.
@@ -614,6 +630,7 @@ pub(crate) struct Help {
     pub(crate) slice: Text,
     pub(crate) mip: Text,
     pub(crate) probe: Text,
+    pub(crate) pet_volume: Text,
     /// Stands for one DICOM file.
     pub(crate) file: Text,
     pub(crate) nifti: Text,

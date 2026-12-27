@@ -3,12 +3,13 @@ use serde_json::{Map, Value, json};
 use crate::i18n::Language;
 use crate::privacy::{is_known_body_part, safe_warning};
 use crate::render::{CropRect, Plane, RenderMetadata, RenderedImage};
+use crate::viewer::MOST_RADIUS;
 use crate::volume::{Volume, tells_of_a_mixture};
 
 use super::windows::window_json;
 use super::{
     DOCTOR_TOOL, LINE_PROFILE_TOOL, LIST_SERIES_TOOL, LIST_STUDIES_TOOL, MAX_IMAGE_SIZE,
-    PROBE_VOXEL_TOOL, REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL,
+    PET_VOLUME_TOOL, PROBE_VOXEL_TOOL, REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL,
     VOLUME_EXTREMA_TOOL, WindowInfo,
 };
 
@@ -452,6 +453,33 @@ pub(super) fn tools_list() -> Value {
                     "detail": detail_schema.clone()
                 },
                 "required": ["series_uid"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": PET_VOLUME_TOOL,
+            "title": "Uptake inside a ball of a PET",
+            "description": "Measure a ball of a PET through all its slices, as the viewer of Trasluz does and with the same numbers: volume_ml (the MTV if there is a threshold), suv_max with its voxel and place, suv_mean, suv_peak (the highest mean of a 1 ml ball around a counted voxel, which may take in uptake from outside this ball, and so be more than suv_max; null if it cannot be known) and tlg_g. SUV by body weight. Without a threshold all the ball is counted. A voxel is counted whole if its middle is inside; those that reach the threshold and are apart count too (parts). goes_on_outside says that what is counted reaches the edge of the ball and goes on: the volume could be larger. Whatever shines inside is counted, healthy or not. Only for a PET whose files leave no doubt of its SUV; otherwise the error says why. The first call for a folder checks all of its files, with those inside it. Not for diagnosis nor to decide a treatment.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": directory_schema,
+                    "series_uid": {"type": "string"},
+                    "x": {"type": "integer", "minimum": 0, "description": "Column of the voxel in the middle of the ball, with y (row) and z (slice), as in probe_voxel."},
+                    "y": {"type": "integer", "minimum": 0},
+                    "z": {"type": "integer", "minimum": 0},
+                    "center_mm": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Instead of x, y and z: the middle in patient-space millimetres (LPS)."},
+                    "radius_mm": {"type": "number", "exclusiveMinimum": 0, "maximum": MOST_RADIUS},
+                    "threshold_percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100, "description": "Count only from this percentage of the highest SUV of the ball on, such as 41."},
+                    "threshold_suv": {"type": "number", "exclusiveMinimum": 0, "description": "Instead of threshold_percent: count only from this SUV on."},
+                    "detail": detail_schema.clone()
+                },
+                "required": ["series_uid", "radius_mm"]
             },
             "annotations": {
                 "readOnlyHint": true,

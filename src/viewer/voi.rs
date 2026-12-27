@@ -28,11 +28,11 @@ const MOST_PEAK_SUMS: f64 = 1e9;
 /// of 1.65 mm make one of 9 litres, and those of 1 mm one of 2.
 const MOST_VOXELS: usize = 1 << 22;
 /// The largest ball that is asked for, in mm: more than a person.
-const MOST_RADIUS: f64 = 1000.0;
+pub(crate) const MOST_RADIUS: f64 = 1000.0;
 
 /// What is counted of a ball.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Rule {
+pub(crate) enum Rule {
     All,
     /// From this part of its highest value on.
     Part(f64),
@@ -64,11 +64,17 @@ impl Rule {
             return Some(Self::All);
         }
         match name.strip_suffix('p') {
-            Some(part) => decimal(part)
-                .filter(|part| *part > 0.0 && *part <= 100.0)
-                .map(|part| Self::Part(part / 100.0)),
-            None => decimal(name).filter(|suv| *suv > 0.0).map(Self::Suv),
+            Some(part) => Self::percent(decimal(part)?),
+            None => Self::suv(decimal(name)?),
         }
+    }
+
+    pub(crate) fn percent(part: f64) -> Option<Self> {
+        (part > 0.0 && part <= 100.0).then_some(Self::Part(part / 100.0))
+    }
+
+    pub(crate) fn suv(suv: f64) -> Option<Self> {
+        (suv > 0.0 && suv.is_finite()).then_some(Self::Suv(suv))
     }
 }
 
@@ -87,7 +93,7 @@ impl Ball {
 
 /// Why there are no numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Nothing {
+pub(crate) enum Nothing {
     /// A piece of it is out of what was scanned.
     Outside,
     /// A slice is missing inside.
@@ -99,10 +105,11 @@ enum Nothing {
 }
 
 /// The values of a grid as SUV, by their place.
-struct Uptake<'a> {
-    solid: &'a Solid,
-    grid: &'a Grid,
-    factor: f64,
+pub(super) struct Uptake<'a> {
+    pub(super) solid: &'a Solid,
+    pub(super) grid: &'a Grid,
+    /// Makes a value of the files an SUV.
+    pub(super) factor: f64,
 }
 
 impl Uptake<'_> {
@@ -188,17 +195,17 @@ fn box_of(first: [usize; 3], size: [usize; 3]) -> impl Iterator<Item = [usize; 3
 
 /// What is counted. A ball may have millions of voxels, so of each one there is
 /// only whether it is.
-struct Region {
+pub(super) struct Region {
     block: Block,
-    count: usize,
+    pub(super) count: usize,
     sum: f64,
-    max: f64,
+    pub(super) max: f64,
     /// Where that one is: of several, the first one.
-    top: [usize; 3],
+    pub(super) top: [usize; 3],
     /// The value from which on it is counted, if not all of it is.
-    from: Option<f64>,
+    pub(super) from: Option<f64>,
     /// Whether what is around the ball would be counted too: it may go on.
-    goes_on: bool,
+    pub(super) goes_on: bool,
 }
 
 /// The value at a point that is inside of a ball: with one of them missing there
@@ -502,15 +509,15 @@ fn drawn(view: &View<'_>, block: &Block, out: &mut String) {
 }
 
 /// What there is inside a ball.
-struct Found {
-    region: Region,
-    ml: f64,
-    mean: f64,
-    peak: Option<f64>,
-    pieces: usize,
+pub(super) struct Found {
+    pub(super) region: Region,
+    pub(super) ml: f64,
+    pub(super) mean: f64,
+    pub(super) peak: Option<f64>,
+    pub(super) pieces: usize,
 }
 
-fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Found, Nothing> {
+pub(super) fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Found, Nothing> {
     let grid = uptake.grid;
     let way: [f64; 3] = std::array::from_fn(|axis| ball.center[axis] - grid.origin[axis]);
     // They are at right angles.
@@ -529,7 +536,7 @@ fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Found, Nothing> {
 }
 
 /// Where the middle of a voxel is in the patient.
-fn place(grid: &Grid, point: [usize; 3]) -> [f64; 3] {
+pub(super) fn place(grid: &Grid, point: [usize; 3]) -> [f64; 3] {
     std::array::from_fn(|side| {
         let along = |axis: usize| point[axis] as f64 * grid.mm[axis] * grid.directions[axis][side];
         grid.origin[side] + along(0) + along(1) + along(2)
@@ -547,15 +554,10 @@ impl Nothing {
     }
 }
 
-/// What the page says of a ball, as JSON. `factor` makes a value of the files
-/// an SUV.
-pub(super) fn answer(solid: &Solid, grid: &Grid, factor: f64, ball: Ball, rule: Rule) -> Vec<u8> {
-    let uptake = Uptake {
-        solid,
-        grid,
-        factor,
-    };
-    let found = match work(&uptake, ball, rule) {
+/// What the page says of a ball, as JSON.
+pub(super) fn answer(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Vec<u8> {
+    let (solid, grid) = (uptake.solid, uptake.grid);
+    let found = match work(uptake, ball, rule) {
         Ok(found) => found,
         Err(nothing) => return nothing.told().to_string().into_bytes(),
     };

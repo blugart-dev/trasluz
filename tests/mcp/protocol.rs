@@ -71,6 +71,7 @@ fn mcp_protocol_initialize_ping_errors_and_tools_list() {
         "render_mip",
         "probe_voxel",
         "region_statistics",
+        "pet_volume",
     ] {
         let tool = tools
             .iter()

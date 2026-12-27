@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 use crate::hash::fnv1a64;
 use crate::privacy::{is_valid_uid, salted_hash};
 use crate::volume::{
-    Volume, is_link, load_selected_series_metadata, load_selected_series_metadata_private,
-    safe_skip_reason, series_uid_appears_in_other_directory,
+    SelectedSeries, Volume, is_link, load_selected_series_metadata,
+    load_selected_series_metadata_private, safe_skip_reason, series_uid_appears_in_other_directory,
 };
 
 use super::presentation::{MODALITY_TOKEN_POOL, is_valid_modality_code};
@@ -98,6 +98,27 @@ pub(super) fn is_directory_id(text: &str) -> bool {
     text.strip_prefix("dir-").is_some_and(|rest| {
         rest.len() == 16 && rest.chars().all(|character| character.is_ascii_hexdigit())
     })
+}
+
+/// The same, with those inside it.
+pub(super) fn tree_fingerprint(dir: &Path) -> Result<u64, String> {
+    let mut marks = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        marks.extend(directory_fingerprint(&folder)?.to_le_bytes());
+        let inside = fs::read_dir(&folder).map_err(|err| err.to_string())?;
+        let mut inside: Vec<PathBuf> = inside
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.is_dir() && !is_link(&metadata))
+            })
+            .collect();
+        inside.sort();
+        folders.append(&mut inside);
+    }
+    Ok(fnv1a64(&marks))
 }
 
 impl McpServer {
@@ -447,6 +468,40 @@ impl McpServer {
         Value::Object(map)
     }
 
+    /// What the files of a folder say of a series, without its pixels.
+    pub(super) fn selected_series(
+        &mut self,
+        dir: &Path,
+        series_uid: &str,
+    ) -> Result<SelectedSeries, String> {
+        let raw_uid = self.resolve_series_uid(series_uid);
+        let loaded = if self.show_free_text {
+            load_selected_series_metadata(dir, &raw_uid)
+        } else {
+            let reported_uid = self.emit_uid(&raw_uid);
+            load_selected_series_metadata_private(dir, &raw_uid, &reported_uid)
+        };
+        let mut selected = loaded.map_err(|err| err.to_string())?;
+        self.ensure_split_folder_warning(&mut selected.volume);
+        Ok(selected)
+    }
+
+    /// What a volume takes in memory, if it may.
+    pub(super) fn bytes_within_limit(&self, volume: &Volume) -> Result<usize, String> {
+        let bytes = volume_memory_bytes(volume)?;
+        if bytes > self.max_volume_bytes {
+            return Err(format!(
+                "volume memory budget exceeded: {:.2} MiB ({bytes} bytes) for {}x{}x{} exceeds per-volume limit {:.2} MiB",
+                bytes_to_mib(bytes),
+                volume.cols,
+                volume.rows,
+                volume.slices,
+                bytes_to_mib(self.max_volume_bytes)
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn cached_volume(
         &mut self,
         directory: &str,
@@ -480,36 +535,13 @@ impl McpServer {
             self.cache_bytes = self.cache_bytes.saturating_sub(removed.bytes);
         }
         {
-            let show_free_text = self.show_free_text;
-            let reported_uid = if show_free_text {
-                series_uid.to_string()
-            } else {
-                self.emit_uid(&raw_series_uid)
-            };
-            let loaded = if self.show_free_text {
-                load_selected_series_metadata(&dir, &raw_series_uid).map_err(|err| err.to_string())
-            } else {
-                load_selected_series_metadata_private(&dir, &raw_series_uid, &reported_uid)
-                    .map_err(|err| err.to_string())
-            };
-            let mut selected = loaded?;
-            self.ensure_split_folder_warning(&mut selected.volume);
-            let display_modality = if show_free_text {
+            let mut selected = self.selected_series(&dir, series_uid)?;
+            let display_modality = if self.show_free_text {
                 selected.volume.modality.clone()
             } else {
                 self.emit_modality(&selected.volume.modality)
             };
-            let estimated_bytes = volume_memory_bytes(&selected.volume)?;
-            if estimated_bytes > self.max_volume_bytes {
-                return Err(format!(
-                    "volume memory budget exceeded: {:.2} MiB ({estimated_bytes} bytes) for {}x{}x{} exceeds per-volume limit {:.2} MiB",
-                    bytes_to_mib(estimated_bytes),
-                    selected.volume.cols,
-                    selected.volume.rows,
-                    selected.volume.slices,
-                    bytes_to_mib(self.max_volume_bytes)
-                ));
-            }
+            let estimated_bytes = self.bytes_within_limit(&selected.volume)?;
             if estimated_bytes > self.max_cache_bytes {
                 return Err(format!(
                     "volume cache memory budget exceeded: requested {:.2} MiB exceeds total cache limit {:.2} MiB",

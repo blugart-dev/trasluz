@@ -253,8 +253,18 @@ fn the_name_and_the_caveat_are_always_in_sight() {
             assert!(text.contains(caveat), "{lang}: {text}");
         }
         for command in [
-            "series", "slice", "mip", "probe", "nifti", "tags", "doctor", "mcp", "--window",
-            "--voxel", "--lang",
+            "series",
+            "slice",
+            "mip",
+            "probe",
+            "pet-volume",
+            "nifti",
+            "tags",
+            "doctor",
+            "mcp",
+            "--window",
+            "--voxel",
+            "--lang",
         ] {
             assert!(help.contains(command), "{lang}: {command} in {help}");
         }
@@ -332,6 +342,41 @@ fn mistakes_are_explained_in_every_language() {
         ]),
         slice(&["--series", "1", "suelto"]),
         text(&["probe", &folder, series[0], series[1], "--voxel", "1,2"]),
+        text(&["pet-volume", &folder, series[0], series[1]]),
+        text(&[
+            "pet-volume",
+            &folder,
+            series[0],
+            series[1],
+            "--point",
+            "1,2",
+            "--radius",
+            "5",
+        ]),
+        text(&[
+            "pet-volume",
+            &folder,
+            series[0],
+            series[1],
+            "--voxel",
+            "0,0,0",
+            "--radius",
+            "0",
+        ]),
+        text(&[
+            "pet-volume",
+            &folder,
+            series[0],
+            series[1],
+            "--voxel",
+            "0,0,0",
+            "--radius",
+            "5",
+            "--suv",
+            "1",
+            "--percent",
+            "1",
+        ]),
         text(&["mcp", &folder, "--max-size", "0"]),
         text(&["mcp", &folder, "--bogus"]),
     ];

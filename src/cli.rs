@@ -23,6 +23,7 @@ mod doctor;
 mod messages;
 mod nifti;
 mod options;
+mod pet;
 mod tags;
 mod tone;
 
@@ -158,6 +159,16 @@ fn command_mip(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, 
     save_image(lang, &image, Path::new(&out)).map(|()| 0)
 }
 
+fn is_inside(lang: Language, volume: &Volume, [x, y, z]: [usize; 3]) -> Result<(), Error> {
+    if x >= volume.cols || y >= volume.rows || z >= volume.slices {
+        return Err(said((lang.texts().cli.outside)(
+            &format!("{x},{y},{z}"),
+            &format!("{}×{}×{}", volume.cols, volume.rows, volume.slices),
+        )));
+    }
+    Ok(())
+}
+
 fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Error> {
     let series_uid = options.text("series")?;
     let [x, y, z] = options.voxel()?;
@@ -165,12 +176,7 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<u8
 
     let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
     let volume = &selected.volume;
-    if x >= volume.cols || y >= volume.rows || z >= volume.slices {
-        return Err(said((lang.texts().cli.outside)(
-            &format!("{x},{y},{z}"),
-            &format!("{}×{}×{}", volume.cols, volume.rows, volume.slices),
-        )));
-    }
+    is_inside(lang, volume, [x, y, z])?;
     selected.load_native_slices(&[z])?;
     let result = selected.volume.probe(x, y, z)?;
     // Of the warnings, the ones that say whose the value may not be.
@@ -260,7 +266,16 @@ fn needs_a_folder(args: &[OsString], lang: Language) -> Error {
 fn is_command(text: &str) -> bool {
     matches!(
         text,
-        "series" | "slice" | "mip" | "probe" | "nifti" | "tags" | "doctor" | "mcp" | "help"
+        "series"
+            | "slice"
+            | "mip"
+            | "probe"
+            | "pet-volume"
+            | "nifti"
+            | "tags"
+            | "doctor"
+            | "mcp"
+            | "help"
     )
 }
 
@@ -280,6 +295,7 @@ fn run_command(args: &[OsString], lang: Language) -> Result<u8, Error> {
         "slice" => with_folder(command_slice),
         "mip" => with_folder(command_mip),
         "probe" => with_folder(command_probe),
+        "pet-volume" => with_folder(pet::command),
         "nifti" => with_folder(nifti::command),
         "tags" => tags::command(&args[1..], lang).map(|()| 0),
         "doctor" => doctor::command(&args[1..], lang),

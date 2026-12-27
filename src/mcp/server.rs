@@ -13,6 +13,7 @@ use super::args_line::parse_line_profile_args;
 use super::args_probe::{parse_extrema_args, parse_probe_args, parse_region_args};
 use super::args_render::parse_render_args;
 use super::doctor::parse_doctor_args;
+use super::pet::parse_pet_args;
 use super::presentation::tools_list;
 use super::protocol::{
     LineRead, error_response, negotiate_protocol_version, read_message_line, success_response,
@@ -20,8 +21,9 @@ use super::protocol::{
 };
 use super::{
     DEFAULT_MAX_CACHE_MB, DEFAULT_MAX_VOLUME_MB, DOCTOR_TOOL, LINE_PROFILE_TOOL, LIST_SERIES_TOOL,
-    LIST_STUDIES_TOOL, MAX_IMAGE_SIZE, MAX_MESSAGE_BYTES, McpError, McpServer, PROBE_VOXEL_TOOL,
-    REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL, ToolCallError, VOLUME_EXTREMA_TOOL,
+    LIST_STUDIES_TOOL, MAX_IMAGE_SIZE, MAX_MESSAGE_BYTES, McpError, McpServer, PET_VOLUME_TOOL,
+    PROBE_VOXEL_TOOL, REGION_STATISTICS_TOOL, RENDER_MIP_TOOL, RENDER_SLICE_TOOL, ToolCallError,
+    VOLUME_EXTREMA_TOOL,
 };
 
 impl McpServer {
@@ -104,6 +106,13 @@ impl McpServer {
             LINE_PROFILE_TOOL | "line-profile" | "lineProfile" | "line" | "profile" => {
                 let args = parse_line_profile_args(arguments)?;
                 Ok(match self.tool_line_profile(args) {
+                    Ok(text) => tool_text(text),
+                    Err(message) => tool_error(message),
+                })
+            }
+            PET_VOLUME_TOOL | "pet-volume" | "petVolume" => {
+                let args = parse_pet_args(arguments)?;
+                Ok(match self.tool_pet_volume(&args) {
                     Ok(text) => tool_text(text),
                     Err(message) => tool_error(message),
                 })
@@ -289,6 +298,7 @@ pub fn serve_stdio_with_limits_and_privacy(
         max_cache_bytes,
         cache_bytes: 0,
         use_counter: 0,
+        meter: None,
     };
     let root_path = server.root.clone();
     server.register_directory_path(&root_path);

@@ -468,6 +468,7 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   - `trasluz slice <dir> --series UID --plane P --index N --window C,W --out f.png`
   - `trasluz mip <dir> --series UID --plane P --window C,W --out f.png`
   - `trasluz probe <dir> --series UID --voxel x,y,z`
+  - `trasluz pet-volume <dir> --series UID --voxel x,y,z | --point x,y,z --radius MM [--percent N | --suv N]`
   - `trasluz <path>` checks it and opens the report (a file dropped on the
     program); `trasluz` alone explains this and reads a path.
   - `trasluz doctor <path> [--out report.html] [--json-out report.json] [--show-free-text]`
@@ -554,8 +555,8 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   implemented with `serde_json` only. Supported protocol versions are negotiated
   from the advertised list, falling back to the latest.
 - Tools are `list_series`, `list_studies`, `render_slice`, `render_mip`,
-  `probe_voxel`, `region_statistics`, `volume_extrema`, `line_profile`, and
-  `doctor`.
+  `probe_voxel`, `region_statistics`, `volume_extrema`, `line_profile`,
+  `pet_volume`, and `doctor`.
 - Root confinement:
   - Server root is canonicalized; paths are confined to it and reject absolute
     paths, `..`, NULs, symlinks, and Windows reparse points.
@@ -608,6 +609,17 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
     `step_mm`/`samples`, trilinear values, cumulative distance, patient
     coordinates, nearest voxels, and total length. Endpoints and all samples are
     bounds-checked on all three axes.
+- A ball of a PET (`pet_volume`, and `trasluz pet-volume`):
+  - The numbers come from `voi.rs`, that of the viewer, through `viewer/measure.rs`. A second
+    way to work them out, with a `Volume`, would sooner or later give others.
+  - So the folder is checked first: whether the SUV is sure is known from all the files of a
+    series. That is slow, and the server keeps the last check, without its pixels, while
+    nothing changes in the folder nor in those inside it.
+  - The middle and the highest voxel are told as `probe` does, whose slices may be in another
+    order than those of the check. They are matched by their place in the patient, and if they
+    are not the same ones there is no number.
+  - A reason without what the files have written: the time of an injection or a weight go
+    to the viewer, which does not leave the computer, and not here.
 - Render metadata includes screen edges, image-to-voxel/patient mapping,
   warnings, and optional shear fields. Long formulas and slice-origin arrays
   are emitted only with `detail=true`, except information required to interpret

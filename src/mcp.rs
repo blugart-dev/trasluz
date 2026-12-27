@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::render::Window;
+use crate::viewer::Meter;
 use crate::volume::Volume;
 
 mod args;
@@ -13,6 +14,7 @@ mod args_probe;
 mod args_render;
 mod doctor;
 mod geometry;
+mod pet;
 mod presentation;
 mod protocol;
 mod server;
@@ -38,6 +40,7 @@ const PROBE_VOXEL_TOOL: &str = "probe_voxel";
 const REGION_STATISTICS_TOOL: &str = "region_statistics";
 const VOLUME_EXTREMA_TOOL: &str = "volume_extrema";
 const LINE_PROFILE_TOOL: &str = "line_profile";
+const PET_VOLUME_TOOL: &str = "pet_volume";
 const DOCTOR_TOOL: &str = "doctor";
 
 #[derive(Debug)]
@@ -142,6 +145,9 @@ struct McpServer {
     max_cache_bytes: usize,
     cache_bytes: usize,
     use_counter: u64,
+    /// Of the last folder where a PET was measured, as it was then: its check takes
+    /// long. Without its pixels.
+    meter: Option<(PathBuf, u64, Meter)>,
 }
 
 struct CachedVolume {

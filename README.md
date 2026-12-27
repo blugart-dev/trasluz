@@ -206,6 +206,8 @@ medical device, and the images it shows are not enough for a diagnosis.**
     if the ball goes out of the images or a slice is missing inside, nor a SUVpeak if its
     ball would, or if there are so many voxels (some litres) that it would take too long.
     A ball has two million voxels at the most: 9 litres with those of 1.65 mm.
+  - `trasluz pet-volume` and the tool `pet_volume` of the MCP server give the same numbers
+    for the same ball.
 - Each image keeps all that was measured on it, with a list to delete one or all. It is
   still there after going to another image or to the report, and is lost when the tab
   is closed. Nothing is written in the copy.
@@ -324,6 +326,7 @@ trasluz series <dir>
 trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
+trasluz pet-volume <dir> --series UID --voxel x,y,z | --point x,y,z --radius MM [--percent N | --suv N]
 trasluz nifti <dir> --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale philips] [--force]
 trasluz nifti <dir> --all --out <folder> [--as nii.gz|nii] [--tilt ...] [--scale ...] [--force]
 trasluz tags <file> [--show-free-text]
@@ -355,7 +358,7 @@ With several copies it is the worst one (see `doctor`). With 2 to 6 the JSON and
 report are written as always, and so is that of `nifti --all` when it is 1 for a file. Dropping a copy on the
 program ends with 0 whatever it has: it is for people.
 
-`series`, `slice`, `mip`, `probe` and `nifti` read folders. A ZIP has to be unpacked first,
+`series`, `slice`, `mip`, `probe`, `pet-volume` and `nifti` read folders. A ZIP has to be unpacked first,
 or checked whole with `doctor`.
 
 ### `trasluz series <dir>`
@@ -419,7 +422,7 @@ Writes compact JSON (one line, trailing newline):
   scale gives other values than the one of the standard (see `nifti`).
 - Images of two people are never put together, though they have one
   `SeriesInstanceUID`, whichever folders they are in. That series goes to `skipped`
-  with its reason, and `slice`, `mip`, `probe` and `nifti` refuse it. People are told
+  with its reason, and `slice`, `mip`, `probe`, `pet-volume` and `nifti` refuse it. People are told
   apart as `doctor` does it. If it only may be so, or the images are of two studies or
   have different points of reference (`FrameOfReferenceUID`), the volume is made and
   has a warning, also in `probe`.
@@ -488,6 +491,40 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
   geometry; geometry-less color series are never presented as measurable
   volumes. MIP, region statistics, volume extrema, line profiles, and scalar
   probing are refused for color images with a clear gray-only reason.
+
+### `trasluz pet-volume ...`
+
+Measures a ball of a PET through all its slices, and writes JSON (here in several lines):
+
+```json
+{"unit":"SUVbw","center_mm":[2.34375,2.34375,-531.42999267578],"radius_mm":15.0,
+ "counted_from_suv":1.0692011992730566,"voxels":111,"volume_ml":7.975414966310023,
+ "suv_max":2.607807803105016,"suv_mean":1.460823129814504,"suv_peak":2.146447685811882,
+ "tlg_g":11.650670652654444,
+ "max":{"voxel":{"x":66,"y":65,"z":133},"patient_mm":[11.71875,7.03125,-531.3899917602495]},
+ "parts":1,"goes_on_outside":true,"warnings":[]}
+```
+
+- **They are the numbers of the viewer** for the same ball: one part of the program works
+  them out for both, and [the viewer](#the-images) says how. They are written without rounding.
+- The middle is a voxel, as those of `probe` (`--voxel`), or a place of the patient in LPS mm
+  (`--point`), which need not be the middle of a voxel. `--radius` is in mm, up to 1000.
+  Numbers have a point for their decimals in every language.
+- All the ball is counted, or what reaches a part of its highest SUV (`--percent 41`) or an
+  SUV (`--suv 2.5`). `counted_from_suv` is that threshold, or `null`.
+- `max.voxel` may be given to `probe`, whose value is that of the file, not in SUV. Its
+  `patient_mm` may be some hundredths of a millimetre from that of `probe`: here the slices
+  are taken as evenly spaced.
+- `suv_peak` is `null` if its ball goes out of the images or needs a slice that is missing,
+  or if there are too many voxels. It may be more than `suv_max`: it takes in what is next to
+  the ball.
+- `goes_on_outside` says that what is counted reaches the edge of the ball and goes on: the
+  volume could be larger. **What shines in the ball is counted, healthy or not.**
+- Without a number there is no JSON, and it exits with 1 and says why: the ball goes out of
+  the images, a slice is missing inside, nothing reaches the threshold, or the series is not a
+  PET whose files leave no doubt of its SUV.
+- **It checks the whole folder each time**, as the viewer does before it opens: give it one
+  with little more than the study. Not for a diagnosis nor to decide a treatment.
 
 ### `trasluz nifti ...`
 
@@ -812,7 +849,7 @@ flat by default.
 
 All tools accept optional `directory` (opaque folder id or explicit relative
 path, default `.`). Selected-series tools (`slice`/`mip`/`probe`/render/probe/
-region/extrema/line) load the folder they are given (flat). Scanning checks the
+region/extrema/line/PET volume) load the folder they are given (flat). Scanning checks the
 132-byte Part 10 preamble first and bounds files at 512 MiB before reading the
 rest.
 
@@ -827,6 +864,7 @@ rest.
 | `region_statistics` | `directory?`, `series_uid`, native `slice` **or** rendered-image `plane`,`index`,`size`, `shape` (`rectangle`/`circle`), rectangle `x,y,width,height` (or `x0,y0,x1,y1`), circle `center_x,center_y` + `radius` or `radius_mm`, `detail?` | JSON with `min`, `max`, `mean`, population `standard_deviation`/`std_dev`, `count`, `area_mm2`, `pixel_spacing_mm`, mapped `voxel` region (plus `warnings` when non-empty). Circles leaving slice/image bounds are rejected, never clipped |
 | `volume_extrema` | `directory?`, `series_uid`, optional `box` (`{x0,y0,z0,x1,y1,z1}` exclusive, `{x,y,z,width,height,depth}`, array, or comma string), `detail?` | JSON `{min:{value,voxel,patient_mm}, max:{...}, count, box}` (plus `warnings` when non-empty) |
 | `line_profile` | `directory?`, `series_uid`, `start`/`end` (voxel `{x,y,z}`, `[x,y,z]`, `{patient_mm:[...]}`, or string) or `start_mm`/`end_mm`, optional `step_mm?` or `samples?`, `detail?` | JSON with endpoints, `length_mm`, `step_mm`, and `samples:[{distance_mm, patient_mm, voxel, value}]` sampled in patient millimetres (plus `warnings` when non-empty). Out-of-volume points on any axis are rejected, not clamped |
+| `pet_volume` | `directory?`, `series_uid`, `x`,`y`,`z` (voxel, as in `probe_voxel`) **or** `center_mm` (`[x,y,z]`, LPS), `radius_mm`, `threshold_percent?` or `threshold_suv?`, `detail?` | The JSON of [`trasluz pet-volume`](#trasluz-pet-volume-), always with `warnings`: the numbers of the viewer for a ball of a PET. The error says why there are none. The first call for a folder checks all of it, with the folders inside it; the check is kept until a file changes. If those have more slices of the series it is refused, as the other tools do not see them |
 
 `region_statistics`, `volume_extrema`, and `line_profile` are gray-only and
 refuse color series with a clear reason. `list_series`/`list_studies` entries
@@ -1088,7 +1126,7 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   fit the other. Distances, angles and areas cannot be moved, and all measurements are lost
   when the tab is closed, except in the pictures that were saved; those are of one image
   each. The volumes of a PET are balls with a threshold: they cannot be painted by hand nor
-  exported, and are not in the MCP server. SUV by body weight only: no SUL, and no threshold
+  exported. SUV by body weight only: no SUL, and no threshold
   from the liver. An ultrasound made smaller whose calibrated parts still fit in the image
   cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,

@@ -30,6 +30,7 @@ pub mod jpeg_ls;
 pub mod mcp;
 pub mod nifti;
 pub mod pack;
+pub mod pet;
 pub mod viewer;
 
 pub const TAG_SERIES_UID: Tag = (0x0020, 0x000E);

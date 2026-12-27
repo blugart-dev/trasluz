@@ -136,6 +136,27 @@ impl Options {
             .ok_or_else(|| said((self.texts().cli.bad_voxel)(&text)))
     }
 
+    /// A place of the patient, in mm.
+    pub(super) fn point(&mut self) -> Result<[f64; 3], Error> {
+        let text = self.text("point")?;
+        let numbers: Option<Vec<f64>> = text.split(',').map(real_number).collect();
+        numbers
+            .and_then(|numbers| numbers.try_into().ok())
+            .ok_or_else(|| said((self.texts().cli.bad_point)(&text)))
+    }
+
+    /// A number above 0 and up to `most`.
+    pub(super) fn measure(&mut self, name: &str, most: f64) -> Result<f64, Error> {
+        let text = self.text(name)?;
+        let texts = &self.texts().cli;
+        let option = format!("--{name}");
+        match real_number(&text).filter(|number| *number > 0.0) {
+            Some(number) if number <= most => Ok(number),
+            Some(_) => Err(said((texts.at_most)(&option, &most.to_string()))),
+            None => Err(said((texts.above_zero)(&option, &text))),
+        }
+    }
+
     pub(super) fn has(&self, name: &str) -> bool {
         self.values.contains_key(name)
     }
@@ -188,6 +209,12 @@ fn whole_number(text: &str) -> Option<usize> {
     (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
+}
+
+/// With a point for its decimals in every language, and never infinite.
+fn real_number(text: &str) -> Option<f64> {
+    let number: f64 = text.trim().parse().ok()?;
+    number.is_finite().then_some(number)
 }
 
 /// `name` is an option or a variable of the environment.

@@ -328,13 +328,14 @@ fn a_doubt_says_which_data_differ() {
     assert!(!warnings.contains("patient name"), "{warnings}");
 }
 
-const TOOLS: [&str; 6] = [
+const TOOLS: [&str; 7] = [
     "render_slice",
     "render_mip",
     "probe_voxel",
     "region_statistics",
     "volume_extrema",
     "line_profile",
+    "pet_volume",
 ];
 
 fn arguments(tool: &str, directory: &str) -> Value {
@@ -343,6 +344,7 @@ fn arguments(tool: &str, directory: &str) -> Value {
         "render_slice" => json!({"plane": "axial", "index": 0, "window": "500,1000"}),
         "render_mip" => json!({"plane": "axial", "window": "500,1000"}),
         "probe_voxel" => json!({"x": 1, "y": 1, "z": 1}),
+        "pet_volume" => json!({"x": 1, "y": 1, "z": 1, "radius_mm": 5}),
         "region_statistics" => {
             json!({"slice": 0, "shape": "rectangle", "x": 0, "y": 0, "width": 2, "height": 2})
         }
@@ -432,7 +434,8 @@ fn the_server_says_what_is_not_sure() {
                         says(&series["warnings"].to_string(), expected, &what);
                     }
                 }
-                for tool in TOOLS {
+                // This one is no PET: `pet_volume.rs` has one like it.
+                for tool in TOOLS.into_iter().filter(|tool| *tool != "pet_volume") {
                     let result = session.call_tool(tool, arguments(tool, "all"));
                     assert_ok(&result, tool);
                     let warnings = content_json(&result)["warnings"].to_string();

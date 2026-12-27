@@ -13,6 +13,9 @@ with `0.`, anything may change from one to the next.
   may have its own threshold, and one list is still for all of them.
 - **A PET volume can be drawn on the CT with the PET over it**, and is the same one there and
   on the PET alone, with the same numbers.
+- **`trasluz pet-volume`, and `pet_volume` in the MCP server**, measure a ball of a PET with
+  the numbers of the viewer: volume, SUVmax and its voxel, SUVmean, SUVpeak and TLG, of all
+  the ball or from a threshold on. If there is no number, they say why.
 - **A very large ball in a PET does not use up the memory.** In a series of 400 x 400 x 400
   voxels one of 40 cm took 2 GB, which could end the program, and the planes waited
   for it some 18 seconds. Now a ball may have up to some two million voxels, the page

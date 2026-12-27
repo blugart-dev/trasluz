@@ -19,7 +19,7 @@ use super::overall::pictures;
 use super::places::Places;
 use super::sides::{position, sides};
 use super::solid::Solid;
-use super::voi::{self, Ball, Rule};
+use super::voi::{self, Ball, Rule, Uptake};
 
 /// Larger sides than this are reduced: no screen shows more, and some
 /// browsers do not draw it.
@@ -202,16 +202,33 @@ impl Images {
         (is_known && ball.is_sensible()).then_some((series, ball, Rule::named(rule)?))
     }
 
-    /// What there is inside it, as JSON. It may take a second, and the images do
-    /// not wait for it.
+    /// What there is inside it, as JSON.
     pub(super) fn uptake(&self, (series, ball, rule): (usize, Ball, Rule)) -> Option<Vec<u8>> {
+        self.measure(series, |uptake| voi::answer(uptake, ball, rule))
+    }
+
+    /// Works with all the values of a series. It may take a second, and the images do
+    /// not wait for it.
+    pub(super) fn measure<T>(
+        &self,
+        series: usize,
+        work: impl FnOnce(&Uptake<'_>) -> T,
+    ) -> Option<T> {
         let _alone = self
             .measuring
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let factor = self.albums[series].unit.factor();
         let (solid, grid) = self.solid(series)?;
-        Some(voi::answer(&solid, grid, factor, ball, rule))
+        Some(work(&Uptake {
+            solid: &solid,
+            grid,
+            factor,
+        }))
+    }
+
+    pub(super) fn album(&self, series: usize) -> Option<&Album> {
+        self.albums.get(series)
     }
 
     /// A whole series, which stays in memory with the one that was used before: a PET

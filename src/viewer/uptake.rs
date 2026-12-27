@@ -24,6 +24,22 @@ fn datum(datum: Datum, lang: Language) -> String {
     format!("{name} ({element})")
 }
 
+/// The same as `why`, for an answer that may go further than this computer: without
+/// what the files have written there, such as an hour or a weight.
+pub(super) fn why_covered(reason: &NoUptake, lang: Language) -> String {
+    const COVERED: &str = "…";
+    let texts = &lang.texts().uptake;
+    let covered = match reason {
+        NoUptake::Wrong(what, _) => (texts.wrong)(&datum(*what, lang), COVERED),
+        NoUptake::OtherUnits(_) => (texts.other_units)(COVERED),
+        NoUptake::OtherMoment(_) => (texts.other_moment)(COVERED),
+        NoUptake::FarApart { .. } => (texts.far_apart)(COVERED, COVERED),
+        // The rest have only names of the standard, and how much something decayed.
+        _ => return why(reason, lang),
+    };
+    (texts.without)(&covered)
+}
+
 pub(super) fn why(reason: &NoUptake, lang: Language) -> String {
     let texts = &lang.texts().uptake;
     let code = |text: &str| -> String {
