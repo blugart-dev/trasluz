@@ -173,9 +173,14 @@ medical device, and the images it shows are not enough for a diagnosis.**
   goes on in others and has the next tool. In a radiograph there are values and no size, and in a colour
   image a size and no values. Not where the image is shown reduced (over 4096 pixels),
   nor in the view of a whole PET.
-- **PET volume**: a ball, dragged from the middle of the spot outwards and seen in every
-  slice and plane that it crosses. What is counted of it is outlined: all the ball, or
-  what reaches a part of its highest SUV (41 % unless another one is written) or an SUV.
+- **PET volume**: a ball, dragged from the middle of the spot outwards, with its radius
+  written next to it meanwhile. A dashed violet line shows it in every slice and plane that
+  it crosses, whatever is counted. A solid green one goes around what is counted of it: all
+  the ball, or what reaches a part of its highest SUV (41 % unless another one is written)
+  or an SUV.
+  - In three planes the cross goes to its SUVmax by itself after drawing it, unless another
+    thing is done before the numbers come. In one plane the slice stays, as somebody is
+    looking at it. A button of each ball goes to its highest value at any time.
   - **Volume** (ml): of the voxels that are counted, whole, if their middle is in the ball.
     With a threshold it is the **MTV**. Voxels that reach it and are apart from the rest
     are counted too, and the page says in how many parts it all is.
@@ -307,7 +312,7 @@ trasluz series <dir>
 trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
-trasluz nifti <dir> --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale philips]
+trasluz nifti <dir> --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale philips] [--force]
 trasluz tags <file> [--show-free-text]
 trasluz <folder, disc or ZIP>
 trasluz doctor <folder, disc or ZIP> [--out report.html] [--json-out report.json] [--show-free-text]
@@ -320,8 +325,8 @@ All accept `--lang en|es|fr|de|pt|it` ([languages](#languages)).
 Flags may be given in any order after `<dir>`, as `--flag value` or
 `--flag=value`. Missing, duplicate, unknown, or invalid options are errors.
 What could not be done exits with 1, a diagnostic on stderr and no partial JSON, PNG or
-NIfTI. `slice`, `mip` and `nifti` do not create missing parent directories for `--out`,
-and replace a file that is there.
+NIfTI. `slice`, `mip` and `nifti` do not create missing parent directories for `--out`.
+`slice` and `mip` replace a file that is there; `nifti` only does with `--force`.
 
 | Exit code | |
 | --- | --- |
@@ -478,6 +483,8 @@ Saves a grayscale series as one NIfTI-1 file for the programs of neuroimaging (`
 `datatype`, `scl_slope`, `scl_inter`, `values`, `affine`, `straight`, `gantry_tilt_deg` if
 it was tilted, `resampled`, `fill_value` if it was, `largest_error_mm` and `warnings`.
 
+- **A file that is already there is not replaced**: it exits with 1, says so and does not
+  touch it. `--force` replaces it. It takes no value.
 - **Place.** The voxels are in the order of `probe` (column, row, slice) and `affine`
   takes them to millimetres towards the right, the front and the head, as NIfTI wants.
   DICOM, and `probe`, count towards the left and the back: x and y have the other sign.

@@ -3,11 +3,16 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## Unreleased
+## 0.1.0-beta.6
 
+- **`trasluz nifti` does not replace a file that is already there** unless `--force` is
+  given: it exits with 1 and does not touch it. **It did before, without a word**: scripts
+  that write over the same name have to add `--force`.
 - **PET volume** in the viewer: a ball through all the slices, or what in it reaches a part
   of its highest SUV or an SUV. It gives the volume (MTV) in ml, SUVmax, SUVmean, SUVpeak
-  and TLG, and outlines what is counted in the three planes. Only in a PET with SUV and
+  and TLG. The ball is seen in every slice and plane that it crosses, with what is counted
+  of it outlined apart, and its radius is told while it is drawn. In three planes the cross
+  then goes to its SUVmax, and a button goes there at any time. Only in a PET with SUV and
   with its slices at even distances; if a slice is missing inside the ball, or the ball goes
   out of the images, there is no number. The README says how each one is worked out: there
   is more than one way, and other programs may give other numbers.
