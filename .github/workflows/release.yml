@@ -1,5 +1,6 @@
 # A tag `v*` builds the programs and leaves them in a draft that nobody else
-# sees. Publishing it is done by hand.
+# sees. Publishing it is done by hand. Pull requests never get here. As in ci.yml, the
+# actions are only those of GitHub, by the tag of their major version.
 name: Release
 
 on:
@@ -15,6 +16,7 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,6 +50,7 @@ jobs:
             name: linux-x64
             rustflags: ""
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
       NAME: ${{ matrix.name }}
@@ -68,8 +71,8 @@ jobs:
           case "$NAME" in
             windows-*)
               mv target/release/trasluz.exe "dist/$base.exe"
-              # The .exe travels alone, so the notices go beside it.
-              cp THIRD-PARTY-LICENSES.txt dist/
+              # The .exe travels alone, so the licences and the notices go beside it.
+              cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt dist/
               ;;
             *)
               mv target/release/trasluz "dist/$base/"
@@ -93,6 +96,7 @@ jobs:
   draft:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Only this job can write, and it runs nothing of the dependencies.
     permissions:
       contents: write

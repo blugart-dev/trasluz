@@ -4,7 +4,10 @@ version = "0.1.0-beta.7"
 edition = "2024"
 description = "Trasluz: check your medical images. DICOM copy checks, volume assembly and CPU reslicing (not a medical device)"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/blugart-dev/trasluz"
 readme = "README.md"
+keywords = ["dicom", "medical-imaging", "viewer", "nifti", "mcp"]
+categories = ["command-line-utilities", "multimedia::images", "science"]
 
 [dependencies]
 png = "0.18.1"

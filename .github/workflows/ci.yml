@@ -1,3 +1,8 @@
+# Runs for the pull requests of anybody, whose code it executes. So it has no secrets,
+# its token can only read, and it must never become `pull_request_target`.
+#
+# The actions are only those of GitHub, by the tag of their major version. To pin them by
+# commit, look for the SHA of each one in its own repository.
 name: CI
 
 on:
@@ -9,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the one before. Those of `master` all end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -16,8 +26,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
@@ -30,7 +43,10 @@ jobs:
           RUST_BACKTRACE: 1
         run: cargo +stable test --locked --no-fail-fast 2>&1 | LC_ALL=C cut -b 1-4000
       - run: cargo +stable build --locked --release
+      # Not from a pull request: nobody should download from here a program that a
+      # stranger wrote.
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: trasluz-${{ runner.os }}-${{ runner.arch }}
           path: |
