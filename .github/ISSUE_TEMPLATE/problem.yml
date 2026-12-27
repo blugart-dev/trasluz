@@ -1,0 +1,58 @@
+name: Something goes wrong
+description: An error, a wrong value, or something that is hard to use
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        # 🛑 NEVER attach data of a patient
+        **No images, no DICOM files, no reports, no screenshots of a study. Not even your own.**
+        This page is public, and what is deleted from it has already been copied. Describe it in words.
+
+        Trasluz is not a medical device, and nobody here can tell you what an image means. Ask your doctor.
+  - type: checkboxes
+    id: no-patient-data
+    attributes:
+      label: Before you go on
+      options:
+        - label: There is no data of any patient here, nor names, paths or UIDs that may lead to one.
+          required: true
+        - label: This is not a vulnerability, which goes in private (see SECURITY.md).
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: It is in the name of the file that you downloaded.
+      placeholder: 0.1.0-beta.7
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: Text of the message, if there is one
+      description: Take out names, paths and UIDs first.
+      render: text
+  - type: textarea
+    id: file
+    attributes:
+      label: What kind of file is it?
+      description: >-
+        In words: CT, MR, PET..., the maker of the scanner, how it is compressed. If it is of a public
+        collection, its name and identifier. Do not attach the file.

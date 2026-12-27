@@ -1,0 +1,24 @@
+name: Idea or translation
+description: Something that is missing, or a text that should say something else
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        # 🛑 NEVER attach data of a patient
+        **No images, no DICOM files, no reports, no screenshots of a study. Not even your own.**
+        This page is public, and what is deleted from it has already been copied.
+  - type: checkboxes
+    id: no-patient-data
+    attributes:
+      label: Before you go on
+      options:
+        - label: There is no data of any patient here.
+          required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What is it for, and how would you like it?
+      description: For a text, say the language, what it says now and what it should say.
+    validations:
+      required: true
