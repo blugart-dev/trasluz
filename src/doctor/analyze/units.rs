@@ -53,10 +53,8 @@ fn suv_of_all(images: &[&DicomImage]) -> Result<f64, NoUptake> {
         factors.push(suv_factor(image)?);
     }
     let first = *factors.first().ok_or(NoUptake::Missing(Datum::Units))?;
-    if factors
-        .iter()
-        .any(|factor| (factor / first - 1.0).abs() >= 1e-6)
-    {
+    let is_first = |factor: &f64| (factor / first - 1.0).abs() < 1e-6;
+    if !factors.iter().all(is_first) {
         return Err(NoUptake::SlicesDiffer);
     }
     // Where two places of the bed meet, a slice may have the hour of one and
@@ -145,7 +143,12 @@ fn uptake_of_activity(image: &DicomImage) -> Result<f64, NoUptake> {
         "START" => until_start(image)?,
         other => return Err(NoUptake::OtherMoment(other.to_string())),
     };
-    Ok(grams / (dose * (-elapsed / half_life).exp2()))
+    let factor = grams / (dose * (-elapsed / half_life).exp2());
+    // With one so short, nothing would be left of the dose.
+    match factor.is_finite() {
+        true => Ok(factor),
+        false => Err(NoUptake::Wrong(Datum::HalfLife, half_life)),
+    }
 }
 
 /// When the series begins, and how long after it each frame does, in seconds.

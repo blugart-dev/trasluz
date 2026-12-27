@@ -306,6 +306,15 @@ fn a_doubt_in_any_of_it_leaves_a_pet_without_uptake() {
             changed(&|dose| dose.half_life = ""),
         ),
         (
+            "half-life of a second",
+            "RadionuclideHalfLife): 1 s",
+            Dose {
+                half_life: "1",
+                decay_factor: "",
+                ..USUAL
+            },
+        ),
+        (
             "half-life 0",
             "RadionuclideHalfLife): 0 s",
             changed(&|dose| dose.half_life = "0"),
