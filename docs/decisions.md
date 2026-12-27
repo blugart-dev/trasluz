@@ -23,8 +23,9 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   `src/cli.rs` owns the command line, and `src/mcp` owns the read-only stdio
   server. What two of them need is below both and in one place: who the images are
   of (`src/identity.rs`) and what may be shown (`src/privacy.rs`).
-- All test DICOM data is generated synthetically at run time; no patient data
-  or binary fixtures are stored in the repository.
+- All test DICOM files are generated while the tests run. The only binary fixtures
+  are compressed streams of synthetic pictures (`tests/fixtures`), with the programs
+  that make them in `tools/oracle`. There is no patient data in the repository.
 - Trasluz is not a medical device. Licence is `MIT OR Apache-2.0`.
 
 ## DICOM Part 10 parsing and transfer syntaxes
@@ -349,7 +350,7 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   least-squares single-shear slope is fitted. Residuals beyond the in-plane
   tolerance are refused as irregular offsets.
 - Nominal z spacing uses a consistent positive `SpacingBetweenSlices` hint when
-  every gap is an integer multiple of it, otherwise the smallest positive
+  every gap is an integer multiple of it, otherwise the median
   actual gap for multi-slice stacks, or `SpacingBetweenSlices` then
   `SliceThickness` then `1.0 mm` for a single slice. Gaps are reported as
   warnings and preserved geometrically using actual `z_positions_mm`.
@@ -481,7 +482,7 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   `slices`, `spacing_mm`, `warnings`, optional `description`, and skipped
   entries. `probe` writes `{"value":...,"patient_mm":[x,y,z]}`.
 - `slice`/`mip` write only the PNG to `--out`, create no missing parent
-  directories, and write JSON warnings to stderr. All failures exit with 1
+  directories, and write warnings to stderr, one per line. All failures exit with 1
   and a diagnostic on stderr, and no panic text.
 - The exit code of `doctor` is its verdict (0 `ok` and `notice`, 2 `problem`, 3
   `unusable`, 4 `unchecked`, 5 `no_studies`): who runs it from a script reads that
@@ -521,8 +522,8 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
 ## Languages
 
 - The texts for people are in English, Spanish, French, German, Brazilian
-  Portuguese and Italian. The last four are marked as beta in the README until
-  a native speaker reviews them.
+  Portuguese and Italian. The last four are marked as beta in the README and in
+  [cli.md](cli.md#languages) until a native speaker reviews them.
 - A catalogue is a struct with one field per text and no default, and each
   language a `static` of it. Texts with data are functions from the data to
   the text, written with a macro in which a placeholder that is missing or
@@ -571,11 +572,11 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   DICOM modality codes and body-part terms are allow-listed; unknown free text
   is omitted or tokenized.
 - Privacy:
-  - Patient name/ID/birth date and accession number are redaction tokens and
-    are never emitted directly. Untrusted text is filtered and skipped file
-    paths are sanitized.
+  - Patient name, ID, birth date and accession number are not fields of any
+    answer, with any option. Untrusted text is left out, not rewritten.
   - Study/series free-text descriptions are omitted by default and exposed only
-    with `--show-free-text` (identifiers still redacted).
+    with `--show-free-text`. They are then as the files have them, with nothing
+    redacted: they may repeat a name or a number of the patient.
   - Safe structural descriptors (modality, dimensions, spacing, split
     attributes, b-value, body-part allow-list) remain available.
   - Skipped entries carry safe reason categories by default and omit file names;
@@ -602,7 +603,7 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
     from sampled pixels and reported with mm counts.
   - Image-coordinate region statistics require a render whose normal is the
     native slice axis.
-- Missing tools:
+- Values of a volume and along a line:
   - `volume_extrema` scans the whole volume or an exclusive voxel box and
     reports min/max values with voxel and patient coordinates.
   - `line_profile` samples between voxel or patient-mm endpoints with optional
@@ -625,7 +626,8 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   are emitted only with `detail=true`, except information required to interpret
   shear-corrected mappings.
 - Memory limits for MCP images and caches are configurable through the server
-  entry points and environment variables documented in the README.
+  entry points and environment variables documented in
+  [mcp.md](mcp.md).
 
 ## Performance and resource bounds
 
@@ -681,5 +683,5 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
 - MCP automatic background rejection is a deterministic repeated-value heuristic,
   and line-profile values are trilinear samples rather than partial-volume
   modelling.
-- MCP redaction is token-based for the documented identifiers; burned-in pixel
-  text is outside its scope.
+- MCP leaves out the texts of the files by an allow-list and does not look for names in
+  them; burned-in pixel text is outside its scope.
