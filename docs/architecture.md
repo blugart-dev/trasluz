@@ -223,7 +223,8 @@ And the scripts:
 
 - `viewer.js` is the page, `loader.js` gets the images, `alive.js` tells the program that
   the page is still there, and `common.js` has what several of them need.
-- `panel.js` is one image with its series, zoom and pointer. Of a panel are `grey.js` (the
+- `panel.js` is one image with its series. Of a panel are `framing.js` (its zoom, and what
+  part of it is seen), `hands.js` (the pointer, the wheel and the keys), `grey.js` (the
   window), `ruler.js` (the tools to measure, and the value under the pointer), `cine.js`
   (which plays clips), `fusion.js` (which gives its colour to a PET over an image) and
   `saver.js` (which saves what is seen as a PNG).
