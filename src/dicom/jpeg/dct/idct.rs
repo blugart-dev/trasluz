@@ -1,4 +1,7 @@
 //! From the coefficients of a block to its samples.
+//!
+//! Based in part on the work of the Independent JPEG Group: see its notice in
+//! `THIRD-PARTY-LICENSES.txt`.
 
 const CONST_BITS: u32 = 13;
 const FIX_0_298631336: i64 = 2446;

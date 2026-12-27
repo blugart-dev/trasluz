@@ -1,4 +1,7 @@
 //! From the components of a frame to the pixels of the image.
+//!
+//! Based in part on the work of the Independent JPEG Group: see its notice in
+//! `THIRD-PARTY-LICENSES.txt`.
 
 use super::super::JpegInfo;
 use super::Plane;
