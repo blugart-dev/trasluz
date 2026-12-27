@@ -168,12 +168,13 @@ fn screen(lang: Language) -> String {
 <div id=\"stage\">
 <canvas id=\"picture\" role=\"img\" aria-label=\"{image}\"></canvas>
 <div id=\"missing\" aria-hidden=\"true\"></div>
+<div id=\"no-pet\" aria-hidden=\"true\"></div>
 <svg id=\"crossing\" aria-hidden=\"true\"><path class=\"under\"/><path id=\"crossing-line\"/></svg>
 <svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
 <div id=\"readings\" aria-hidden=\"true\"></div>
 {sides}
 <p id=\"plane\"></p>
-<p id=\"scale\" data-lost=\"{pet_unreadable}\" hidden><span id=\"scale-bar\"></span><span id=\"scale-text\"></span></p>
+<p id=\"scale\" data-lost=\"{pet_unreadable}\" data-gap=\"{pet_gap}\" data-far=\"{pet_far}\" data-part=\"{pet_part}\" hidden><span id=\"scale-bar\"></span><span id=\"scale-text\"></span><span id=\"scale-none\" role=\"status\" hidden></span></p>
 <p id=\"value\" data-pet=\"{pet}\"></p>
 <p id=\"shade\" data-width=\"{width}\" data-level=\"{level}\"></p>
 <p id=\"position\" data-thickness=\"{thickness}\" data-spacing=\"{spacing}\"></p>
@@ -192,6 +193,9 @@ fn screen(lang: Language) -> String {
         thickness = esc(texts.thickness),
         spacing = esc(texts.slices_every),
         pet_unreadable = esc(texts.pet_unreadable),
+        pet_gap = esc(texts.pet_gap),
+        pet_far = esc(texts.pet_far),
+        pet_part = esc(texts.pet_part),
         pet = esc(texts.pet),
         cannot_show = esc(texts.cannot_show),
         loading = esc(texts.loading),

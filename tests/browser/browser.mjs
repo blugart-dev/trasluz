@@ -181,7 +181,11 @@ export class Page {
       addEventListener: this.window.addEventListener.bind(this.window),
       requestAnimationFrame: (what) => { this.frames.push(what); },
       setInterval() {},
-      setTimeout: (what, ms) => { this.waits.push(ms); return this.later(what, ms / 100); },
+      setTimeout: (what, ms) => {
+        this.waits.push(ms);
+        // What tidies up a minute later: nothing on the page waits for it.
+        return ms < 60000 ? this.later(what, ms / 100) : null;
+      },
       clearTimeout: (timer) => { if (timer && !timer.done) { clearTimeout(timer.id); this.finish(timer); } },
       Path2D: class { constructor(path) { this.path = path; } },
       URL: { createObjectURL: (blob) => blob, revokeObjectURL() {} },

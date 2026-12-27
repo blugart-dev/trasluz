@@ -76,6 +76,13 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
 - Up to half a voxel out of the first and the last one, the PET is still there; further,
   nothing. If the nearest slice is missing there is nothing either, and one that is
   missing does not count for the colour of its neighbours.
+- **No colour because there is no PET is not no colour because nothing was taken up**, and
+  they look the same. So an image without any PET says it next to the scale, and why: a
+  slice is missing (`gap`, which the program knows and the pixels do not say), or the PET
+  does not get that far. One with a part of it has stripes over the rest. They are thin
+  and blue, with the image seen between them, as it is there: those of a missing slice of
+  the series itself are brown and hide all. An image with no PET at all has no stripes,
+  as they would only cover it.
 - The slices of the PET are taken as evenly spaced. Those of a scanner may be some
   hundredths of a millimetre away from that, and up to a tenth of a step is let through.
 - Colour from black through red and yellow to white (`fusion.js`), from 0 to the high end
@@ -103,8 +110,9 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
   pixels of another.
 - It is as large as the image on the screen or, if there are more pixels in the file, as
   sharp as they are, up to 4096. An enlarged one has what is in sight.
-- "Not for diagnosis", the window, and for a PET its scale and the warning of the
-  breathing are part of the picture: once sent, there is no page around it to say so.
+- "Not for diagnosis", the window, and for a PET its scale, where there is none of it and
+  the warning of the breathing are part of the picture: once sent, there is no page around
+  it to say so.
 - Not done: DICOM objects (SR, GSPS, secondary capture). They would go into an archive as
   if a device had made them, and would have to say whose they are.
 

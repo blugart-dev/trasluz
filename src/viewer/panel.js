@@ -166,7 +166,7 @@ window.imagePanel = function (given) {
       return Math.max(half, Math.min(1 - half, part));
     });
     const [left, top] = center.map((part, i) => room[i] / 2 - part * size[i]);
-    for (const { style } of [canvas, $("missing")]) {
+    for (const { style } of [canvas, $("missing"), $("no-pet")]) {
       Object.assign(style, {
         width: size[0] + "px", height: size[1] + "px", left: left + "px", top: top + "px",
       });
@@ -203,18 +203,7 @@ window.imagePanel = function (given) {
   }
 
   // Stripes where a slice is missing: it is not that there is nothing there.
-  function tellMissing() {
-    const { missing, width, height } = shown || { missing: [] };
-    const part = (value, of) => 100 * value / of + "%";
-    $("missing").replaceChildren(...missing.map(([left, top, right, bottom]) => {
-      const band = document.createElement("span");
-      Object.assign(band.style, {
-        left: part(left, width), top: part(top, height),
-        width: part(right - left, width), height: part(bottom - top, height),
-      });
-      return band;
-    }));
-  }
+  const tellMissing = () => window.putBands($("missing"), shown ? shown.missing : [], shown);
 
   // --- Zoom. ---
 
@@ -408,11 +397,15 @@ window.imagePanel = function (given) {
 
   const changed = () => page.changed(self);
   const grey = window.greyWindow({ $, shown: () => shown, draw, changed });
-  const fusion = window.petOver({ $, loader, name: () => current, draw, get: () => loader.get(), changed });
+  const fusion = window.petOver({
+    $, loader, shown: () => shown, name: () => current, draw, get: () => loader.get(), changed,
+  });
   const ruler = window.imageRuler({
     $, shown: () => shown, name: () => current, measures, point, changed, over: (pixel) => fusion.at(pixel),
   });
-  const saver = window.viewSaver({ $, shown: () => shown, name: () => current, whole: () => !fusion.late });
+  const saver = window.viewSaver({
+    $, shown: () => shown, name: () => current, whole: () => !fusion.late, without: () => fusion.without,
+  });
 
   const list = (text) => JSON.parse(text || "[]");
 

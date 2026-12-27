@@ -7,11 +7,12 @@
 // never go in the name of the file.
 //
 // `$` finds an element of the panel by its name; `shown` gives the image on the
-// screen, if any; `name`, its name if it is the one that is wanted; and `whole`
-// says whether all that goes over it has come.
+// screen, if any; `name`, its name if it is the one that is wanted; `whole` says
+// whether all that goes over it has come; and `without`, where in it there is no
+// PET, if stripes say so.
 window.viewSaver = function (viewer) {
   "use strict";
-  const { $, shown, name, whole } = viewer;
+  const { $, shown, name, whole, without } = viewer;
   const stage = $("stage"), canvas = $("picture"), save = $("save"), named = $("named");
   const lang = document.documentElement.lang;
   // The longest side of the picture, in pixels.
@@ -49,8 +50,9 @@ window.viewSaver = function (viewer) {
   }
 
   // A text over the image. `across` and `down` are where in the stage, from 0 at
-  // the left and the top to 1; it is as near as this to its sides.
-  function label(pen, text, [across, down], size, room, color = TEXT, least = 0) {
+  // the left and the top to 1; it is as near as this to its sides. From the line
+  // `warned` on it is a warning.
+  function label(pen, text, [across, down], size, room, { warned = Infinity, least = 0 } = {}) {
     if (!text) return;
     const all = text.split("\n"), high = size * 1.4;
     pen.font = font(size);
@@ -59,9 +61,9 @@ window.viewSaver = function (viewer) {
     const top = gap + down * (room[1] - high * all.length - 2 * gap);
     pen.fillStyle = BACK;
     pen.fillRect(left, top, wide, high * all.length);
-    pen.fillStyle = color;
     pen.textAlign = "left";
     all.forEach((line, i) => {
+      pen.fillStyle = i < warned ? TEXT : WARN;
       const at = across === 1 ? left + wide - 6 - pen.measureText(line).width : left + 6;
       pen.fillText(line, at, top + (i + 0.5) * high);
     });
@@ -81,24 +83,28 @@ window.viewSaver = function (viewer) {
     pen.setLineDash([]);
   }
 
-  // Stripes where a slice is missing, as on the screen.
-  function stripes(pen, [left, top, width, height]) {
-    const image = shown();
-    for (const [from, up, to, down] of image.missing || []) {
+  // Stripes in these places, as on the screen: of this colour and this wide, and
+  // with this other colour behind them, if any.
+  function stripes(pen, [left, top, width, height], places, color, thick, back) {
+    const image = shown(), each = 17;
+    for (const [from, up, to, down] of places) {
       const x = left + from / image.width * width, y = top + up / image.height * height;
       const wide = (to - from) / image.width * width, high = (down - up) / image.height * height;
       pen.save();
       pen.beginPath();
       pen.rect(x, y, wide, high);
       pen.clip();
-      pen.fillStyle = "#12161b";
-      pen.fillRect(x, y, wide, high);
-      pen.strokeStyle = "#57452a";
-      pen.lineWidth = 5;
+      if (back) {
+        pen.fillStyle = back;
+        pen.fillRect(x, y, wide, high);
+      }
+      pen.strokeStyle = color;
+      pen.lineWidth = thick;
       pen.beginPath();
-      for (let at = x - high; at < x + wide + high; at += 17) {
-        pen.moveTo(at, y + high);
-        pen.lineTo(at + high, y);
+      // They go on from a place to the next one.
+      for (let sum = Math.floor((x + y) / each) * each; sum < x + wide + y + high + each; sum += each) {
+        pen.moveTo(sum - y - high, y + high);
+        pen.lineTo(sum - y, y);
       }
       pen.stroke();
       pen.restore();
@@ -129,13 +135,18 @@ window.viewSaver = function (viewer) {
     });
   }
 
-  // What each colour of the PET is worth.
+  // What each colour of the PET is worth, and that there is none here, if so.
   function scale(pen, room) {
     if ($("scale").hidden) return;
-    const wide = 100;
+    const wide = 100, size = 14.4;
     const lost = $("scale").classList.contains("lost"), text = $("scale-text").textContent;
-    label(pen, lost ? text : "\n" + text, [1, 0], 14.4, room, lost ? WARN : TEXT, lost ? 0 : wide);
-    if (lost) return;
+    if (lost) {
+      label(pen, text, [1, 0], size, room, { warned: 0 });
+      return;
+    }
+    pen.font = font(size);
+    const none = $("scale-none").hidden ? [] : lines(pen, $("scale-none").textContent, 12 * size);
+    label(pen, ["", text, ...none].join("\n"), [1, 0], size, room, { warned: 2, least: wide });
     const left = room[0] - 10 - wide;
     const colours = pen.createLinearGradient(left, 0, left + wide, 0);
     for (const [part, colour] of [[0, "#000"], [1 / 3, "#f00"], [2 / 3, "#ff0"], [1, "#fff"]]) {
@@ -165,7 +176,10 @@ window.viewSaver = function (viewer) {
     pen.fillStyle = "#000";
     pen.fillRect(0, 0, room[0], height);
     pen.drawImage(canvas, ...place);
-    stripes(pen, place);
+    // Those of a slice that is missing hide what is behind; those of a place
+    // without PET do not, as the image is there.
+    stripes(pen, place, image.missing || [], "#57452a", 5, "#12161b");
+    stripes(pen, place, without(), "#6fb1ffa6", 2);
     stroke(pen, "crossing", "#59d3ff", 4, [9, 7]);
     stroke(pen, "ruler", LINE, 5, []);
     readings(pen);

@@ -197,7 +197,8 @@ into focused modules.
   sent in the same way (`i/<series>-cor/<n>`), with the distance between slices and where
   there is nothing. A PET over an image (`f/<pet>/<image>`) has, after the same numbers,
   an `f32` of each pixel with the value of the file, which is not a number where there is
-  none, and a `u16` with the one of the colour. The
+  none, and a `u16` with the one of the colour. Its JSON says if there is none somewhere
+  because a slice of the PET is missing (`gap`). The
   doctor gives it an
   `Album` per series: the images that open,
   in order, what their files were, whether they can be measured, its unit, its clips and

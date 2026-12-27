@@ -439,3 +439,73 @@ fn the_page_puts_one_over_the_other() {
     });
     run_page(Open::new(dir.path(), Language::Es), "viewer_fusion.mjs");
 }
+
+/// Where a slice of the PET is missing, or it does not get, the image has no
+/// colour, as where nothing is taken up: the page has to say which one it is.
+#[test]
+fn the_page_says_where_there_is_no_pet() {
+    let dir = TempDir::new("viewer-fusion-none");
+    let named = |spec: &mut ImageSpec, name: &str| {
+        refer(spec);
+        extra_text(spec, TAG_SERIES_DESCRIPTION, "LO", name);
+    };
+    let mut straight = ct();
+    // One of its own, at 112.5 mm.
+    straight.missing = vec![5];
+    straight.write(&dir, 1, |spec, _| named(spec, "Torax"));
+    let (sin, cos) = 15.0_f64.to_radians().sin_cos();
+    let mut tilted = ct();
+    tilted.iop = [1.0, 0.0, 0.0, 0.0, cos, -sin];
+    tilted.write(&dir, 3, |spec, _| named(spec, "Inclinado"));
+    // All around the CT, up to 119.7 mm, and without the slice at 108.28 mm.
+    let mut pet = pet();
+    pet.size = [12, 12, 11];
+    pet.first = [-20.0, -20.0, 85.39];
+    pet.missing = vec![7];
+    pet.write(&dir, 2, as_pet);
+    let open = Open::new(dir.path(), Language::Es);
+    let gap = |route: &str| {
+        let answer = open.get(route);
+        assert_eq!(answer.status, 200, "{route}");
+        let body = answer.body;
+        let length = f64::from_le_bytes(body[HEAD - 8..HEAD].try_into().unwrap());
+        let more: Value = serde_json::from_slice(&body[HEAD..HEAD + length as usize]).unwrap();
+        more["gap"].as_bool().unwrap()
+    };
+    // "Inclinado" has one image more, and is the first.
+    for (at, place) in places(&open, "2").iter().enumerate() {
+        let is_missing = place[2] == 107.5;
+        assert_eq!(gap(&format!("f/3/2/{at}")), is_missing, "{}", place[2]);
+    }
+    assert!(gap("f/3/2-cor/3") && gap("f/3/2-sag/3"));
+    run_page(open, "viewer_no_pet.mjs");
+}
+
+/// In every language, and not the same words for the two reasons.
+#[test]
+fn it_is_said_in_every_language() {
+    let mut pet = pet();
+    pet.missing = vec![4];
+    let dir = TempDir::new("viewer-fusion-words");
+    ct().write(&dir, 1, |spec, _| refer(spec));
+    pet.write(&dir, 2, as_pet);
+    let mut all = std::collections::BTreeSet::new();
+    for lang in [
+        Language::En,
+        Language::Es,
+        Language::Fr,
+        Language::De,
+        Language::Pt,
+        Language::It,
+    ] {
+        let page = Open::new(dir.path(), lang).page();
+        let (_, scale) = page.split_once(" id=\"scale\"").unwrap();
+        let (scale, _) = scale.split_once('>').unwrap();
+        for name in ["data-gap", "data-far", "data-part"] {
+            let text = attribute(scale, name).unwrap();
+            let expected = if lang == Language::Fr { "TEP" } else { "PET" };
+            assert!(text.contains(expected), "{name}: {text}");
+            assert!(all.insert(text), "{name} is there twice");
+        }
+    }
+}

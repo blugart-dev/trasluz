@@ -170,7 +170,11 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 /* A slice that is missing: stripes, which nothing in a body has. */
 #missing { position: absolute; pointer-events: none; }
 #missing span { position: absolute; background: repeating-linear-gradient(45deg, #57452a 0 5px, #12161b 5px 12px); }
-:is(#picture.absent, #picture.late) ~ #missing { display: none; }
+/* Where there is no PET over an image, which is seen between these. They go on
+   from a band to the next one, as nothing of them moves with its own. */
+#no-pet { position: absolute; pointer-events: none; }
+#no-pet span { position: absolute; background: repeating-linear-gradient(45deg, #6fb1ffa6 0 2px, transparent 2px 12px) fixed; }
+:is(#picture.absent, #picture.late) ~ :is(#missing, #no-pet) { display: none; }
 /* Where the other image goes through this one: not to be taken for a measurement. */
 #crossing path { fill: none; stroke: #59d3ff; stroke-width: 2; stroke-dasharray: 9 7; }
 #crossing .under { stroke: #000; stroke-width: 4; }
@@ -203,6 +207,9 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #scale-bar { display: block; height: 8px; min-width: 7em; border: 1px solid var(--line); background: linear-gradient(to right, #000, #f00 33.3%, #ff0 66.7%, #fff); }
 #scale.lost { color: var(--warn); }
 #scale.lost #scale-bar { display: none; }
+/* Of this image alone: not of the one that is on its way. */
+#scale-none { display: block; max-width: 12em; color: var(--warn); overflow-wrap: normal; }
+#picture.late ~ #scale #scale-none { display: none; }
 #fusion { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 6px 20px; }
 #about-fusion { flex: 1 1 100%; color: var(--warn); font-size: .9rem; }
 #most { flex: 0 1 5em; }

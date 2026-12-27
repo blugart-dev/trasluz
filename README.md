@@ -233,8 +233,11 @@ medical device, and the images it shows are not enough for a diagnosis.**
   - Under the pointer there are the two values: that of the CT and that of the PET, which
     is the one of its nearest voxel, as in the file. The colour is smooth between voxels,
     and it is not to be read as a number.
-  - Where the PET did not get, or a slice of it is missing, there is no colour. An area
-    is of the image in grey.
+  - Where the PET did not get, or a slice of it is missing, there is no colour, and the
+    page says which of the two it is: it is not that nothing was taken up there. If only
+    a part of the image is without PET, that part has blue stripes. The same goes in the
+    view that is saved.
+  - An area is of the image in grey.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages

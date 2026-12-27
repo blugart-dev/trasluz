@@ -139,6 +139,12 @@ pub(crate) struct ViewerTexts {
     /// The value from which it is white.
     pub(crate) pet_most: Text,
     pub(crate) pet_unreadable: Text,
+    /// Of an image without any of it: a slice of the PET is missing there.
+    pub(crate) pet_gap: Text,
+    /// Or it is out of what was scanned.
+    pub(crate) pet_far: Text,
+    /// Of an image with a part of it. The stripes are blue in `viewer.css`.
+    pub(crate) pet_part: Text,
     /// All the time that there is one.
     pub(crate) about_fusion: Text,
     pub(crate) about_pet_values: Text,
