@@ -27,7 +27,7 @@ fn of_frame(image: &DicomImage, frame: usize) -> Option<[f64; 2]> {
         || metadata.rescale_slope != 0.0
             && (metadata.rescale_intercept / metadata.rescale_slope + intercept).abs()
                 <= SAME_ORIGIN;
-    agree.then(|| [1.0 / slope, 0.0 - intercept / slope])
+    agree.then_some([1.0 / slope, 0.0 - intercept / slope])
 }
 
 /// What the warning of a second scale begins with.
