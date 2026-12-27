@@ -10,20 +10,18 @@ use crate::limits::{KeptTally, PixelLimits, shortened};
 
 use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
-use super::directory::{
-    BoundedFileRead, Scope, compare_copies, parallel_map, read_dicom_file_bounded,
-    series_source_directory,
-};
+use super::directory::{Scope, compare_copies, parallel_map, series_source_directory};
 use super::folders::{Tree, is_link};
 use super::geometry::geometry_error;
 use super::mixed::is_of_several_people;
-use super::{MAX_DICOM_FILE_BYTES, Volume, safe_skip_reason};
+use super::source::{BoundedFileRead, SourceFile, read_dicom_file_bounded};
+use super::{Volume, safe_skip_reason};
 
-/// Metadata-only selected series plus the source file path for each ordered
+/// Metadata-only selected series plus the source file for each ordered
 /// native slice. Pixel data is decoded lazily only for slices actually needed.
 #[derive(Clone)]
 pub(super) struct SliceSource {
-    pub(super) path: PathBuf,
+    pub(super) file: SourceFile,
     pub(super) frame_index: usize,
 }
 
@@ -33,6 +31,17 @@ pub(crate) struct SelectedSeries {
 }
 
 impl SelectedSeries {
+    /// Whether its files are still those that were read. For who has read the folder
+    /// again in another way, and needs to know that it was the same one.
+    pub(crate) fn check_unchanged(&self) -> Result<(), Error> {
+        let files = self.slice_sources.iter().map(|source| &source.file);
+        let files: BTreeMap<&Path, &SourceFile> =
+            files.map(|file| (file.path.as_path(), file)).collect();
+        let files: Vec<&SourceFile> = files.into_values().collect();
+        let read = parallel_map(&files, |file| file.read_again().map(|_| ()));
+        read.into_iter().collect()
+    }
+
     pub(crate) fn load_all_slices(&mut self) -> Result<(), Error> {
         let all: Vec<usize> = (0..self.volume.slices).collect();
         self.load_native_slices(&all)
@@ -57,16 +66,18 @@ impl SelectedSeries {
         let mut unique_indices = indices.to_vec();
         unique_indices.sort_unstable();
         unique_indices.dedup();
-        let mut by_path: BTreeMap<PathBuf, Vec<(usize, usize)>> = BTreeMap::new();
+        let mut by_path: BTreeMap<&Path, Vec<(usize, usize)>> = BTreeMap::new();
         for &index in &unique_indices {
             let source = &self.slice_sources[index];
             by_path
-                .entry(source.path.clone())
+                .entry(&source.file.path)
                 .or_default()
                 .push((index, source.frame_index));
         }
-        let groups: Vec<(PathBuf, Vec<(usize, usize)>)> = by_path.into_iter().collect();
-        let results = parallel_map(&groups, |group| load_slices_from_file(&group.0, &group.1));
+        let groups: Vec<Vec<(usize, usize)>> = by_path.into_values().collect();
+        let results = parallel_map(&groups, |requests| {
+            load_slices_from_file(&self.slice_sources[requests[0].0].file, requests)
+        });
         for result in results {
             for (slice_index, loaded) in result? {
                 let slice = self.volume.data.get_mut(slice_index).ok_or_else(|| {
@@ -90,27 +101,11 @@ pub(super) struct LoadedSlice {
 }
 
 pub(super) fn load_slices_from_file(
-    path: &Path,
+    file: &SourceFile,
     requests: &[(usize, usize)],
 ) -> Result<Vec<(usize, LoadedSlice)>, Error> {
-    let bytes = match read_dicom_file_bounded(path) {
-        BoundedFileRead::Bytes(bytes) => bytes,
-        BoundedFileRead::Io(err) => {
-            return Err(Error::Io(std::io::Error::other(err)).with_path(path));
-        }
-        BoundedFileRead::NotDicom => {
-            return Err(Error::Parse(format!(
-                "{}: not a DICOM Part 10 file",
-                path.display()
-            )));
-        }
-        BoundedFileRead::TooLarge(size) => {
-            return Err(Error::Parse(format!(
-                "{}: file is too large ({size} bytes; maximum supported file size is {MAX_DICOM_FILE_BYTES} bytes)",
-                path.display()
-            )));
-        }
-    };
+    let path = &file.path;
+    let bytes = file.read_again()?;
     let frame_indices: Vec<usize> = requests
         .iter()
         .map(|&(_, frame_index)| frame_index)
@@ -162,7 +157,7 @@ pub(super) fn load_slices_from_file(
 enum SelectedFileOutcome {
     Other,
     Parsed {
-        path: PathBuf,
+        file: SourceFile,
         image: Box<DicomImage>,
     },
     Failed {
@@ -201,7 +196,7 @@ fn scan_selected_file(
         .and_then(|image| kept.admit(&image, bytes.len()).map(|()| image));
     match parsed {
         Ok(image) if image.series_uid == original_series_uid => SelectedFileOutcome::Parsed {
-            path: path.to_path_buf(),
+            file: SourceFile::new(path, &bytes),
             image: Box::new(image),
         },
         Ok(_) => SelectedFileOutcome::Other,
@@ -330,15 +325,13 @@ pub(super) fn load_selected_series_metadata_impl(
     let outcomes = parallel_map(&paths, |(path, name)| {
         scan_selected_file(path, name.clone(), &original_series_uid, &kept)
     });
-    let mut paths_and_images: Vec<(PathBuf, DicomImage)> = Vec::new();
+    let mut found: Vec<(SourceFile, DicomImage)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let mut non_image_problems: Vec<String> = Vec::new();
     for outcome in outcomes {
         match outcome {
             SelectedFileOutcome::Other => {}
-            SelectedFileOutcome::Parsed { path, image } => {
-                paths_and_images.push((path, *image));
-            }
+            SelectedFileOutcome::Parsed { file, image } => found.push((file, *image)),
             SelectedFileOutcome::Failed { file_name, reason } => {
                 if private_details {
                     problems.push(safe_skip_reason(&reason));
@@ -378,12 +371,12 @@ pub(super) fn load_selected_series_metadata_impl(
             directory: (!private_details).then(|| dir.to_path_buf()),
         })
     };
-    let pictures = !paths_and_images.is_empty()
-        && paths_and_images
+    let pictures = !found.is_empty()
+        && found
             .iter()
             .all(|(_, image)| only_pictures(std::slice::from_ref(image)));
     if !problems.is_empty() && !pictures {
-        let reason = if paths_and_images.is_empty() {
+        let reason = if found.is_empty() {
             problems.join("; ")
         } else {
             format!(
@@ -393,21 +386,14 @@ pub(super) fn load_selected_series_metadata_impl(
         };
         return Err(skipped(reason));
     }
-    if !non_image_problems.is_empty() && paths_and_images.is_empty() {
+    if !non_image_problems.is_empty() && found.is_empty() {
         return Err(skipped(non_image_problems.join("; ")));
     }
-    if paths_and_images.is_empty() {
+    if found.is_empty() {
         return Err(not_found());
     }
-    let paths: Vec<PathBuf> = paths_and_images
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect();
-    let mut images: Vec<DicomImage> = paths_and_images
-        .into_iter()
-        .map(|(_, image)| image)
-        .collect();
-    compare_copies(&paths, &mut images, &PixelLimits::new());
+    let (files, mut images): (Vec<SourceFile>, Vec<DicomImage>) = found.into_iter().unzip();
+    compare_copies(&files, &mut images, &PixelLimits::new());
     let mut groups = assemble_series_groups(&images).map_err(|err| {
         let reason = err.to_string();
         if is_of_several_people(&reason) {
@@ -425,12 +411,12 @@ pub(super) fn load_selected_series_metadata_impl(
         .position(|group| group.volume.series_uid == series_uid)
     {
         let group = groups.remove(position);
-        let source_directory = series_source_directory(&paths, &group.slice_sources);
+        let source_directory = series_source_directory(&files, &group.slice_sources);
         let slice_sources = group
             .slice_sources
             .into_iter()
             .map(|(image_index, frame_index)| SliceSource {
-                path: paths[image_index].clone(),
+                file: files[image_index].clone(),
                 frame_index,
             })
             .collect();

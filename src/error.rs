@@ -28,6 +28,8 @@ pub enum Error {
     Usage(String),
     /// A series that cannot be used as asked.
     Series(SeriesProblem),
+    /// A file that is read again is not the one that was read before.
+    Changed,
     /// An input the study check cannot start with.
     Input(InputProblem),
     /// A finished sentence in the user's language, shown as it is.
@@ -104,6 +106,9 @@ impl fmt::Display for SeriesProblem {
     }
 }
 
+/// Of a file, in the messages of `Error::Changed`.
+pub(crate) const CHANGED: &str = "is not the one that was read before";
+
 /// Ends the message of an error about a limit of this program.
 const LIMIT_NOTE: &str = " (a limit of Trasluz: the file may be fine)";
 
@@ -148,6 +153,7 @@ impl fmt::Display for Error {
             ),
             Error::Usage(message) => write!(f, "usage error: {message}"),
             Error::Series(problem) => write!(f, "usage error: {problem}"),
+            Error::Changed => write!(f, "the file {CHANGED}: the folder or the disc has changed"),
             Error::Input(problem) => f.write_str(problem.message(Language::En)),
             Error::Localized(message) => f.write_str(message),
         }

@@ -174,6 +174,8 @@ fn in_words(error: &Error, lang: Language) -> String {
         Error::Path { path, source } if matches!(**source, Error::Io(_)) => {
             lang.labelled(&path.display().to_string(), &in_words(source, lang))
         }
+        Error::Path { source, .. } if matches!(**source, Error::Changed) => in_words(source, lang),
+        Error::Changed => texts.files_changed.to_string(),
         Error::NoSuchSlice { index, last, .. } => {
             (texts.no_such_slice)(&index.to_string(), &last.to_string())
         }

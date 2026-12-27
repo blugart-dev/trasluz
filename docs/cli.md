@@ -31,7 +31,7 @@ NIfTI. `slice`, `mip` and `nifti` do not create missing parent directories for `
 | Exit code | |
 | --- | --- |
 | `0` | done; for `doctor`, the verdict is `ok` or `notice` |
-| `1` | it could not be done: wrong options, or something that cannot be read; `nifti --all`: some file was already there or could not be written |
+| `1` | it could not be done: wrong options, or something that cannot be read; `nifti --all`: some file was already there or could not be written, or the images were changed meanwhile |
 | `2` | `doctor`: `problem` |
 | `3` | `doctor`: `unusable` |
 | `4` | `doctor`: `unchecked` |
@@ -277,9 +277,10 @@ studies in it, `series-3` may be another one. Files that were saved before stay,
   for byte. While it goes on, the names of those that are done go to stderr.
 - `code` of `refused` is the same in every language: `no_volume` (a single image, colour,
   ultrasound...), `uneven` (a slice is missing or out of place), `too_large`, `tilted` (it
-  waits for `--tilt`), `no_philips_scale`, `already_there`, `cannot_write`, `several_people`
-  and `unusable` (its files do not make a series, or cannot be read). `message` is in the
-  language of `--lang`.
+  waits for `--tilt`), `no_philips_scale`, `already_there`, `cannot_write`, `several_people`,
+  `changed` (its files are not the ones that were there at the beginning: there may be
+  another disc) and `unusable` (its files do not make a series, or cannot be read).
+  `message` is in the language of `--lang`.
 - `skipped_files` counts the files that are of no image. `doctor` says which ones.
 - Neither UIDs nor what the files say are in the JSON or in stderr.
 

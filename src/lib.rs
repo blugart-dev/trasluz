@@ -18,5 +18,7 @@ pub mod mcp;
 mod nifti;
 mod privacy;
 pub mod render;
+#[cfg(test)]
+mod testing;
 pub mod viewer;
 pub mod volume;

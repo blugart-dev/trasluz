@@ -441,13 +441,20 @@ fn number_and_recommend(studies: &mut [StudyReport]) -> Vec<String> {
         .collect()
 }
 
-fn add_previews(media: &MediaInput, studies: &mut [StudyReport], candidates: &[Slices]) {
+fn add_previews(
+    media: &MediaInput,
+    studies: &mut [StudyReport],
+    albums: &[Album],
+    candidates: &[Slices],
+) {
+    let digests = albums.iter().flat_map(|album| &album.digests);
+    let digests = digests.map(|(&file, &digest)| (file, digest)).collect();
     let max_side = if candidates.len() > MANY_SERIES {
         96
     } else {
         240
     };
-    let images = previews(media, candidates, max_side);
+    let images = previews(media, &digests, candidates, max_side);
     let series = studies.iter_mut().flat_map(|study| &mut study.series);
     for (series, image) in series.zip(images) {
         series.thumbnail_data_uri = image;
@@ -599,7 +606,10 @@ pub(crate) fn analyze_media(
 
     progress.note(lang.texts().console.preparing);
     let copies = possible_copies(images.iter().map(|parsed| &parsed.image));
-    let of_copies: Vec<usize> = copies.iter().map(|&at| images[at].file_index).collect();
+    let of_copies: Vec<(usize, u128)> = copies
+        .iter()
+        .map(|&at| (images[at].file_index, images[at].digest))
+        .collect();
     for (at, digests) in copies.into_iter().zip(compare_pixels(media, &of_copies)) {
         if let Some(digests) = digests {
             images[at].image.pixel_digests = digests;
@@ -639,7 +649,7 @@ pub(crate) fn analyze_media(
     let (candidates, albums): (Vec<Slices>, Vec<Album>) = images.into_iter().unzip();
     let recommended = number_and_recommend(&mut reports);
     if options.show_thumbnails {
-        add_previews(media, &mut reports, &candidates);
+        add_previews(media, &mut reports, &albums, &candidates);
     }
 
     let all_series = || reports.iter().flat_map(|study| &study.series);

@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::doctor::Language;
 use crate::viewer::{Asked, MOST_RADIUS, Meter, Rule};
+use crate::volume::safe_skip_reason;
 
 use super::args::{
     check_allowed_keys, has_non_null, integer_arg, number_arg, parse_common_directory,
@@ -105,8 +106,9 @@ pub(super) fn parse_pet_args(args: &Map<String, Value>) -> Result<PetArgs, McpEr
 impl McpServer {
     pub(super) fn tool_pet_volume(&mut self, args: &PetArgs) -> Result<String, String> {
         let dir = self.resolve_directory(&args.directory)?;
-        let volume = self.selected_series(&dir, &args.series_uid)?.volume;
-        self.bytes_within_limit(&volume)?;
+        let selected = self.selected_series(&dir, &args.series_uid)?;
+        let volume = &selected.volume;
+        self.bytes_within_limit(volume)?;
         let center = match args.middle {
             Middle::Point(point) => point,
             Middle::Voxel([x, y, z]) => {
@@ -119,9 +121,12 @@ impl McpServer {
             rule: args.rule,
         };
         let meter = self.meter_of(&dir)?;
-        let measured = meter.measure(&volume, &asked);
+        let measured = meter.measure(volume, &asked);
         meter.rest();
         let measured = measured.map_err(|why| why.message(Language::En))?;
+        // The check has read them again, or did before.
+        let same = selected.check_unchanged();
+        same.map_err(|error| safe_skip_reason(&error.to_string()))?;
         let mut payload =
             serde_json::to_value(measured).map_err(|err| format!("serialization failed: {err}"))?;
         payload["warnings"] = json!(output_warnings(&volume.warnings, self.show_free_text));

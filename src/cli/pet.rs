@@ -66,14 +66,17 @@ pub(super) fn command(dir: &Path, lang: Language, options: &mut Options) -> Resu
     let rule = rule(lang, options)?;
     options.finish()?;
 
-    let volume = load_selected_series_everywhere(dir, &series_uid)?.volume;
+    let selected = load_selected_series_everywhere(dir, &series_uid)?;
+    let volume = &selected.volume;
     let asked = Asked {
-        center: middle.in_mm(lang, &volume)?,
+        center: middle.in_mm(lang, volume)?,
         radius,
         rule,
     };
-    let measured = Meter::open(dir)?.measure(&volume, &asked);
+    let measured = Meter::open(dir)?.measure(volume, &asked);
     let measured = measured.map_err(|why| said(why.message(lang)))?;
+    // The check has read them again.
+    selected.check_unchanged()?;
     let warnings: Vec<String> = volume
         .warnings
         .iter()

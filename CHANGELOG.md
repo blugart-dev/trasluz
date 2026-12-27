@@ -3,6 +3,15 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## Unreleased
+
+- **`nifti --all` could save the pixels of one person with the place and the name of file of
+  another**, if the disc or the folder was changed while it worked and the names of the
+  files were the same. Now every command, the MCP server and the previews of the report
+  check that a file that is read again is the one of before. If it is not, nothing is
+  done with it, the message says so, and in the JSON of `nifti --all` its code is
+  `changed`, with exit code 1.
+
 ## 0.1.0-beta.7
 
 - The README is now short, and its detail is in `docs`: the [viewer](docs/viewer.md), the

@@ -290,6 +290,14 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
     notices, and some good copies have them. It never says the values, only which
     data differ.
   - MCP leaves the other warnings out of a listing without `detail`, and not these.
+- **A file is read twice**: first what it says, and its pixels when they are wanted,
+  which with a disc may be minutes later. The first time its digest is kept
+  (`volume/source.rs`), and what is read later has to have the same one. Otherwise, with
+  another disc in the drive, the pixels of one person would go with the place and the
+  number of another. All that reads a file again does it this way: the slices of every
+  command and of MCP, the comparison of copies, the previews of the report and the
+  images of the viewer. To compare the UIDs would not be enough: a program that takes
+  the names out may write the same ones for everybody.
 - Before reading a file payload, scanning verifies the 132-byte preamble/magic
   and enforces a 512 MiB maximum DICOM file size. Symbolic links and Windows
   reparse points are not followed.

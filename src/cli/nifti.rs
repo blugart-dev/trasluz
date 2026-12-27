@@ -47,6 +47,8 @@ enum Refusal {
     There,
     CannotWrite,
     SeveralPeople,
+    /// Its files are not the ones that were there when the folder was read.
+    Changed,
     /// Its files do not make a series, or cannot be read. Without anything that they
     /// say.
     Unusable(String),
@@ -64,6 +66,7 @@ impl Refusal {
             Self::There => "already_there",
             Self::CannotWrite => "cannot_write",
             Self::SeveralPeople => "several_people",
+            Self::Changed => "changed",
             Self::Unusable(_) => "unusable",
         }
     }
@@ -79,7 +82,17 @@ impl Refusal {
             Self::There => (texts.nifti_there)(file),
             Self::CannotWrite => (texts.cannot_write)(file),
             Self::SeveralPeople => (texts.series_of_several)(series),
+            Self::Changed => texts.files_changed.to_string(),
             Self::Unusable(reason) => (texts.series_skipped)(series, reason),
+        }
+    }
+
+    /// Why the slices of a series could not be loaded.
+    fn unloaded(error: &Error) -> Self {
+        match error {
+            Error::Path { source, .. } => Self::unloaded(source),
+            Error::Changed => Self::Changed,
+            other => Self::Unusable(safe_skip_reason(&other.to_string())),
         }
     }
 
@@ -166,7 +179,7 @@ impl Outcome {
     /// What could not be done goes before what the series are.
     fn exit_code(&self) -> u8 {
         let has = |codes: &[&str]| self.refused.iter().any(|one| codes.contains(&one.code));
-        if has(&["already_there", "cannot_write"]) {
+        if has(&["already_there", "cannot_write", "changed"]) {
             return 1;
         }
         if self.saved.is_empty() {
@@ -209,7 +222,7 @@ fn save_into(
     }
     Nifti::check(&selected.volume, choices).map_err(Refusal::Unfit)?;
     let loaded = selected.load_all_slices();
-    loaded.map_err(|error| Refusal::Unusable(safe_skip_reason(&error.to_string())))?;
+    loaded.map_err(|error| Refusal::unloaded(&error))?;
     let nifti = Nifti::new(&selected.volume, choices).map_err(Refusal::Unfit)?;
     if !folder.is_dir() {
         fs::create_dir(folder).map_err(|_| Refusal::CannotWrite)?;
@@ -284,4 +297,46 @@ fn save_all(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Err
     let _ = writeln!(io::stderr(), "{done}");
     write_json(&as_json(&outcome)?)?;
     Ok(outcome.exit_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Folder, slice};
+
+    /// The disc is changed for the one of somebody else after the first series.
+    #[test]
+    fn a_series_is_not_saved_with_the_pixels_of_another_disc() {
+        let (disc, out) = (Folder::new(), Folder::new());
+        let put = |name: &str, first: u16| {
+            for (series, at) in (1..=2).flat_map(|series| (0..4).map(move |at| (series, at))) {
+                let first = first + 100 * at as u16;
+                let bytes = slice(&format!("1.2.3.{series}"), at, name, first);
+                disc.write(&format!("{series}-{at}.dcm"), &bytes);
+            }
+        };
+        put("ANNA", 100);
+        let (mut all, _) = scan_selected_everywhere(disc.path()).unwrap();
+        let how = (Choices::default(), Packing::Plain, false);
+        let mut save = |series: usize| {
+            let file = format!("series-{series}.nii");
+            save_into(out.path(), &file, &mut all[series - 1], how)
+        };
+        assert!(save(1).is_ok());
+        put("BOBB", 5000);
+        let why = save(2).unwrap_err();
+        assert_eq!(why.code(), "changed");
+        assert!(!is_there(&out.path().join("series-2.nii")));
+        for lang in Language::ALL {
+            assert!(why.message(lang, "series-2", "x").len() > 80);
+        }
+        // It could not be done, whatever the series is.
+        let mut outcome = Outcome::default();
+        outcome.refused.push(Refused {
+            series_id: "series-2".to_string(),
+            code: why.code(),
+            message: String::new(),
+        });
+        assert_eq!(outcome.exit_code(), 1);
+    }
 }

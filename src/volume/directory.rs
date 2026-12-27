@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -16,6 +15,7 @@ use super::copies::possible_copies;
 use super::folders::Tree;
 use super::mixed::is_of_several_people;
 use super::selected::{SelectedSeries, SliceSource};
+use super::source::{BoundedFileRead, SourceFile, read_dicom_file_bounded};
 use super::{DirectoryScan, MAX_DICOM_FILE_BYTES, SkippedEntry, Volume};
 
 /// Which files of a folder are looked at, and which ones make a series.
@@ -30,7 +30,7 @@ pub(super) enum Scope {
 }
 
 pub(super) struct ScannedFile {
-    path: PathBuf,
+    source: SourceFile,
     image: DicomImage,
 }
 
@@ -103,51 +103,6 @@ pub(super) struct FileOutcome {
     unreadable: Option<String>,
 }
 
-pub(super) enum BoundedFileRead {
-    Bytes(Vec<u8>),
-    NotDicom,
-    TooLarge(u64),
-    Io(String),
-}
-
-pub(super) fn read_dicom_file_bounded(path: &Path) -> BoundedFileRead {
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) => return BoundedFileRead::Io(err.to_string()),
-    };
-    let mut prefix = [0u8; 132];
-    let mut read = 0usize;
-    while read < prefix.len() {
-        match file.read(&mut prefix[read..]) {
-            Ok(0) => break,
-            Ok(count) => read += count,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => return BoundedFileRead::Io(err.to_string()),
-        }
-    }
-    if read < 132 || prefix.get(128..132) != Some(b"DICM") {
-        return BoundedFileRead::NotDicom;
-    }
-    let metadata = match file.metadata() {
-        Ok(metadata) => metadata,
-        Err(err) => return BoundedFileRead::Io(err.to_string()),
-    };
-    if metadata.len() > MAX_DICOM_FILE_BYTES {
-        return BoundedFileRead::TooLarge(metadata.len());
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    bytes.extend_from_slice(&prefix[..read]);
-    let remaining_limit = MAX_DICOM_FILE_BYTES.saturating_sub(read as u64);
-    let mut handle = (&mut file).take(remaining_limit.saturating_add(1));
-    if let Err(err) = handle.read_to_end(&mut bytes) {
-        return BoundedFileRead::Io(err.to_string());
-    }
-    if bytes.len() as u64 > MAX_DICOM_FILE_BYTES {
-        return BoundedFileRead::TooLarge(bytes.len() as u64);
-    }
-    BoundedFileRead::Bytes(bytes)
-}
-
 fn process_directory_file(path: &Path, metadata_only: bool, kept: &KeptTally) -> FileOutcome {
     let file_name = path
         .file_name()
@@ -215,7 +170,7 @@ fn process_directory_file_as(
         Ok(image) => FileOutcome {
             directory,
             scanned: Some(ScannedFile {
-                path: path.to_path_buf(),
+                source: SourceFile::new(path, &bytes),
                 image,
             }),
             skip: None,
@@ -386,17 +341,18 @@ pub(super) fn scan_directory_with_mode(
 }
 
 /// Reads the pixels of the images that may be copies of others, so that they
-/// can be told.
-pub(super) fn compare_copies(paths: &[PathBuf], images: &mut [DicomImage], limits: &PixelLimits) {
+/// can be told. Of a file that is not the same any more, nothing is told.
+pub(super) fn compare_copies(
+    files: &[SourceFile],
+    images: &mut [DicomImage],
+    limits: &PixelLimits,
+) {
     let wanted = possible_copies(images.iter());
     let digests = parallel_map(&wanted, |&at| {
-        let stored = fs::metadata(&paths[at]).ok()?.len() as usize;
+        let stored = fs::metadata(&files[at].path).ok()?.len() as usize;
         limits.admit(&images[at], stored).ok()?;
         let _file_permit = limits.enter(stored);
-        match read_dicom_file_bounded(&paths[at]) {
-            BoundedFileRead::Bytes(bytes) => decoded_digests(&bytes, Reading::STRICT).ok(),
-            _ => None,
-        }
+        decoded_digests(&files[at].read_again().ok()?, Reading::STRICT).ok()
     });
     for (at, digests) in wanted.into_iter().zip(digests) {
         if let Some(digests) = digests {
@@ -406,13 +362,13 @@ pub(super) fn compare_copies(paths: &[PathBuf], images: &mut [DicomImage], limit
 }
 
 pub(super) fn series_source_directory(
-    paths: &[PathBuf],
+    files: &[SourceFile],
     slice_sources: &[(usize, usize)],
 ) -> Option<PathBuf> {
     let mut directories = slice_sources.iter().filter_map(|(image_index, _)| {
-        paths
+        files
             .get(*image_index)
-            .and_then(|path| path.parent())
+            .and_then(|file| file.path.parent())
             .map(Path::to_path_buf)
     });
     let first = directories.next()?;
@@ -445,7 +401,7 @@ fn scan_selected(dir: &Path, metadata_only: bool, scope: Scope) -> Result<Found,
     for file in parsed.files {
         let directory = match scope {
             Scope::Everywhere => Some(dir),
-            Scope::Flat | Scope::PerFolder => file.path.parent(),
+            Scope::Flat | Scope::PerFolder => file.source.path.parent(),
         };
         let directory = directory.map(Path::to_path_buf).unwrap_or_default();
         grouped
@@ -484,9 +440,11 @@ fn scan_selected(dir: &Path, metadata_only: bool, scope: Scope) -> Result<Found,
             .get(&(uid.clone(), directory.clone()))
             .cloned()
             .unwrap_or_default();
-        let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-        let mut images: Vec<DicomImage> = files.into_iter().map(|file| file.image).collect();
-        compare_copies(&paths, &mut images, &limits);
+        let (sources, mut images): (Vec<SourceFile>, Vec<DicomImage>) = files
+            .into_iter()
+            .map(|file| (file.source, file.image))
+            .unzip();
+        compare_copies(&sources, &mut images, &limits);
         if !file_problems.is_empty() && !only_pictures(&images) {
             // Never assemble a partial series whose other member files were
             // unusable: that could silently distort geometry.
@@ -511,12 +469,12 @@ fn scan_selected(dir: &Path, metadata_only: bool, scope: Scope) -> Result<Found,
                 let mut loaded = Vec::with_capacity(assembled.len());
                 let mut load_error = None;
                 for group in assembled {
-                    let source_directory = series_source_directory(&paths, &group.slice_sources);
+                    let source_directory = series_source_directory(&sources, &group.slice_sources);
                     let slice_sources = group
                         .slice_sources
                         .into_iter()
                         .map(|(image_index, frame_index)| SliceSource {
-                            path: paths[image_index].clone(),
+                            file: sources[image_index].clone(),
                             frame_index,
                         })
                         .collect();

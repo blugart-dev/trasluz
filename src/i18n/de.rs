@@ -627,6 +627,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         series_of_several: say!(series; "Die Serie {series} hat Bilder von mehr als einer Person, und sie werden nicht zu einem Volumen zusammengesetzt. Legen Sie die Dateien jeder Person in einen eigenen Ordner und verwenden Sie nur einen davon."),
         series_split: say!(series, parts; "Die Serie {series} ist in mehrere geteilt. Wählen Sie eine davon: {parts}"),
         series_unreadable: say!(series, file; "Die Serie {series} wäre unvollständig: Ihre Datei {file} ist nicht lesbar."),
+        files_changed: "Die Dateien sind nicht mehr die von eben: Sie wurden inzwischen geändert, oder es liegt eine andere Disc ein. Sie können von einer anderen Person sein, deshalb wurde nichts mit ihnen gemacht. Versuchen Sie es noch einmal, ohne etwas zu ändern.",
         cannot_write: say!(path; "Ich konnte {path} nicht schreiben. Prüfen Sie, ob es den Ordner gibt und ob Sie hineinschreiben dürfen."),
         technical: say!(detail; "Das war nicht möglich. Technische Einzelheit, auf Englisch: {detail}"),
         warning: "Hinweis",

@@ -608,6 +608,8 @@ pub(crate) struct Cli {
     pub(crate) series_split: With2,
     /// The series and the file.
     pub(crate) series_unreadable: With2,
+    /// They are not the ones that were read a moment before.
+    pub(crate) files_changed: Text,
     pub(crate) cannot_write: With1,
     /// Any other error, in English.
     pub(crate) technical: With1,

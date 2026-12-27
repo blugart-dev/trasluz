@@ -10,7 +10,7 @@ use crate::dicom::{
     DicomImage, Geometry, Irregularity, Reading, decoded_digests, digest_of, irregularities,
     read_frames, scan_dicom_summary, starts_with_data_set,
 };
-use crate::doctor::media::{MediaInput, ReadError};
+use crate::doctor::media::{MediaFile, MediaInput, ReadError};
 use crate::doctor::thumbnail::previews_of;
 use crate::doctor::{Language, Progress};
 use crate::error::Error;
@@ -185,14 +185,26 @@ pub(super) fn scan_files(
     })
 }
 
-/// Files with images that may be the same ones stored in another way: digests of
-/// their pixels as they are seen, for each file that gives them.
-pub(super) fn compare_pixels(media: &MediaInput, files: &[usize]) -> Vec<Option<PixelDigests>> {
+/// A file for the second time, only if it is still the one with that digest: with
+/// another disc in the drive, it may be of another person.
+fn read_again(media: &MediaInput, file: &MediaFile, digest: u128) -> Option<Vec<u8>> {
+    let bytes = media.read_dicom(file).ok()?;
+    (digest_of(&bytes) == digest).then_some(bytes)
+}
+
+/// Files, with their digests, with images that may be the same ones stored in
+/// another way: digests of their pixels as they are seen, for each file that gives
+/// them.
+pub(super) fn compare_pixels(
+    media: &MediaInput,
+    files: &[(usize, u128)],
+) -> Vec<Option<PixelDigests>> {
     let limits = PixelLimits::new();
     let digests = |position: usize| {
-        let file = &media.files[files[position]];
+        let (file, digest) = files[position];
+        let file = &media.files[file];
         let _file_permit = limits.enter(media.size(file));
-        let bytes = media.read_dicom(file).ok()?;
+        let bytes = read_again(media, file, digest)?;
         let (image, reading) = parse_metadata(&bytes).ok()?;
         limits.admit(&image, media.stored_size(file)).ok()?;
         decoded_digests(&bytes, reading).ok()
@@ -203,9 +215,10 @@ pub(super) fn compare_pixels(media: &MediaInput, files: &[usize]) -> Vec<Option<
 /// One preview per series, from its candidate slices: file and frame, best
 /// first. The best ones of all the series are tried first, and then the next
 /// ones of those that got none: a file with hundreds of series is read a few
-/// times and not hundreds.
+/// times and not hundreds. `digests` has those of the files as they were checked.
 pub(super) fn previews(
     media: &MediaInput,
+    digests: &BTreeMap<usize, u128>,
     candidates: &[Vec<(usize, usize)>],
     max_side: usize,
 ) -> Vec<Option<String>> {
@@ -224,12 +237,13 @@ pub(super) fn previews(
         }
         let wanted: Vec<_> = wanted.into_iter().collect();
         let make = |position: usize| {
-            let (file, slices) = &wanted[position];
-            let file = &media.files[*file];
+            let (at, slices) = &wanted[position];
+            let file = &media.files[*at];
             let _file_permit = limits.enter(media.size(file));
             let frames: Vec<usize> = slices.iter().map(|&(frame, _)| frame).collect();
-            media
-                .read_dicom(file)
+            digests
+                .get(at)
+                .and_then(|&digest| read_again(media, file, digest))
                 .map(|bytes| previews_of(&bytes, &frames, max_side))
                 .unwrap_or_default()
         };
@@ -283,4 +297,33 @@ fn in_parallel<T: Send>(
     });
     results.sort_by_key(|(position, _)| *position);
     results.into_iter().map(|(_, result)| result).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doctor::media::open_media;
+    use crate::testing::{Folder, slice};
+
+    /// Between the check and the previews, which go to a report with the data of the
+    /// first one.
+    #[test]
+    fn nothing_is_told_of_a_file_that_is_another_one() {
+        let folder = Folder::new();
+        let put = |name: &str, first: u16| {
+            folder.write("0.dcm", &slice("1.2.3.4", 0, name, first));
+        };
+        put("ANNA", 100);
+        let media = open_media(folder.path()).unwrap();
+        let digest = digest_of(&media.read_dicom(&media.files[0]).unwrap());
+        let told = || {
+            let digests = BTreeMap::from([(0, digest)]);
+            let previews = previews(&media, &digests, &[vec![(0, 0)]], 96);
+            let compared = compare_pixels(&media, &[(0, digest)]);
+            [previews[0].is_some(), compared[0].is_some()]
+        };
+        assert_eq!(told(), [true; 2]);
+        put("BOBB", 5000);
+        assert_eq!(told(), [false; 2]);
+    }
 }

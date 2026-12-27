@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::dicom::FrameMetadata;
-use crate::error::Error;
+use crate::error::{CHANGED, Error};
 
 use self::geometry::{add_scaled, clean_zero, geometry_error};
 
@@ -23,6 +23,7 @@ mod grouping;
 mod mixed;
 pub(crate) mod philips;
 mod selected;
+mod source;
 
 pub use assemble::assemble_series;
 pub(crate) use assemble::{assemble_volumes_from_images, on_another_scale};
@@ -126,6 +127,8 @@ pub(crate) fn safe_skip_reason(reason: &str) -> String {
     let lower = reason.to_ascii_lowercase();
     let fixed = if is_of_several_people(&lower) {
         "the images are of more than one person; not put together as a volume"
+    } else if lower.contains(CHANGED) {
+        "a file is not the one that was read before: the folder or the disc has changed"
     } else if lower.contains("missing dicm") || lower.contains("not a dicom") {
         "not a DICOM Part 10 file (missing DICM magic at offset 128)"
     } else if lower.contains("too large") || lower.contains("maximum supported file size") {

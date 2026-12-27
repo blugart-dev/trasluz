@@ -23,6 +23,7 @@ What depends on what goes one way: `dicom` knows nothing of the rest; `volume` u
   digest that changes in each run. The check, `trasluz tags` and the MCP server ask it.
 - `src/hash.rs` has the short digests, and `src/base64.rs` writes pictures inside a text.
 - `src/limits.rs` has the memory limits that all threads share.
+- `src/testing.rs` has a small study for the tests that are inside the program.
 
 ### DICOM input
 
@@ -118,6 +119,7 @@ What depends on what goes one way: `dicom` knows nothing of the rest; `volume` u
   reports skipped entries without hiding usable series.
 - `src/volume/folders.rs` lists what a folder has inside, without following links,
   and what of it could not be read.
+- `src/volume/source.rs` reads a file, and reads it again only if it is the same one.
 - `src/volume/selected.rs` loads metadata for a selected series and decodes only
   the requested native frames.
 
