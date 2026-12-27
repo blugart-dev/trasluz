@@ -7,7 +7,8 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 
 use super::cuts::Cut;
-use super::images::usable_grid;
+use super::images::{goes_over, usable_grid};
+use super::places::Places;
 use super::solid::Solid;
 use crate::doctor::{
     Album, Clip, DoctorReport, Gap, Language, SeriesReport, Unit, colour, esc, number, ranges,
@@ -181,6 +182,7 @@ struct Group<'a> {
 
 struct List<'a> {
     report: &'a DoctorReport,
+    places: &'a Places,
     lang: Language,
     /// The number of the series that is most worth seeing.
     best: &'a str,
@@ -212,6 +214,27 @@ impl List<'_> {
         let may_be = patient.may_be.iter().flatten();
         marks.push_str(&attribute("maybe", may_be.map(|&n| n.into()).collect()));
         marks
+    }
+
+    /// The PET that can go over a series, with their names: of the same person
+    /// without a doubt, of the same study, and told from the same point.
+    fn over(&self, group: &Group<'_>, one: &Shown<'_>) -> String {
+        let place = |one: &Shown<'_>| number(one.series).parse::<usize>().ok()?.checked_sub(1);
+        let patient = group.patient.and_then(|n| self.report.patients.get(n - 1));
+        let is_one = patient.is_none_or(|patient| patient.kind_code != "several");
+        let Some(under) = place(one).filter(|_| is_one && !group.doubt) else {
+            return String::new();
+        };
+        let fits = |pet: &&Shown<'_>| {
+            goes_over(pet.album, one.album)
+                && place(pet).is_some_and(|pet| self.places.together(pet, under))
+        };
+        let names = group.several.iter().filter(fits).map(|pet| {
+            let parts = [Some(pet.short()), pet.description()];
+            let name = parts.into_iter().flatten().collect::<Vec<_>>();
+            json!([number(pet.series), name.join(" · ")])
+        });
+        attribute("over", names.collect())
     }
 
     /// The name in the list: of a closed one only this is seen, so whose it is
@@ -263,7 +286,7 @@ impl List<'_> {
         // Writing to a String cannot fail.
         let _ = write!(
             self.out,
-            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{}{marks}{about} data-whose=\"{whose}\">{}</option>",
+            "<option value=\"{number}\"{} data-count=\"{count}\"{}{}{}{}{}{}{marks}{about} data-whose=\"{whose}\">{}</option>",
             self.selected(&[*one]),
             if album.alike { " data-alike" } else { "" },
             if album.unit == Unit::Hounsfield {
@@ -274,6 +297,7 @@ impl List<'_> {
             attribute("clips", clips(&album.clips, lang)),
             attribute("gaps", gaps(&album.gaps, count, lang)),
             planes(series, album, lang),
+            self.over(group, one),
             esc(&name)
         );
         if album.overall.is_some() {
@@ -359,7 +383,12 @@ impl List<'_> {
 
 /// The series by study and patient, numbered as in the report. The studies
 /// with something to go through are first, and those of a patient together.
-pub(super) fn choices(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
+pub(super) fn choices(
+    report: &DoctorReport,
+    albums: &[Album],
+    places: &Places,
+    lang: Language,
+) -> String {
     let only = report.studies.len() < 2 && report.patients.is_empty();
     let mut groups = Vec::new();
     for (index, study) in report.studies.iter().enumerate() {
@@ -390,6 +419,7 @@ pub(super) fn choices(report: &DoctorReport, albums: &[Album], lang: Language) -
     let best = all.min_by_key(|one| one.rank(report));
     let mut list = List {
         report,
+        places,
         lang,
         best: best.map_or("", |one| number(one.series)),
         out: String::new(),

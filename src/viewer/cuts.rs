@@ -81,7 +81,7 @@ impl Cut {
         grid.size[self.through]
     }
 
-    fn size(self, grid: &Grid) -> [usize; 2] {
+    pub(super) fn size(self, grid: &Grid) -> [usize; 2] {
         [grid.size[self.across.0], grid.size[self.down.0]]
     }
 

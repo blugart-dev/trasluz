@@ -40,6 +40,12 @@ impl Places {
         }
     }
 
+    /// Whether two albums have one point of reference, the same one: then a
+    /// place in one is the same place in the other, if nobody moved.
+    pub(super) fn together(&self, one: usize, other: usize) -> bool {
+        self.reference(one).is_some() && self.reference(one) == self.reference(other)
+    }
+
     /// Of each image of an album or of its cuts, nothing if it does not say it,
     /// or ten numbers: a corner, how far its rows go and how far its columns, in
     /// mm, and the number of its point of reference, if it has one.

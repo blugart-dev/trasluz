@@ -98,6 +98,7 @@ export class Page {
         selectedOptions: { get() { return this.options.filter((option) => option.value === this.value); } },
       });
       this.$("speed" + suffix).value = 1;
+      this.$("pet" + suffix).children = after("pet" + suffix, (element) => element.tag === "option");
       this.$("ruler" + suffix).children = after("ruler" + suffix, (element) => element.tag === "path");
       this.$("crossing" + suffix).children = after("crossing" + suffix, (element) => element.tag === "path");
       this.$("windows" + suffix).children = after("windows" + suffix, (element) => "low" in element.dataset);
@@ -181,7 +182,7 @@ export class Page {
     this.busy++;
     try {
       if (this.lost && route.startsWith(this.lost)) throw new TypeError("Failed to fetch");
-      if (route.startsWith("i/") && this.broken > 0) {
+      if (/^[if]\//.test(route) && this.broken > 0) {
         this.broken--;
         throw new TypeError("Failed to fetch");
       }

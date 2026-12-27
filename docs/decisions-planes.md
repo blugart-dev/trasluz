@@ -51,3 +51,36 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
 - The window and the tool are one for the three, as they are one series. Zoom is of each
   one.
 - Not done: planes at any angle, curved ones, and thick ones.
+
+## A PET over a CT
+
+- **Only by the place that the scanner gives.** Both have the same `Frame of Reference
+  UID`, one in all their slices, are of the same study, and have a grid (above). Nothing
+  aligns them by content nor by hand: an error of a registration looks as good as a
+  right one. The page only offers it (`data-over`) if they are of one patient for sure.
+- What nobody can know here is whether the body was in the same place: the CT takes
+  seconds and the PET minutes of breathing. The warning is on the page while the PET is
+  over, and cannot be closed.
+- **Two values for each pixel** (`fusion.rs`). The one under the pointer is that of the
+  nearest voxel of the PET, as it is in the file, times the factor of the SUV. The colour
+  is of the eight around (trilinear), as with 5 mm voxels over 1 mm pixels the squares
+  would be seen and not the lesion. The two may differ a lot at a border, and only the
+  first one is written.
+- The value is taken at the middle of each pixel of the CT, through the point of the
+  patient (`Canvas`), and not by the ratio between the sizes of the two images: that is
+  what moves everything by half a voxel. `a_spot_is_where_it_is` finds a point that
+  shines within a tenth of a voxel in the three planes.
+- Up to half a voxel out of the first and the last one, the PET is still there; further,
+  nothing. If the nearest slice is missing there is nothing either, and one that is
+  missing does not count for the colour of its neighbours.
+- The slices of the PET are taken as evenly spaced. Those of a scanner may be some
+  hundredths of a millimetre away from that, and up to a tenth of a step is let through.
+- Colour from black through red and yellow to white (`fusion.js`), from 0 to the high end
+  of the window of the PET, which is 7 SUV if it has SUV. Under a quarter of it the colour
+  fades away, for the CT to be seen where there is little. The scale is on the image.
+- An area is of the image in grey, not of the PET: to measure a lesion, the PET is
+  opened on its own, with its own voxels.
+- Not over another PET, nor over what has no grid. A gamma camera is not offered: its
+  values are counts, without a unit for the scale.
+- The whole PET is in memory, and in the three planes the CT too. If the two do not fit
+  within the limit only one is kept, and going from one to the other takes longer.

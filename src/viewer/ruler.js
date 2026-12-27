@@ -4,10 +4,11 @@
 // `$` finds an element of the panel by its name; `shown` gives the image on the
 // screen, if any, and `name` its name if it is the one that is wanted;
 // `measures` has those of each image; `point`, where a pointer is, in pixels of
-// the image; and `changed` is told when another tool is chosen.
+// the image; `changed` is told when another tool is chosen; and `over` gives the
+// value of the PET that is over a pixel, if there is one.
 window.imageRuler = function (viewer) {
   "use strict";
-  const { $, shown, name, measures, point, changed } = viewer;
+  const { $, shown, name, measures, point, changed, over: petAt } = viewer;
   const stage = $("stage"), canvas = $("picture"), ruler = $("ruler");
   const readings = $("readings"), list = $("list"), value = $("value");
   const reader = window.measureReader(list.dataset);
@@ -224,7 +225,10 @@ window.imageRuler = function (viewer) {
     }
     const raw = image.samples[row * image.width + col];
     const stored = image.signed && raw > 32767 ? raw - 65536 : raw;
-    value.textContent = reader.value(image, stored * image.slope + image.intercept);
+    const pet = petAt(row * image.width + col);
+    const lines = [reader.value(image, stored * image.slope + image.intercept)];
+    if (pet) lines.push(value.dataset.pet + " " + reader.value(pet.image, pet.value));
+    value.textContent = lines.join("\n");
   }
   for (const type of ["pointerdown", "pointermove"]) {
     stage.addEventListener(type, (event) => {

@@ -13,6 +13,7 @@ use crate::doctor::{Album, Checked, Grid, MediaInput, Unit, slices_to_try, windo
 use crate::limits::{Gate, Permit};
 
 use super::cuts::Cut;
+use super::fusion::{self, Canvas};
 use super::overall::pictures;
 use super::places::Places;
 use super::sides::{position, sides};
@@ -83,6 +84,8 @@ pub(super) enum Place {
     Overall(usize, usize),
     /// Across the slices.
     Cut(usize, Cut, usize),
+    /// A PET at the points of a slice or of a cut of another series.
+    Over(usize, usize, Option<Cut>, usize),
 }
 
 impl fmt::Debug for Images {
@@ -145,8 +148,21 @@ impl Images {
 
     /// What `i/<series>/<image>` is, `i/<series>-all/<image>` or
     /// `i/<series>-<cut>/<image>`: there the series are numbered from 1, as in
-    /// the report, and the images from 0.
+    /// the report, and the images from 0. In `f/<series>/<series>/<image>`, the
+    /// first one is over an image of the other.
     pub(super) fn find(&self, route: &str) -> Option<Place> {
+        if let Some(route) = route.strip_prefix("f/") {
+            let (pet, under) = route.split_once('/')?;
+            let pet = number(pet)?.checked_sub(1)?;
+            let (series, cut, at) = match self.find(&format!("i/{under}"))? {
+                Place::Slice(series, at) => (series, None, at),
+                Place::Cut(series, cut, at) => (series, Some(cut), at),
+                _ => return None,
+            };
+            let fits = goes_over(self.albums.get(pet)?, &self.albums[series])
+                && self.places.together(pet, series);
+            return fits.then_some(Place::Over(pet, series, cut, at));
+        }
         let (series, slice) = route.strip_prefix("i/")?.split_once('/')?;
         let slice = number(slice)?;
         if let Some(series) = series.strip_suffix("-all") {
@@ -202,6 +218,14 @@ impl Images {
                     cut.picture(grid, at, solid, album, window)
                 });
             }
+            Place::Over(pet, series, cut, at) => {
+                let window = self.window(pet, &mut last).unwrap_or((0.0, 1.0));
+                let unit = self.albums[pet].unit;
+                let canvas = self.canvas(series, cut, at)?;
+                return self.with_solid(pet, |solid, grid| {
+                    fusion::picture(solid, grid, unit, window, &canvas)
+                });
+            }
         };
         let album = &self.albums[series];
         let shared = self.window(series, &mut last);
@@ -211,6 +235,25 @@ impl Images {
                 _ => window_of(image, frame, samples),
             };
             encode(image, frame, samples, window, album)
+        })
+    }
+
+    /// Where the pixels of an image are.
+    fn canvas(&self, series: usize, cut: Option<Cut>, at: usize) -> Option<Canvas> {
+        let album = &self.albums[series];
+        let grid = usable_grid(album)?;
+        let ([corner, across, down], size) = match cut {
+            Some(cut) => (cut.place(grid, at), cut.size(grid)),
+            None => {
+                let place = album.places[at]?;
+                ([place.corner, place.across, place.down], grid.image)
+            }
+        };
+        Some(Canvas {
+            corner,
+            across,
+            down,
+            size,
         })
     }
 
@@ -332,6 +375,12 @@ fn most_bytes() -> usize {
 pub(super) fn usable_grid(album: &Album) -> Option<&Grid> {
     let grid = album.grid.as_deref()?;
     (Solid::bytes(album, grid) <= most_bytes()).then_some(grid)
+}
+
+/// Whether the values of a series mean something in colour over the images of
+/// another: a PET over a scan that shows where things are.
+pub(super) fn goes_over(pet: &Album, under: &Album) -> bool {
+    pet.is_pet && usable_grid(pet).is_some() && !under.is_pet && usable_grid(under).is_some()
 }
 
 /// Mean of each block of `factor` by `factor` samples of one channel.

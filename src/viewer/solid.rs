@@ -152,7 +152,7 @@ impl Solid {
     }
 
     /// The real value there.
-    fn value(&self, grid: &Grid, point: [usize; 3]) -> Option<f64> {
+    pub(super) fn value(&self, grid: &Grid, point: [usize; 3]) -> Option<f64> {
         let (sample, scale) = self.stored(grid, point)?;
         Some(scale.value(sample))
     }

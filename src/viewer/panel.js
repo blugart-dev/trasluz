@@ -58,9 +58,10 @@ window.imagePanel = function (given) {
         ? clip.start + (at - clip.start + away) % clip.length
         : at + away * step;
       if (index < 0 || index >= count) continue;
-      const name = key(index);
-      if (name === current) continue;
-      if (!loader.has(name) && !asked.has(name)) return { name, away };
+      const image = key(index);
+      for (const name of [image === current ? null : image, fusion.over(image)]) {
+        if (name && !loader.has(name) && !asked.has(name)) return { name, away };
+      }
     }
     return null;
   }
@@ -71,6 +72,11 @@ window.imagePanel = function (given) {
     lost: (name) => asked.delete(name),
     arrived(name) {
       if (count && current === null && name === key(at)) show();
+      if (current && name === fusion.over(current)) {
+        fusion.tell();
+        draw();
+        ruler.tell();
+      }
     },
   };
   loader.add(wants);
@@ -103,6 +109,7 @@ window.imagePanel = function (given) {
     }
     // Nothing is seen where there is nothing.
     if (empty) empty.forEach((yes, i) => { if (yes) out[4 * i + 3] = 0; });
+    fusion.paint(out, empty);
     context.putImageData(pixels, 0, 0);
     grey.tell();
     fit();
@@ -266,6 +273,7 @@ window.imagePanel = function (given) {
       loader.use(current, image);
       draw();
     }
+    fusion.tell();
     ruler.tell();
     page.seen();
   }
@@ -379,7 +387,10 @@ window.imagePanel = function (given) {
 
   const changed = () => page.changed(self);
   const grey = window.greyWindow({ $, shown: () => shown, draw, changed });
-  const ruler = window.imageRuler({ $, shown: () => shown, name: () => current, measures, point, changed });
+  const fusion = window.petOver({ $, loader, name: () => current, draw, get: () => loader.get(), changed });
+  const ruler = window.imageRuler({
+    $, shown: () => shown, name: () => current, measures, point, changed, over: (pixel) => fusion.at(pixel),
+  });
 
   const list = (text) => JSON.parse(text || "[]");
 
@@ -394,6 +405,7 @@ window.imagePanel = function (given) {
     gaps = list(option.dataset.gaps);
     views = list(option.dataset.views);
     parts = list(option.dataset.parts);
+    fusion.choose(barred ? [] : list(option.dataset.over));
     const moves = player.choose(barred ? [] : list(option.dataset.clips));
     markGaps();
     offerOverall();
@@ -471,7 +483,7 @@ window.imagePanel = function (given) {
   });
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
-  for (const one of [series, $("brightness"), $("contrast"), $("speed")]) {
+  for (const one of [series, $("brightness"), $("contrast"), $("speed"), $("pet"), $("strength")]) {
     let pointed = false;
     one.addEventListener("pointerdown", () => { pointed = true; });
     one.addEventListener("keydown", () => { pointed = false; });
@@ -485,7 +497,7 @@ window.imagePanel = function (given) {
   $("next").addEventListener("click", () => go(at + 1));
 
   // What has its own use for the keys, and what may not fit where it is.
-  const own = ["select", ...["brightness", "contrast", "width", "level"].map((id) => "#" + id + suffix)].join(", ");
+  const own = ["select", ...["brightness", "contrast", "width", "level", "strength", "most"].map((id) => "#" + id + suffix)].join(", ");
   const texts = ["#verdict", "#notices", "#notes" + suffix, "#more" + suffix].join(", ");
 
   function press(event) {
@@ -710,11 +722,12 @@ window.imagePanel = function (given) {
     },
     // In which plane it is, if there are several.
     label(text) { $("plane").textContent = text; },
-    // The window and the tool, for another panel.
-    get settings() { return { grey: grey.state, tool: ruler.tool }; },
+    // The window, the tool and the PET, for another panel.
+    get settings() { return { grey: grey.state, tool: ruler.tool, fusion: fusion.state }; },
     adopt(settings) {
       grey.adopt(settings.grey);
       ruler.tool = settings.tool;
+      fusion.adopt(settings.fusion);
     },
     // Another panel may have the same image.
     measured() { ruler.draw(); },

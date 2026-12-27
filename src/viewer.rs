@@ -18,6 +18,7 @@ use crate::error::Error;
 mod choices;
 mod crowd;
 mod cuts;
+mod fusion;
 mod http;
 mod images;
 mod overall;
@@ -87,7 +88,7 @@ impl Viewer {
             host,
             token,
             idle_ticks: 0,
-            page: page::html(&checked.report, &checked.albums, lang),
+            page: page::html(&checked.report, &checked.albums, &places, lang),
             report: render_live_report(&checked.report),
             style: Parts::style(include_str!("viewer/viewer.css")),
             images: Images::new(checked, places),
@@ -193,6 +194,7 @@ impl Viewer {
             "planes.js" => Answer::script(include_bytes!("viewer/planes.js")),
             "link.js" => Answer::script(include_bytes!("viewer/link.js")),
             "cross.js" => Answer::script(include_bytes!("viewer/cross.js")),
+            "fusion.js" => Answer::script(include_bytes!("viewer/fusion.js")),
             "measures.js" => Answer::script(include_bytes!("viewer/measures.js")),
             "roi.js" => Answer::script(include_bytes!("viewer/roi.js")),
             "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),

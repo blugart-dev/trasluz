@@ -173,7 +173,8 @@ fn screen(lang: Language) -> String {
 <div id=\"readings\" aria-hidden=\"true\"></div>
 {sides}
 <p id=\"plane\"></p>
-<p id=\"value\"></p>
+<p id=\"scale\" data-lost=\"{pet_unreadable}\" hidden><span id=\"scale-bar\"></span><span id=\"scale-text\"></span></p>
+<p id=\"value\" data-pet=\"{pet}\"></p>
 <p id=\"position\" data-thickness=\"{thickness}\" data-spacing=\"{spacing}\"></p>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"refused\" role=\"status\" hidden></p>
@@ -187,6 +188,8 @@ fn screen(lang: Language) -> String {
         image = esc(texts.image),
         thickness = esc(texts.thickness),
         spacing = esc(texts.slices_every),
+        pet_unreadable = esc(texts.pet_unreadable),
+        pet = esc(texts.pet),
         cannot_show = esc(texts.cannot_show),
         loading = esc(texts.loading),
         previous = arrow("previous", "‹", texts.previous),
@@ -249,6 +252,11 @@ fn tools(lang: Language) -> String {
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
 <p id=\"about-overall\" hidden>{about_overall}</p>
 <div id=\"view\" class=\"buttons\">{zoom_out}<output id=\"zoom\"></output>{zoom_in}{whole}<button type=\"button\" id=\"full\"><span class=\"enter\">{full_screen}</span><span class=\"leave\">{leave_full_screen}</span></button><button type=\"button\" id=\"compare\" data-enter=\"{compare}\" data-leave=\"{stop_comparing}\">{compare}</button><button type=\"button\" id=\"planes\" data-enter=\"{three_planes}\" data-leave=\"{one_plane}\" hidden>{three_planes}</button></div>
+<div id=\"fusion\" hidden>
+<div class=\"pair\"><label for=\"pet\">{pet_over}</label><select id=\"pet\"><option value=\"\">{no_pet_over}</option></select></div>
+<div class=\"pair\"><label for=\"strength\">{pet_strength}</label><input type=\"range\" id=\"strength\" min=\"0\" max=\"100\" value=\"60\"><label for=\"most\">{pet_most}</label><input type=\"number\" id=\"most\" step=\"any\" min=\"0\"><span id=\"most-unit\"></span></div>
+<p id=\"about-fusion\" role=\"status\" hidden>{about_fusion}</p>
+</div>
 <div class=\"buttons\">{measuring}</div>
 <div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
 <div class=\"buttons\"><span id=\"windows\">{windows}</span>{invert}{reset}</div>
@@ -266,6 +274,11 @@ fn tools(lang: Language) -> String {
         leave_full_screen = esc(texts.leave_full_screen),
         compare = esc(texts.compare),
         stop_comparing = esc(texts.stop_comparing),
+        pet_over = esc(texts.pet_over),
+        no_pet_over = esc(texts.no_pet_over),
+        pet_strength = esc(texts.pet_strength),
+        pet_most = esc(texts.pet_most),
+        about_fusion = esc(texts.about_fusion),
         three_planes = esc(texts.three_planes),
         one_plane = esc(texts.one_plane),
         erase = button("erase", texts.erase_all),
@@ -287,6 +300,7 @@ fn more(lang: Language) -> String {
 <p class=\"help\" id=\"how-to-cross\" hidden>{how_to_cross}</p>
 <p class=\"help\" id=\"about-planes\" hidden>{about_planes}</p>
 <p class=\"help\" id=\"no-planes\" hidden>{no_planes}</p>
+<p class=\"help\" id=\"about-pet-values\" hidden>{about_pet_values}</p>
 <p class=\"help\" id=\"how-to-move\">{how_to_move}</p>
 <p class=\"help\" id=\"how-to-gaps\" hidden>{how_to_gaps}</p>
 <p class=\"help\" id=\"how-to-play\" hidden>{how_to_play}</p>
@@ -301,6 +315,7 @@ fn more(lang: Language) -> String {
         how_to_cross = esc(texts.how_to_cross),
         about_planes = esc(texts.about_planes),
         no_planes = esc(texts.no_planes),
+        about_pet_values = esc(texts.about_pet_values),
         how_to_move = esc(texts.how_to_move),
         how_to_gaps = esc(texts.how_to_gaps),
         how_to_play = esc(texts.how_to_play),

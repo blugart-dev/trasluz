@@ -1,7 +1,8 @@
 // Gets the images that the panels want: one at a time, first those that are on
 // the screen, and then those that may come.
 //
-// A panel gives `next`: the name ("series/image") of what it wants and has not
+// A panel gives `next`: the name ("series/image", or "f/pet/series/image" for a PET
+// that goes over it) of what it wants and has not
 // got, and how many images away from the one on the screen it is, or null. It is
 // told with `arrived`, and asked with `lost` to want again what did not come.
 window.imageLoader = function () {
@@ -25,10 +26,11 @@ window.imageLoader = function () {
     }
   }
 
-  function decode(buffer) {
+  function decode(buffer, isOver) {
     const head = new Float64Array(buffer, 0, 13);
     const more = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, HEADER, head[12])));
     const from = HEADER + head[12];
+    if (isOver) return window.decodeOver({ head, more, buffer, from });
     const color = head[2] === 3;
     const missing = more.missing || [];
     return {
@@ -68,8 +70,9 @@ window.imageLoader = function () {
       for (wanted = next(); wanted; wanted = next()) {
         const { name } = wanted;
         wanted.panel.asks(name);
-        const answer = await fetch("i/" + name);
-        keep(name, answer.ok ? decode(await answer.arrayBuffer()) : null);
+        const isOver = name.startsWith("f/");
+        const answer = await fetch(isOver ? name : "i/" + name);
+        keep(name, answer.ok ? decode(await answer.arrayBuffer(), isOver) : null);
         // The page may be saying that the viewer is closed.
         if (failures) window.viewerIsAlive();
         failures = 0;

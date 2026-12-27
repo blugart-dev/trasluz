@@ -10,6 +10,7 @@ use crate::doctor::{
 
 use super::choices::choices;
 use super::parts::Parts;
+use super::places::Places;
 
 /// How good the copy is, and why, before the images.
 fn verdict(report: &DoctorReport, lang: Language) -> String {
@@ -91,10 +92,16 @@ fn notes(report: &DoctorReport, lang: Language) -> String {
 }
 
 /// The page starts with the series of its `#number`, or with the most useful.
-pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> String {
+pub(super) fn html(
+    report: &DoctorReport,
+    albums: &[Album],
+    places: &Places,
+    lang: Language,
+) -> String {
     let texts = lang.texts();
     let viewer = &texts.viewer;
-    let first = Parts::new(lang, &choices(report, albums, lang), &notes(report, lang));
+    let list = choices(report, albums, places, lang);
+    let first = Parts::new(lang, &list, &notes(report, lang));
     let [second, third] = Parts::others(lang);
     let sayings = [
         ("apart", viewer.other_person),
@@ -113,7 +120,7 @@ pub(super) fn html(report: &DoctorReport, albums: &[Album], lang: Language) -> S
     .concat();
     let scripts = [
         "alive", "cine", "grey", "roi", "measures", "ruler", "loader", "panel", "planes", "link",
-        "cross", "viewer",
+        "cross", "fusion", "viewer",
     ]
     .map(|name| format!("<script src=\"{name}.js\" defer></script>\n"))
     .concat();
@@ -203,14 +210,16 @@ mod tests {
             include_str!("measures.js"),
             include_str!("roi.js"),
             include_str!("link.js"),
-            include_str!("cross.js")
+            include_str!("cross.js"),
+            include_str!("fusion.js")
         );
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let options = DoctorOptions::new(Language::En, false);
         let checked = check_path(&folder, &options).unwrap();
         std::fs::remove_dir(&folder).unwrap();
-        let page = html(&checked.report, &checked.albums, Language::En);
+        let places = Places::new(&checked.report, &checked.albums);
+        let page = html(&checked.report, &checked.albums, &places, Language::En);
         let mut names: Vec<&str> = script
             .split("$(\"")
             .skip(1)

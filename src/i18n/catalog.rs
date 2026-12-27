@@ -542,6 +542,19 @@ pub(crate) struct ViewerTexts {
     pub(crate) no_planes: Text,
     /// Megabytes of a large series.
     pub(crate) heavy_planes: With1,
+    /// A PET in colour over a CT or an MR. The label of the list of them.
+    pub(crate) pet_over: Text,
+    pub(crate) no_pet_over: Text,
+    /// Before its value under the pointer.
+    pub(crate) pet: Text,
+    /// How much of the colour is seen.
+    pub(crate) pet_strength: Text,
+    /// The value from which it is white.
+    pub(crate) pet_most: Text,
+    pub(crate) pet_unreadable: Text,
+    /// All the time that there is one.
+    pub(crate) about_fusion: Text,
+    pub(crate) about_pet_values: Text,
     pub(crate) cannot_show: Text,
     pub(crate) play: Text,
     pub(crate) pause: Text,

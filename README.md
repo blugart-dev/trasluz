@@ -202,6 +202,17 @@ medical device, and the images it shows are not enough for a diagnosis.**
     missing, or they are not at even distances, there are no three planes.
   - The whole series is in memory meanwhile: about 70 MB for 133 slices of 512 x 512, and
     500 MB for 1000.
+- **A PET in colour over a CT** or an MR, in one image or in the three planes, with how
+  much colour there is and the value that is white, and its scale always in sight.
+  - Only of the same study and with the same point of reference: where the scanner says
+    that both are. Nothing is moved to make them fit. **Breathing moves the diaphragm
+    between the two**, so a lesion of the liver may be seen in the lung; and a patient who
+    moved is not noticed. The page says so all the time.
+  - Under the pointer there are the two values: that of the CT and that of the PET, which
+    is the one of its nearest voxel, as in the file. The colour is smooth between voxels,
+    and it is not to be read as a number.
+  - Where the PET did not get, or a slice of it is missing, there is no colour. An area
+    is of the image in grey.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -888,7 +899,8 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   geometry must come from top-level DICOM/CSA fields as above; CSA text
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
 - **Viewer:** three planes along the slices and straight across them, not at any angle,
-  nor curved, nor thick; and no PET over CT. Two series side by side are never aligned by their content, so those of two dates
+  nor curved, nor thick. A PET goes over a CT only where the scanner says, and is never
+  moved by hand nor by content. Two series side by side are never aligned by their content, so those of two dates
   are only paired by hand; brightness and zoom are of each one. Measurements cannot be moved, nor
   saved when the tab is closed; areas are of one slice, not of a volume. SUV by body
   weight only. An ultrasound made smaller whose calibrated parts still

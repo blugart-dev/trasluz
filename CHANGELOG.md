@@ -58,6 +58,9 @@ with `0.`, anything may change from one to the next.
 - Three planes in the viewer: the slices of a series and two cuts across them, with a cross
   that is the same point in the three. Every value is one of the files, nothing is made up
   between slices, and where one is missing there are stripes.
+- A PET in colour over a CT or an MR, also in the three planes, only where the scanner
+  says that both are in the same place. It is never moved to fit, and the page says that
+  breathing does move the body. Under the pointer there are the two values of the files.
 
 ## 0.1.0-beta.3
 
