@@ -170,4 +170,4 @@ struct AutoWindow {
     info: WindowInfo,
 }
 
-const PARTIAL_FOLDER_WARNING: &str = "series is split across multiple folders: this volume contains only the files in one folder and may be partial";
+const PARTIAL_FOLDER_WARNING: &str = "series is split across multiple folders: this volume contains only the files in one folder and may be partial; check that the others are of the same person before putting them together";

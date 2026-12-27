@@ -19,7 +19,7 @@ use super::grouping::{
 use super::{
     AssembledSeries, DUPLICATE_EPS, EVEN_SPACING_TOLERANCE, GantryTilt, ORIENTATION_EPS,
     SPACING_ABS_TOL, SPACING_REL_TOL, SliceCandidate, SliceData, TILT_EPS, TILT_ROUNDING_EPS,
-    TILT_WARNING_DEGREES, TILT_WARNING_EPS, Volume, philips,
+    TILT_WARNING_DEGREES, TILT_WARNING_EPS, Volume, mixed, philips,
 };
 
 /// Slope and intercept of an image, to be compared.
@@ -511,13 +511,22 @@ pub(super) fn ensure_volume_memory_budget(volume: &Volume) -> Result<(), Error> 
     Ok(())
 }
 
+/// Every volume of the program is made here. None has images of two people, and
+/// if they may not go together it says so.
 pub(super) fn assemble_series_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>, Error> {
     if images.is_empty() {
         return Err(geometry_error("cannot assemble an empty series"));
     }
-    if images.iter().any(DicomImage::is_color) {
-        return assemble_color_series_groups(images);
-    }
+    let warnings = mixed::check(images)?;
+    let mut groups = match images.iter().any(DicomImage::is_color) {
+        true => assemble_color_series_groups(images)?,
+        false => assemble_grey_groups(images)?,
+    };
+    mixed::warn(images, &warnings, &mut groups);
+    Ok(groups)
+}
+
+pub(super) fn assemble_grey_groups(images: &[DicomImage]) -> Result<Vec<AssembledSeries>, Error> {
     let candidates = expand_candidates(images)?;
     if candidates.is_empty() {
         return Err(geometry_error("cannot assemble an empty series"));

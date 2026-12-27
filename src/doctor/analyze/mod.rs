@@ -32,13 +32,14 @@ mod units;
 mod views;
 use failures::{FailKind, FailedRecord, issues_without_series};
 use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};
-use identity::{Identities, Match, Person, field_label};
+pub(crate) use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
 use patients::{Claim, tell_apart};
 use scan::{Content, compare_pixels, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
+pub(crate) use stacks::references_of;
 
 /// File and frame of the slices that a preview may be taken from.
 type Slices = Vec<(usize, usize)>;
@@ -87,11 +88,7 @@ fn group(
         if draft.description.is_none() {
             draft.description.clone_from(&image.study_description);
         }
-        let person = Person::new(
-            image.patient_name.as_deref(),
-            image.patient_id.as_deref(),
-            image.patient_birth_date.as_deref(),
-        );
+        let person = Person::from(image);
         draft
             .identities
             .add(person.clone(), image.accession_number.as_deref());

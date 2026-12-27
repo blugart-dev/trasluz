@@ -6,7 +6,8 @@ use crate::dicom::DicomImage;
 use crate::doctor::{Issue, Language, Severity};
 use crate::error::Error;
 use crate::volume::{
-    EVEN_SPACING_TOLERANCE, Volume, assemble_volumes_from_images, on_another_scale,
+    EVEN_SPACING_TOLERANCE, Volume, assemble_volumes_from_images, is_of_several_people,
+    on_another_scale,
 };
 
 use super::series::{FEW_SLICES, Role, SeriesDraft, counted};
@@ -77,7 +78,9 @@ pub(super) fn distances(volume: &Volume) -> impl Iterator<Item = Distance> {
 fn why_unordered(error: &Error, lang: Language) -> &'static str {
     let texts = &lang.texts().findings;
     let lower = error.to_string().to_ascii_lowercase();
-    if lower.contains("duplicate slice") {
+    if is_of_several_people(&lower) {
+        texts.several_people
+    } else if lower.contains("duplicate slice") {
         texts.same_position
     } else if lower.contains("dimensions") {
         texts.several_sizes
@@ -160,15 +163,20 @@ fn has_no_scale(image: &DicomImage) -> bool {
     !image.is_color() && image.details.has_rescale && image.rescale_slope == 0.0
 }
 
-/// Positions are only comparable from one point of reference.
+/// From how many points of reference the images are told. Positions are only
+/// comparable from one.
+pub(crate) fn references_of<'a>(images: impl Iterator<Item = &'a DicomImage>) -> usize {
+    images
+        .filter_map(|image| image.details.frame_of_reference_uid.as_deref())
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
 fn reference_issue<'a>(
     slices: impl Iterator<Item = &'a DicomImage>,
     lang: Language,
 ) -> Option<Issue> {
-    let references: BTreeSet<&str> = slices
-        .filter_map(|image| image.details.frame_of_reference_uid.as_deref())
-        .collect();
-    (references.len() > 1).then(|| {
+    (references_of(slices) > 1).then(|| {
         let text = lang.texts().findings.several_references.to_string();
         Issue::new("several_references", Severity::Notice, text)
     })

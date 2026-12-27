@@ -378,6 +378,12 @@ Writes compact JSON (one line, trailing newline):
   degrees from patient axes gets a tilt warning; a linear in-plane shear
   (gantry tilt) gets a signed tilt/shear warning. So does an MR of Philips whose private
   scale gives other values than the one of the standard (see `nifti`).
+- Images of two people are never put together, though they have one
+  `SeriesInstanceUID`, whichever folders they are in. That series goes to `skipped`
+  with its reason, and `slice`, `mip`, `probe` and `nifti` refuse it. People are told
+  apart as `doctor` does it. If it only may be so, or the images are of two studies or
+  have different points of reference (`FrameOfReferenceUID`), the volume is made and
+  has a warning, also in `probe`.
 - A nonexistent/non-directory `<dir>` is an error. An empty or all-unusable
   readable directory gives `"series":[]`, appropriate `skipped` and exit code 5.
 - The UIDs are the real ones. `doctor` replaces them, as they may hold a number of
@@ -703,7 +709,10 @@ opens with the same slice count it announced; a series split across folders is
 reported as separate per-folder entries instead of an unopenable combined
 count. Such a per-folder partial volume carries a warning that the series is
 split across multiple folders (also included in render metadata and in
-probe/region/extrema/line results when warnings are non-empty). Truncated,
+probe/region/extrema/line results when warnings are non-empty). Images of two
+people in one folder are never one volume: the series is skipped, with its
+reason. When it is not certain that they are of one person, study and point of
+reference, the warning is there also without `detail`. Truncated,
 malformed, or unreadable files only affect assembly of series in their own
 folder, so a bad file in one folder never hides the same series in another
 folder that opens cleanly. Discovery does not follow links; `list_series` is

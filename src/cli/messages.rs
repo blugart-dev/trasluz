@@ -168,6 +168,7 @@ fn in_words(error: &Error, lang: Language) -> String {
         Error::Series(problem) => match problem {
             SeriesProblem::NotFound { series, .. } => (texts.series_not_found)(series),
             SeriesProblem::Skipped { series, reason } => (texts.series_skipped)(series, reason),
+            SeriesProblem::SeveralPeople { series } => (texts.series_of_several)(series),
             SeriesProblem::Split {
                 series,
                 parts: Some(parts),

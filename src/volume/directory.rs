@@ -14,6 +14,7 @@ use super::assemble::assemble_series_groups;
 use super::color::{only_pictures, warn_missing_files};
 use super::copies::possible_copies;
 use super::folders::Tree;
+use super::mixed::is_of_several_people;
 use super::selected::{SelectedSeries, SliceSource};
 use super::{DirectoryScan, MAX_DICOM_FILE_BYTES, SkippedEntry, Volume};
 
@@ -610,6 +611,11 @@ pub fn load_volume(dir: &Path, series_uid: &str) -> Result<Volume, Error> {
         return Ok(volume);
     }
     if let Some(reason) = skipped_reason {
+        if is_of_several_people(&reason) {
+            return Err(Error::Series(SeriesProblem::SeveralPeople {
+                series: series_uid.to_string(),
+            }));
+        }
         return Err(Error::Series(SeriesProblem::Skipped {
             series: series_uid.to_string(),
             reason,

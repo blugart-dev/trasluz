@@ -295,6 +295,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} Bilder haben eine andere Werteskala als der Rest der Serie; ihre Dichten können falsch sein."
         ),
         several_references: "Die Bilder der Serie nennen verschiedene Bezugspunkte; vielleicht liegen sie nicht genau übereinander.",
+        several_people: "Die Bilder sind von mehr als einer Person.",
         same_position: "Mehrere verschiedene Bilder liegen an derselben Stelle.",
         several_sizes: "Die Bilder sind verschieden groß.",
         several_directions: "Die Bilder wurden in verschiedenen Richtungen aufgenommen.",
@@ -727,6 +728,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         no_such_slice: say!(index, last; "Eine Schicht {index} gibt es nicht: Sie gehen von 0 bis {last}."),
         series_not_found: say!(series; "Ich finde die Serie {series} nicht in diesem Ordner. „trasluz series“ zeigt, welche es gibt."),
         series_skipped: say!(series, reason; "Die Serie {series} ist nicht verwendbar. Technische Einzelheit, auf Englisch: {reason}"),
+        series_of_several: say!(series; "Die Serie {series} hat Bilder von mehr als einer Person, und sie werden nicht zu einem Volumen zusammengesetzt. Legen Sie die Dateien jeder Person in einen eigenen Ordner und verwenden Sie nur einen davon."),
         series_split: say!(series, parts; "Die Serie {series} ist in mehrere geteilt. Wählen Sie eine davon: {parts}"),
         series_unreadable: say!(series, file; "Die Serie {series} wäre unvollständig: Ihre Datei {file} ist nicht lesbar."),
         cannot_write: say!(path; "Ich konnte {path} nicht schreiben. Prüfen Sie, ob es den Ordner gibt und ob Sie hineinschreiben dürfen."),

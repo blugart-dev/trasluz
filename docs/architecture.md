@@ -87,6 +87,9 @@ into focused modules.
   be split, including temporal ordering.
 - `src/volume/copies.rs` finds the same image in several files, also when one is
   compressed or has its positions rounded.
+- `src/volume/mixed.rs` refuses the images of two people, and warns of those that may
+  not be of one person, study and point of reference. It compares them with
+  `src/doctor/analyze/identity.rs`, as the check does.
 - `src/volume/philips.rs` says if that scale gives other values than the one of the
   standard, and whether it can be trusted.
 - `src/volume/color.rs` groups and orders color images, with or without a

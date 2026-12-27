@@ -2,7 +2,7 @@ use serde_json::{Map, Value, json};
 
 use crate::i18n::Language;
 use crate::render::{CropRect, Plane, RenderMetadata, RenderedImage};
-use crate::volume::Volume;
+use crate::volume::{Volume, tells_of_a_mixture};
 
 use super::windows::window_json;
 use super::{
@@ -761,12 +761,11 @@ pub(super) fn study_series_json(
             map.insert("photometric_interpretation".to_string(), json!(photometric));
         }
     }
-    if detail {
-        let warnings: Vec<String> = if show_free_text {
-            volume.warnings.clone()
-        } else {
-            volume.warnings.iter().map(|w| safe_warning(w)).collect()
-        };
+    let mut warnings = output_warnings(&volume.warnings, show_free_text);
+    if !detail {
+        warnings.retain(|warning| tells_of_a_mixture(warning));
+    }
+    if detail || !warnings.is_empty() {
         map.insert("warnings".to_string(), json!(warnings));
     }
     insert_diffusion_json(&mut map, volume);

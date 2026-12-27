@@ -19,6 +19,7 @@ mod directory;
 mod folders;
 mod geometry;
 mod grouping;
+mod mixed;
 pub(crate) mod philips;
 mod selected;
 
@@ -33,6 +34,7 @@ pub(crate) use directory::{
 };
 pub(crate) use folders::is_system_folder;
 pub(crate) use geometry::{assign_axes, unit_patient_axis};
+pub(crate) use mixed::{is_of_several_people, tells_of_a_mixture};
 pub(crate) use selected::{
     load_selected_series_everywhere, load_selected_series_metadata,
     load_selected_series_metadata_private, series_uid_appears_in_other_directory,
@@ -120,7 +122,9 @@ impl SkippedEntry {
 /// containing no file names, folder names, or file-derived text.
 pub(crate) fn safe_skip_reason(reason: &str) -> String {
     let lower = reason.to_ascii_lowercase();
-    let fixed = if lower.contains("missing dicm") || lower.contains("not a dicom") {
+    let fixed = if is_of_several_people(&lower) {
+        "the images are of more than one person; not put together as a volume"
+    } else if lower.contains("missing dicm") || lower.contains("not a dicom") {
         "not a DICOM Part 10 file (missing DICM magic at offset 128)"
     } else if lower.contains("too large") || lower.contains("maximum supported file size") {
         "file exceeds the maximum supported size"

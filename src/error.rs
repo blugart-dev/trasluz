@@ -51,6 +51,10 @@ pub enum SeriesProblem {
         count: usize,
         parts: Option<Vec<String>>,
     },
+    /// Its images are of more than one person.
+    SeveralPeople {
+        series: String,
+    },
     /// The file and the reason.
     Unreadable {
         series: String,
@@ -82,6 +86,10 @@ impl fmt::Display for SeriesProblem {
                     None => f.write_str("select a derived volume from list_series"),
                 }
             }
+            Self::SeveralPeople { series } => write!(
+                f,
+                "series '{series}' has images of more than one person, which are not put together as a volume; use a folder with the files of only one of them"
+            ),
             Self::Unreadable { series, file } => {
                 write!(f, "cannot select series '{series}': ")?;
                 match file {

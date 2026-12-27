@@ -275,6 +275,16 @@ by topic rather than by chronology.
   do: discs are like that, and an empty list for a good disc is a wrong answer. A
   folder inside that cannot be read is a skipped entry. MCP stays as it was: its
   listings say in which folder each series is.
+- One `SeriesInstanceUID` is not enough to put images together: a program that takes the
+  names out may write the same one in all. Every volume is made in
+  `assemble_series_groups`, and there images of two people are refused, also when they
+  would make two volumes: nothing in a NIfTI or a PNG would say whose each one is.
+  There is one comparison, that of `doctor`, so that no two commands disagree.
+  - A doubt (one person with the numbers of two hospitals, for example), two studies or
+    two points of reference are a warning, and not a refusal: `doctor` takes them for
+    notices, and some good copies have them. It never says the values, only which
+    data differ.
+  - MCP leaves the other warnings out of a listing without `detail`, and not these.
 - Before reading a file payload, scanning verifies the 132-byte preamble/magic
   and enforces a 512 MiB maximum DICOM file size. Symbolic links and Windows
   reparse points are not followed.

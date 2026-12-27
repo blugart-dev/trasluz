@@ -16,6 +16,7 @@ use super::directory::{
 };
 use super::folders::{Tree, is_link_like_metadata};
 use super::geometry::geometry_error;
+use super::mixed::is_of_several_people;
 use super::{MAX_DICOM_FILE_BYTES, Volume, safe_skip_reason};
 
 /// Metadata-only selected series plus the source file path for each ordered
@@ -402,12 +403,16 @@ pub(super) fn load_selected_series_metadata_impl(
         .collect();
     compare_copies(&paths, &mut images, &PixelLimits::new());
     let mut groups = assemble_series_groups(&images).map_err(|err| {
-        let reason = if private_details {
-            safe_skip_reason(&err.to_string())
-        } else {
-            err.to_string()
-        };
-        skipped(reason)
+        let reason = err.to_string();
+        if is_of_several_people(&reason) {
+            return Error::Series(SeriesProblem::SeveralPeople {
+                series: reported_series_uid.to_string(),
+            });
+        }
+        skipped(match private_details {
+            true => safe_skip_reason(&reason),
+            false => reason,
+        })
     })?;
     if let Some(position) = groups
         .iter()

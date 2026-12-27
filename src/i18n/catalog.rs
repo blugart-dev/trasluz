@@ -318,6 +318,8 @@ pub(crate) struct Findings {
     pub(crate) no_rescale: Plural,
     pub(crate) uneven_rescale: Plural,
     pub(crate) several_references: Text,
+    /// Images of one series that are of two people.
+    pub(crate) several_people: Text,
     pub(crate) same_position: Text,
     pub(crate) several_sizes: Text,
     pub(crate) several_directions: Text,
@@ -579,6 +581,8 @@ pub(crate) struct Cli {
     pub(crate) series_not_found: With1,
     /// The series and why, in English.
     pub(crate) series_skipped: With2,
+    /// A series with images of two people.
+    pub(crate) series_of_several: With1,
     /// The series and its parts.
     pub(crate) series_split: With2,
     /// The series and the file.

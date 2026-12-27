@@ -23,6 +23,7 @@ mod zip;
 
 pub use crate::i18n::Language;
 pub(crate) use album::{Album, Clip, Datum, Gap, Grid, NoUptake, Overall, Unit};
+pub(crate) use analyze::{Identities, Match, Person, field_label, references_of};
 pub(crate) use html::{colour, esc, findings, icon, marked_findings, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};

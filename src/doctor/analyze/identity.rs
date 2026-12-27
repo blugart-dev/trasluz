@@ -1,15 +1,16 @@
-//! Compares who the images belong to, without ever printing it.
+//! Compares who the images belong to, without ever printing it. The check and
+//! what makes volumes tell people apart with this same comparison.
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
-use crate::dicom::is_unknown_character;
+use crate::dicom::{DicomImage, is_unknown_character};
 use crate::doctor::Language;
 
 /// Identity of one image, normalised so that spelling differences between
 /// machines ("García^Ana", "GARCIA ANA") do not look like two people.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Person {
+pub(crate) struct Person {
     name: Option<String>,
     /// The same name in characters, when `name` is in letters.
     characters: Option<String>,
@@ -20,7 +21,7 @@ pub(super) struct Person {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Match {
+pub(crate) enum Match {
     Same,
     /// Something differs, but it may well be one person.
     Unclear,
@@ -290,15 +291,25 @@ impl Person {
     }
 }
 
+impl From<&DicomImage> for Person {
+    fn from(image: &DicomImage) -> Self {
+        Self::new(
+            image.patient_name.as_deref(),
+            image.patient_id.as_deref(),
+            image.patient_birth_date.as_deref(),
+        )
+    }
+}
+
 #[derive(Debug, Default)]
-pub(super) struct Identities {
+pub(crate) struct Identities {
     people: BTreeSet<Person>,
     accession_numbers: BTreeSet<String>,
     worst: OnceCell<Match>,
 }
 
 impl Identities {
-    pub(super) fn add(&mut self, person: Person, accession_number: Option<&str>) {
+    pub(crate) fn add(&mut self, person: Person, accession_number: Option<&str>) {
         self.worst.take();
         if self.people.len() < MAX_COMPARED {
             self.people.insert(person);
@@ -318,7 +329,7 @@ impl Identities {
     }
 
     /// The most different pair within this set.
-    pub(super) fn worst(&self) -> Match {
+    pub(crate) fn worst(&self) -> Match {
         *self.worst.get_or_init(|| {
             let mut worst = Match::Same;
             for (index, a) in self.people.iter().enumerate() {
@@ -334,7 +345,7 @@ impl Identities {
     }
 
     /// Names of the fields with more than one value.
-    pub(super) fn differing_fields(&self) -> Vec<&'static str> {
+    pub(crate) fn differing_fields(&self) -> Vec<&'static str> {
         let several = |field: fn(&Person) -> &Option<String>| {
             self.people
                 .iter()
@@ -358,7 +369,7 @@ impl Identities {
     }
 }
 
-pub(super) fn field_label(lang: Language, field: &str) -> &'static str {
+pub(crate) fn field_label(lang: Language, field: &str) -> &'static str {
     let texts = &lang.texts().findings;
     match field {
         "patient_name" => texts.patient_name,

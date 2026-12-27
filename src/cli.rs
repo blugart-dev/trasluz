@@ -16,6 +16,7 @@ use crate::render::{
 };
 use crate::volume::{
     SeriesSummary, SkippedEntry, Volume, load_selected_series_everywhere, scan_series_everywhere,
+    tells_of_a_mixture,
 };
 
 mod batch;
@@ -173,6 +174,10 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     }
     selected.load_native_slices(&[z])?;
     let result = selected.volume.probe(x, y, z)?;
+    // Of the warnings, the ones that say whose the value may not be.
+    let mut warnings = selected.volume.warnings.clone();
+    warnings.retain(|warning| tells_of_a_mixture(warning));
+    write_warnings(lang, &warnings)?;
     let json = if let Some(channels) = result.channels {
         let mut payload = serde_json::Map::new();
         let values = serde_json::json!(channels);

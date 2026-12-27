@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::dicom::{DicomImage, FrameMetadata};
 use crate::error::Error;
 
-use super::assemble::{assemble_series_groups, ensure_volume_memory_budget};
+use super::assemble::{assemble_grey_groups, ensure_volume_memory_budget};
 use super::geometry::{
     Orientation, dot, geometry_error, norm, push_warning_unique, scale, spacing_close, sub,
     typical_gap, validated_orientation,
@@ -69,7 +69,7 @@ pub(super) fn assemble_color_series_groups(
     let mut groups = Vec::new();
     if !grey.is_empty() {
         let slices: Vec<DicomImage> = grey.iter().map(|&index| images[index].clone()).collect();
-        groups = assemble_series_groups(&slices)?;
+        groups = assemble_grey_groups(&slices)?;
         for group in &mut groups {
             for (image, _) in &mut group.slice_sources {
                 *image = grey[*image];
