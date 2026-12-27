@@ -73,6 +73,17 @@ fn read_segment<'a>(data: &'a [u8], pos: &mut usize, marker: u8) -> Result<&'a [
     Ok(payload)
 }
 
+/// Where the EOC marker is that ends the last tile-part, if that one does not
+/// say its length (Psot=0). An odd fragment has padding after it.
+fn last_eoc(data: &[u8]) -> Result<usize, Error> {
+    let end = data.iter().rposition(|byte| !matches!(byte, 0x00 | 0xFF));
+    let start = end.unwrap_or(0).saturating_sub(1);
+    match data.get(start..start + 2) {
+        Some(&[0xFF, EOC]) => Ok(start),
+        _ => Err(j2k_error("tile-part with Psot=0 is not followed by EOC")),
+    }
+}
+
 pub(crate) fn codestream_length(data: &[u8]) -> Result<usize, Error> {
     if data.starts_with(&[0xFF, SOC]) {
         let mut pos = 2usize;
@@ -107,10 +118,7 @@ pub(crate) fn codestream_length(data: &[u8]) -> Result<usize, Error> {
                     }
                     let _ = (tile_data_start, header_loop_start);
                     if psot == 0 {
-                        if data.len() < 2 || data[data.len() - 2..] != [0xFF, EOC] {
-                            return Err(j2k_error("tile-part with Psot=0 is not followed by EOC"));
-                        }
-                        pos = data.len() - 2;
+                        pos = last_eoc(data)?;
                     } else {
                         let end = marker_start
                             .checked_add(
@@ -288,10 +296,7 @@ pub(crate) fn parse_codestream(data: &[u8]) -> Result<Codestream, Error> {
         }
         let data_start = pos;
         let data_end = if psot == 0 {
-            if codestream.len() < 2 || codestream[codestream.len() - 2..] != [0xFF, EOC] {
-                return Err(j2k_error("tile-part with Psot=0 is not followed by EOC"));
-            }
-            codestream.len() - 2
+            last_eoc(codestream)?
         } else {
             let end = marker_start
                 .checked_add(usize::try_from(psot).map_err(|_| j2k_error("SOT Psot overflow"))?)

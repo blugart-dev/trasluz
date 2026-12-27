@@ -28,6 +28,8 @@ with `0.`, anything may change from one to the next.
 - **A JPEG 2000 image of a few KB could take up to 750 MB, or hours**, if it said that it had
   millions of layers, precincts or code-blocks. What it says is now held against its bytes
   and its pixels before anything is done.
+- A JPEG 2000 image whose last part does not say its length, which it may do, did not open
+  if its size was odd: there is a byte of padding after it.
 
 ## 0.1.0-beta.7
 

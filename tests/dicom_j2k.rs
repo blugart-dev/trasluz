@@ -35,6 +35,22 @@ fn jpeg2000_lossless_jp2_wrapper_parses_with_zero_coefficients() {
 }
 
 #[test]
+fn a_last_tile_part_without_its_length_may_have_padding_after_it() {
+    let spec = spec(2, 2, 8, 8);
+    let mut stream = zero_coefficient_codestream(2, 2, 8);
+    let marker = |two: &[u8]| two == [0xFF, 0x90];
+    let sot = stream.windows(2).position(marker).expect("SOT");
+    stream[sot + 6..sot + 10].fill(0); // Psot
+    let decode = |stream: &[u8]| parse_dicom(&j2k_dicom_file(&spec, TS_JPEG2000_LOSSLESS, stream));
+    for padding in 0..2 {
+        let padded = [&stream[..], &[0][..padding]].concat();
+        let image = decode(&padded).expect("Psot=0 reaches the end");
+        assert_eq!(image.frames[0].samples, vec![128, 128, 128, 128]);
+    }
+    assert!(decode(&stream[..stream.len() - 2]).is_err());
+}
+
+#[test]
 fn malformed_jpeg2000_streams_are_rejected_without_panics() {
     let spec = spec(2, 2, 8, 8);
     let stream = zero_coefficient_codestream(2, 2, 8);
