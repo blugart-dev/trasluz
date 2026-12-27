@@ -37,6 +37,22 @@ export function sides(page, image) {
     return { x: ((x1 + x2) / 2 - box.left + STAGE.left) * wide, y: (y - box.top + STAGE.top) * high, across: across * wide, down: down * high };
   });
 }
+// The pixels inside an outline: those with an odd number of upright sides at
+// their left.
+export function filled(page, image) {
+  const { box } = page, found = [];
+  const across = (x) => (x - box.left + STAGE.left) / box.width * image.width;
+  const down = (y) => (y - box.top + STAGE.top) / box.height * image.height;
+  const sides = [...outline(page).matchAll(/M(\S+) (\S+)V([\d.e-]+)/g)].map(([, x, from, to]) =>
+    [across(Number(x)), down(Number(from)), down(Number(to))]);
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      const left = sides.filter(([at, from, to]) => at < x + 0.5 && from < y + 0.5 && to > y + 0.5);
+      if (left.length % 2) found.push([y, x].join());
+    }
+  }
+  return found;
+}
 export const close = (got, expected, what) => assert(Math.abs(got - expected) < 1e-3, `${what}: ${got} and not ${expected}`);
 export const said = (value, digits) => value.toLocaleString("es", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 export const asked = (page) => page.requests.filter((route) => route.startsWith("v/"));

@@ -100,11 +100,12 @@ window.volumeStore = function (changed) {
 
 // The volumes of the series of a panel: `$` finds an element of it by its name,
 // `shown` gives the image on the screen, if any, and `name` its name if it is the
-// one that is wanted; `planes` has where the images are; `visit` goes to a place of
-// the patient; and `added` is told of a volume that is new.
+// one that is wanted; `planes` has where the images are; `over` gives the number of
+// the PET with SUV that is over the image, if any: then they are of that one; `visit`
+// goes to a place of the patient; and `added` is told of a volume that is new.
 window.petVolumes = function (viewer) {
   "use strict";
-  const { $, shown, name, store, planes, visit, added } = viewer;
+  const { $, shown, name, store, planes, over, visit, added } = viewer;
   const { spot, height, parts } = window.planeMath;
   const stage = $("stage"), canvas = $("picture"), series = $("series"), tags = $("tags");
   const list = $("volumes-list"), rule = $("rule"), from = $("from");
@@ -115,8 +116,10 @@ window.petVolumes = function (viewer) {
   // One that is very small, with its first three figures: it is not nothing.
   const small = (value) => number(value, window.decimalsOf(value));
   const ml = (value) => (value < 10 ? small(value) : number(value, 1));
-  // The number of the series that is measured.
-  const pet = () => series.value.split("-")[0];
+  // Whether the series that is chosen is a PET with SUV.
+  const own = () => Boolean(series.selectedOptions[0]) && "suv" in series.selectedOptions[0].dataset;
+  // The number of the one that is measured.
+  const pet = () => (own() ? series.value.split("-")[0] : over());
   const has = () => store.of(pet());
 
   // What is known of a ball, in one line.
@@ -218,6 +221,22 @@ window.petVolumes = function (viewer) {
     return { x: u * image.width, y: v * image.height, across: mm / image.colMm, down: mm / image.rowMm };
   }
 
+  // The pixels of the image on the screen that are counted of a ball, by rows.
+  const kept = new WeakMap(); // from what is said of one to those of the last image
+  function countedOf(ball, image) {
+    const said = store.said(ball);
+    if (!said || !said.drawn) return null;
+    const [view, at] = name().split("/");
+    if (own()) return (said.drawn[view.slice(ball.series.length)] || {})[at] || null;
+    const last = kept.get(said);
+    if (last && last.name === name()) return last.rows;
+    const [slices, here] = [planes.of(ball.series), planes.at(name())];
+    if (!slices || !here) return null;
+    const rows = window.rowsOver(said, slices, here, image, ball);
+    kept.set(said, { name: name(), rows });
+    return rows;
+  }
+
   function put(id, paths) {
     $(id).classList.toggle("drawn", paths.length > 0);
     for (const part of $(id).children) part.setAttribute("d", paths.join(""));
@@ -231,13 +250,11 @@ window.petVolumes = function (viewer) {
     const paths = [], sides = [], marks = [];
     const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
     if (here) {
-      const [view, at] = name().split("/");
       const across = (x) => box.left - around.left + x / image.width * box.width;
       const down = (y) => box.top - around.top + y / image.height * box.height;
       balls.forEach((ball, i) => {
         if (ball === held) return;
-        const said = store.said(ball), drawn = said && said.drawn && said.drawn[view.slice(view.split("-")[0].length)];
-        const rows = drawn && drawn[at], side = sideOf(ball, image);
+        const rows = countedOf(ball, image), side = sideOf(ball, image);
         if (rows) paths.push(window.outlineOf(rows, across, down));
         let corner = null;
         if (side) {
@@ -270,11 +287,14 @@ window.petVolumes = function (viewer) {
   return {
     // Whether there may be volumes in the series that is chosen, and in the image
     // on the screen: with SUV, and with all its slices in their place.
-    get offered() { return Boolean(series.selectedOptions[0]) && "suv" in series.selectedOptions[0].dataset; },
+    get offered() { return pet() !== null; },
     get here() {
       const image = shown(), option = series.selectedOptions[0];
+      if (!image || !image.measurable || !this.offered) return false;
+      // What goes over an image is always in its place.
+      if (!own()) return true;
       const isCut = /-(sag|cor|tra)$/.test(series.value);
-      return Boolean(image) && image.unit === "SUVbw" && image.measurable && image.areas && ("planes" in option.dataset || isCut);
+      return image.unit === "SUVbw" && image.areas && ("planes" in option.dataset || isCut);
     },
     // Whether it is known where that image is: until then nothing can be drawn.
     get ready() { return Boolean(planes.at(name())); },
@@ -282,7 +302,7 @@ window.petVolumes = function (viewer) {
     draw(how) {
       const balls = has();
       // So as to know it when it is wanted.
-      if (this.offered) planes.of(series.value);
+      if (this.offered) for (const one of [series.value, pet()]) planes.of(one);
       tellAll(balls);
       outline(balls, how);
     },

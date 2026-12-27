@@ -217,8 +217,9 @@ impl List<'_> {
         marks
     }
 
-    /// The PET that can go over a series, with their names: of the same person
-    /// without a doubt, of the same study, and told from the same point.
+    /// The PET that can go over a series, with their names and whether they have SUV:
+    /// of the same person without a doubt, of the same study, and told from the same
+    /// point.
     fn over(&self, group: &Group<'_>, one: &Shown<'_>) -> String {
         let place = |one: &Shown<'_>| number(one.series).parse::<usize>().ok()?.checked_sub(1);
         let patient = group.patient.and_then(|n| self.report.patients.get(n - 1));
@@ -233,7 +234,8 @@ impl List<'_> {
         let names = group.several.iter().filter(fits).map(|pet| {
             let parts = [Some(pet.short()), pet.description()];
             let name = parts.into_iter().flatten().collect::<Vec<_>>();
-            json!([number(pet.series), name.join(" · ")])
+            let has_suv = matches!(pet.album.unit, Unit::Suv(_));
+            json!([number(pet.series), name.join(" · "), has_suv])
         });
         attribute("over", names.collect())
     }

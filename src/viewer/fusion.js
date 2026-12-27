@@ -16,6 +16,7 @@ window.petOver = function (viewer) {
   let white = null;       // the value that a person has chosen for white
   let told = null;        // the PET that what is said now of its place is of
   let without = [];       // where it is not, in an image with some of it
+  let measurable = [];    // those with SUV
 
   // From black through red and yellow to white, as much of each colour as this.
   const colour = (part) => [3 * part, 3 * part - 1, 3 * part - 2].map((one) => 255 * Math.max(0, Math.min(1, one)));
@@ -79,6 +80,7 @@ window.petOver = function (viewer) {
     // The PET that can go over a series: the one there was, if it is among them.
     choose(pets) {
       const before = list.value;
+      measurable = pets.filter(([, , hasSuv]) => hasSuv).map(([number]) => number);
       const none = list.children[0];
       list.replaceChildren(none, ...pets.map(([number, text]) => {
         const option = document.createElement("option");
@@ -113,6 +115,8 @@ window.petOver = function (viewer) {
       if (!pet || Number.isNaN(pet.own[pixel])) return null;
       return { image: pet, value: pet.own[pixel] };
     },
+    // The one that is over the image, if its volumes can be measured.
+    get measured() { return measurable.includes(list.value) ? list.value : null; },
     // Where stripes say that there is none, in pixels of the image.
     get without() { return without; },
     // Whether one is wanted that has not come.

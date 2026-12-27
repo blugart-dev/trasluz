@@ -564,9 +564,9 @@ pub(super) fn answer(solid: &Solid, grid: &Grid, factor: f64, ball: Ball, rule: 
         "count": region.count,
         "ml": found.ml,
         "max": region.max,
-        // In mm of the patient, and the size of a pixel of the slices.
+        // In mm of the patient, and how far a voxel is from the next ones.
         "top": place(grid, region.top),
-        "pixel": [grid.mm[0], grid.mm[1]],
+        "voxel": grid.mm,
         "mean": found.mean,
         "peak": found.peak,
         "from": region.from,

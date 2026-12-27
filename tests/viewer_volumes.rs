@@ -211,7 +211,11 @@ fn a_ball_has_what_is_inside_of_it() {
             let got = said["top"][axis].as_f64().unwrap();
             assert!((got - mm).abs() < 1e-3, "{what}: {got} and not {mm}");
         }
-        for (got, mm) in [(&said["pixel"][0], MM[2]), (&said["pixel"][1], MM[1])] {
+        for (got, mm) in [
+            (&said["voxel"][0], MM[2]),
+            (&said["voxel"][1], MM[1]),
+            (&said["voxel"][2], MM[0]),
+        ] {
             near(got, mm, 1e-9, &what);
         }
         let sum: f64 = counted.iter().map(|one| pet.suv(*one)).sum();

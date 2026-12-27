@@ -11,6 +11,8 @@ with `0.`, anything may change from one to the next.
 - **The balls of a PET can be moved and changed after drawing them**: with the tool on, drag
   the middle to move one and its side to make it larger or smaller, in any plane. Each one
   may have its own threshold, and one list is still for all of them.
+- **A PET volume can be drawn on the CT with the PET over it**, and is the same one there and
+  on the PET alone, with the same numbers.
 - **A very large ball in a PET does not use up the memory.** In a series of 400 x 400 x 400
   voxels one of 40 cm took 2 GB, which could end the program, and the planes waited
   for it some 18 seconds. Now a ball may have up to some two million voxels, the page

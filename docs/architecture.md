@@ -231,7 +231,8 @@ And the scripts:
 - `measures.js` keeps the measurements and writes what they say, and `roi.js` has their
   mathematics. `voi.js` keeps the balls of a PET, asks the program for their numbers and
   draws them, with the paths of `outline.js`: a page has one slice at a time, and a volume
-  needs all.
+  needs all. `outline.js` also finds which pixels of a CT are over what is counted of the
+  PET.
 - With two images, `link.js` says if they may be together and how they move, and
   `match.js` gives them one scale and, if it is wanted, one window. `planes.js` has where
   the images are, and its mathematics. With a series in three planes, `cross.js` takes the

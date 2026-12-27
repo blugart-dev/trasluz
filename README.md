@@ -170,9 +170,9 @@ medical device, and the images it shows are not enough for a diagnosis.**
   of a sample), the lowest and the highest value, the size and how many pixels there
   are, as the MCP tool `region_statistics` gives them: a pixel is inside if its middle
   is. **They are of one slice**: the highest SUV there is not that of the lesion, which
-  goes on in others and has the next tool. In a radiograph there are values and no size, and in a colour
-  image a size and no values. Not where the image is shown reduced (over 4096 pixels),
-  nor in the view of a whole PET.
+  goes on in others and has the next tool. In a radiograph there are values and no size,
+  and in a colour image a size and no values. Not where the image is shown reduced (over
+  4096 pixels), nor in the view of a whole PET.
 - **PET volume**: a ball, dragged from the middle of the spot outwards, with its radius
   written next to it meanwhile. A dashed violet line shows it in every slice and plane that
   it crosses, whatever is counted. A solid green one goes around what is counted of it: all
@@ -185,8 +185,12 @@ medical device, and the images it shows are not enough for a diagnosis.**
     then have its own threshold next to its numbers, and the first list says that they are
     not alike.
   - In three planes the cross goes to its SUVmax by itself after drawing it (not after moving
-    it), unless another thing is done before the numbers come. In one plane the slice stays, as somebody is
-    looking at it. A button of each ball goes to its highest value at any time.
+    it), unless another thing is done before the numbers come. In one plane the slice stays,
+    as somebody is looking at it. A button of each ball goes to its highest value at any
+    time.
+  - It also works **on a CT or an MR with the PET over it**. The numbers are of the PET, with
+    its own voxels, and are the same as on the PET alone: the ball is a place of the patient.
+    What is drawn on one is seen on the other. The CT gives no number.
   - **Volume** (ml): of the voxels that are counted, whole, if their middle is in the ball.
     With a threshold it is the **MTV**. Voxels that reach it and are apart from the rest
     are counted too, and the page says in how many parts it all is.
@@ -266,7 +270,7 @@ medical device, and the images it shows are not enough for a diagnosis.**
     page says which of the two it is: it is not that nothing was taken up there. If only
     a part of the image is without PET, that part has blue stripes. The same goes in the
     view that is saved.
-  - An area is of the image in grey.
+  - An area is of the image in grey, and a PET volume is of the PET.
 - It is a small web server inside the program that only this computer can
   reach (`127.0.0.1`): a phone cannot open it. Its address has a secret, new
   each time, and requests with another `Host` are refused, so other web pages
@@ -1081,12 +1085,12 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   nor curved, nor thick. A PET goes over a CT only where the scanner says, and is never
   moved by hand nor by content. Two series side by side are never aligned by their
   content, so those of two dates are only paired by hand, and nobody turns one to
-  fit the other. Distances, angles and areas cannot be moved, and all measurements are lost when the tab is closed, except in the
-  pictures that were saved; those are of one image each. The volumes of a PET are balls with
-  a threshold: they cannot be painted by hand nor exported, are not drawn on a PET over a
-  CT, and are not in the MCP server. SUV by body weight only: no
-  SUL, and no threshold from the liver. An ultrasound made smaller whose calibrated parts still
-  fit in the image cannot be told from a good one.
+  fit the other. Distances, angles and areas cannot be moved, and all measurements are lost
+  when the tab is closed, except in the pictures that were saved; those are of one image
+  each. The volumes of a PET are balls with a threshold: they cannot be painted by hand nor
+  exported, and are not in the MCP server. SUV by body weight only: no SUL, and no threshold
+  from the liver. An ultrasound made smaller whose calibrated parts still fit in the image
+  cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,
   alternative kernels, CLI window presets/auto window, annotations, or scale
   overlays. Gantry shear correction is a single linear shear model, pixels

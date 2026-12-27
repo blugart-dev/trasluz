@@ -88,8 +88,13 @@ The rest of the decisions of the viewer are in [decisions-viewer.md](decisions-v
 - Colour from black through red and yellow to white (`fusion.js`), from 0 to the high end
   of the window of the PET, which is 7 SUV if it has SUV. Under a quarter of it the colour
   fades away, for the CT to be seen where there is little. The scale is on the image.
-- An area is of the image in grey, not of the PET: to measure a lesion, the PET is
-  opened on its own, with its own voxels.
+- An area is of the image in grey, not of the PET. **A volume is of the PET**, also when it
+  is drawn on the CT: the page sends the place in the patient, and the program counts the
+  voxels of the PET as if it were alone. So there is one number for one ball, whatever it
+  was drawn on, and the colour, which is smoothed, is never what is counted.
+- What is counted is outlined over the CT with the voxels of the PET as they are, in steps:
+  a pixel of the CT is inside if the nearest voxel of the PET is counted, which is the same
+  rule as that of the value under the pointer.
 - Not over another PET, nor over what has no grid. A gamma camera is not offered: its
   values are counts, without a unit for the scale.
 - The whole PET is in memory, and in the three planes the CT too. If the two do not fit

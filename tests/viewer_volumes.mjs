@@ -5,7 +5,7 @@
 import assert from "node:assert";
 import { run, STAGE } from "./browser/browser.mjs";
 import {
-  asked, ball, ballOf, close, known, listed, open, outline, pixelOf, placeOf, places, said, sameBall, sides, tags, to,
+  asked, ball, ballOf, close, filled, known, listed, open, outline, pixelOf, placeOf, places, said, sameBall, sides, tags, to,
 } from "./browser/volumes.mjs";
 
 // Where a ball has its side in an image this far from its middle, in mm.
@@ -27,22 +27,6 @@ const valueAt = (image, y, x) => image.raw[y * image.width + x] * image.slope + 
 
 const hinted = (page) => ["how-to-volume", "no-volume", "how-to-measure"].filter((id) => !page.$(id).hidden);
 
-// The pixels inside an outline: those with an odd number of upright sides at
-// their left.
-function filled(page, image) {
-  const { box } = page, found = [];
-  const across = (x) => (x - box.left + STAGE.left) / box.width * image.width;
-  const down = (y) => (y - box.top + STAGE.top) / box.height * image.height;
-  const sides = [...outline(page).matchAll(/M(\S+) (\S+)V([\d.e-]+)/g)].map(([, x, from, to]) =>
-    [across(Number(x)), down(Number(from)), down(Number(to))]);
-  for (let y = 0; y < image.height; y++) {
-    for (let x = 0; x < image.width; x++) {
-      const left = sides.filter(([at, from, to]) => at < x + 0.5 && from < y + 0.5 && to > y + 0.5);
-      if (left.length % 2) found.push([y, x].join());
-    }
-  }
-  return found;
-}
 // Where the two lines of a panel meet, one upright and one lying.
 function cross(panel) {
   const lines = panel.$("crossing").children[1].attributes.d.split("M").slice(1).map((line) => line.split(/[ L]/).map(Number));

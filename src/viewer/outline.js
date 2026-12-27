@@ -54,3 +54,53 @@ window.outlineOf = function (rows, across, down) {
   }
   return parts.join("");
 };
+
+// The pixels of an image that are over what is counted of a ball of a PET, by rows as
+// in `outlineOf`: those whose middle is in one of its voxels. `said` is what the
+// program says of the ball, `slices` where those of the PET are, and `here` where the
+// image is.
+window.rowsOver = function (said, slices, here, image, ball) {
+  "use strict";
+  const { drawn, voxel } = said, { height, parts } = window.planeMath;
+  // A voxel that is counted goes out of the ball by half of it at the most.
+  const reach = ball.radius + Math.hypot(...voxel) / 2;
+  if (Math.abs(height(here, ball.center)) > reach) return null;
+  const [u, v] = parts(here, ball.center);
+  const range = (middle, mm, count) => [Math.max(0, Math.floor(middle - reach / mm)), Math.min(count, Math.ceil(middle + reach / mm))];
+  const [left, right] = range(u * image.width, image.colMm, image.width);
+  const [top, bottom] = range(v * image.height, image.rowMm, image.height);
+
+  // The slices with something, from one side to the other. All of them lie alike, so
+  // the middle of each pixel is as far along each side as those before it.
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const counted = Object.keys(drawn[""]).map((at) => {
+    const rows = new Map();
+    for (const [y, from, to] of drawn[""][at]) rows.set(y, [...(rows.get(y) || []), [from, to]]);
+    return { plane: slices[at], rows };
+  });
+  if (!counted.length || counted.some(({ plane }) => !plane)) return null;
+  const [{ plane: first }] = counted;
+  const unit = (side) => side.map((one) => one / Math.hypot(...side));
+  const ways = [[unit(first.across), voxel[0]], [unit(first.down), voxel[1]], [first.normal, voxel[2]]]
+    .map(([way, mm]) => way.map((one) => one / mm));
+  const starts = counted.map(({ plane }) => ways.map((way) => dot(way, plane.corner)));
+  const all = [];
+  for (let y = top; y < bottom; y++) {
+    let from = null;
+    for (let x = left; x <= right; x++) {
+      const [a, b] = [(x + 0.5) / image.width, (y + 0.5) / image.height];
+      const place = here.corner.map((one, i) => one + a * here.across[i] + b * here.down[i]);
+      const [col, row, high] = ways.map((way) => dot(way, place));
+      const at = x < right ? starts.findIndex((start) => high - start[2] >= -0.5 && high - start[2] < 0.5) : -1;
+      const runs = at >= 0 && counted[at].rows.get(Math.floor(row - starts[at][1]));
+      const spot = at >= 0 && Math.floor(col - starts[at][0]);
+      const inside = Boolean(runs) && runs.some(([one, before]) => one <= spot && spot < before);
+      if (inside && from === null) from = x;
+      if (!inside && from !== null) {
+        all.push([y, from, x]);
+        from = null;
+      }
+    }
+  }
+  return all.length ? all : null;
+};

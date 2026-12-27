@@ -304,7 +304,7 @@ window.imagePanel = function (given) {
   const ruler = window.imageRuler({
     $, shown: () => shown, name: () => current, measures, changed,
     point: (event) => hands.point(event), over: (pixel) => fusion.at(pixel),
-    volumes: { ...page.volumes, visit: (top) => page.volumes.visit(self, top) },
+    volumes: { ...page.volumes, over: () => fusion.measured, visit: (top) => page.volumes.visit(self, top) },
   });
   const saver = window.viewSaver({
     $, shown: () => shown, name: () => current, whole: () => !fusion.late, without: () => fusion.without,
