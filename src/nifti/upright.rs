@@ -4,8 +4,15 @@
 
 use crate::volume::Volume;
 
+use super::Unfit;
+
 /// How far from a pixel, as a part of it, is still that pixel. For rounding.
 const SAME_PIXEL: f64 = 0.01;
+/// Of one slice: those of any detector, with a lot of room.
+const MAX_PIXELS: f64 = 33_554_432.0;
+/// How many times the pixels that were acquired there may be. Leaning half a
+/// right angle, a stack as high as it is wide takes twice its place.
+const MAX_GROWTH: f64 = 16.0;
 
 pub(super) struct Upright {
     /// Columns and rows, enough to hold all the slices.
@@ -17,9 +24,10 @@ pub(super) struct Upright {
 }
 
 impl Upright {
-    /// Of a volume that leans.
-    pub(super) fn of(volume: &Volume) -> Option<Self> {
-        let tilt = volume.gantry_tilt.as_ref()?;
+    /// Of a volume that leans. The positions are what the files say, and they
+    /// may ask for anything: nothing is reserved that is out of proportion.
+    pub(super) fn of(volume: &Volume) -> Result<Self, Unfit> {
+        let tilt = volume.gantry_tilt.as_ref().ok_or(Unfit::Uneven)?;
         let [_, row_mm, col_mm] = volume.spacing_mm;
         let drifts: Vec<[f64; 2]> = tilt
             .slice_drift_mm
@@ -36,8 +44,15 @@ impl Upright {
                 (most - SAME_PIXEL).ceil().max(0.0),
             ]
         });
-        Some(Self {
-            size: [0, 1].map(|axis| sides[axis] + (ends[axis][1] - ends[axis][0]) as usize),
+        let sides: [f64; 2] = [0, 1].map(|axis| sides[axis] as f64 + ends[axis][1] - ends[axis][0]);
+        let [pixels, acquired] = [sides[0] * sides[1], (volume.cols * volume.rows) as f64];
+        // What is not a number is not less than another one.
+        let fits = pixels <= MAX_PIXELS.min(acquired * MAX_GROWTH);
+        if !fits {
+            return Err(Unfit::TooLarge);
+        }
+        Ok(Self {
+            size: sides.map(|side| side as usize),
             start: ends.map(|[least, _]| least),
             drifts,
         })

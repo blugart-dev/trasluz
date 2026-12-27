@@ -216,6 +216,18 @@ fn a_tilted_scanner_may_be_made_straight() {
     }
 }
 
+/// Positions that nobody has would ask for a file as large as they are far apart.
+#[test]
+fn slices_that_lean_beyond_reason_are_not_moved() {
+    // Some thirty thousand columns, and more than any number holds.
+    for away in [[3700.0, 14000.0], [1e9, 0.0], [0.0, 1e15]] {
+        let mut stack = Leaning::new(0.0, away[0]);
+        stack.step[1] = away[1];
+        let said = refused(&stack.write(), &["--tilt", "resample"]);
+        assert!(said.contains("too large"), "{away:?}: {said}");
+    }
+}
+
 /// The hundredths of a millimetre of a position that was rounded are not a tilt,
 /// and in one that is not tilted there is nothing to choose.
 #[test]

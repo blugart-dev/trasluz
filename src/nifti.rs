@@ -265,7 +265,7 @@ impl<'a> Nifti<'a> {
                 None => return Err(Unfit::Tilted(degrees)),
                 Some(Tilt::Matrix) => {}
                 Some(Tilt::Resample) => {
-                    let upright = Upright::of(volume).ok_or(Unfit::Uneven)?;
+                    let upright = Upright::of(volume)?;
                     let [cols, rows] = upright.size;
                     plan.size = sides([cols, rows, volume.slices])?;
                     plan.place = plan.place.straightened(volume, upright.start);

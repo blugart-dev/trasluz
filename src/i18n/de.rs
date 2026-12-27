@@ -677,7 +677,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         nifti_name: "Der Name in --out muss auf .nii enden: Es wird ohne Komprimierung gespeichert.",
         nifti_no_volume: "Es kann nicht als NIfTI gespeichert werden: Nötig sind mindestens zwei Schichten in Graustufen, die angeben, wo sie im Patienten liegen.",
         nifti_uneven: "Es kann nicht als NIfTI gespeichert werden: Es fehlt eine Schicht, oder die Abstände sind ungleich. Diese Datei kann das nicht ausdrücken, und zum Auffüllen wird nichts erfunden.",
-        nifti_too_large: "Es kann nicht als NIfTI gespeichert werden: Es erlaubt höchstens 32767 Pixel oder Schichten pro Seite.",
+        nifti_too_large: "Es kann nicht als NIfTI gespeichert werden, weil es zu groß wäre. Dieses Format erlaubt höchstens 32767 Pixel oder Schichten pro Seite.",
         nifti_tilted: say!(degrees; "Es wurde noch nicht als NIfTI gespeichert: Der Scanner war um {degrees}° geneigt, und die Schichten liegen nicht gerade übereinander. Eine solche Datei öffnet ITK nicht, und andere Programme zeigen sie schief. Sagen Sie, was Sie möchten: Mit --tilt resample wird jede Schicht in ihrer Ebene verschoben, bis sie über den anderen liegt, mit interpolierten Werten; mit --tilt matrix bleiben die Voxel, wie sie sind, und nur die Matrix der Datei sagt es."),
         nifti_no_philips_scale: "Es kann nicht mit der Skala von Philips gespeichert werden: Eine Schicht enthält sie nicht, in (2005,100E) und (2005,100D), oder sie passt nicht zur Skala des Standards. Ohne --scale philips wird mit dieser gespeichert.",
         outside: say!(point, size; "Der Punkt {point} liegt außerhalb der Serie, deren Größe {size} ist."),
