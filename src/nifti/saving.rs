@@ -2,7 +2,7 @@
 //! place, and gets its own at the end. If the program is stopped meanwhile, what was
 //! there before is still there.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, BufWriter, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -10,12 +10,21 @@ use std::path::{Path, PathBuf};
 struct Unfinished(PathBuf);
 
 impl Unfinished {
-    /// Its name says nothing of what it has.
-    fn next_to(path: &Path) -> io::Result<(Self, File)> {
+    /// Its name says nothing of what it has. If it `replaces` another one, nobody else
+    /// can open it until it is known who could open that.
+    fn next_to(path: &Path, replaces: bool) -> io::Result<(Self, File)> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if replaces {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = replaces;
         let process = std::process::id();
         for number in 0_u32.. {
             let own = path.with_file_name(format!("trasluz-{process}-{number}.part"));
-            match File::create_new(&own) {
+            match options.open(&own) {
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 made => return made.map(|file| (Self(own), file)),
             }
@@ -31,6 +40,33 @@ impl Drop for Unfinished {
     }
 }
 
+/// Nothing if there is no file.
+fn if_there(found: io::Result<Metadata>) -> io::Result<Option<Metadata>> {
+    match found {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        there => there.map(Some),
+    }
+}
+
+/// Lets in those that `old` let in, and nobody else. In Windows a new file has the
+/// permissions of its folder.
+#[cfg(unix)]
+fn open_to_the_same(file: &File, old: &Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+    let mut mode = old.permissions().mode() & 0o777;
+    let is_same_group = file.metadata()?.gid() == old.gid();
+    if !is_same_group && fchown(file, None, Some(old.gid())).is_err() {
+        // They would be those of another group.
+        mode &= !0o070;
+    }
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn open_to_the_same(_: &File, _: &Metadata) -> io::Result<()> {
+    Ok(())
+}
+
 /// Saves what `write` writes. One that is there is only replaced if this
 /// `replaces` it, and then it is another file with the same name: if it was a link, what
 /// it led to stays as it was.
@@ -39,27 +75,18 @@ pub(super) fn save_whole(
     replaces: bool,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> io::Result<()> {
-    let there = match fs::symlink_metadata(path) {
-        Ok(there) => Some(there),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    if there
-        .as_ref()
-        .is_some_and(|there| !replaces || there.is_dir())
-    {
+    let there = if_there(fs::symlink_metadata(path))?;
+    if there.is_some_and(|there| !replaces || there.is_dir()) {
         return Err(ErrorKind::AlreadyExists.into());
     }
-    // Who may write in it, if there is one.
-    let permissions = there
-        .and_then(|_| fs::metadata(path).ok())
-        .map(|there| there.permissions());
-    if permissions.as_ref().is_some_and(|its| its.readonly()) {
+    // A link may lead to nothing.
+    let old = if_there(fs::metadata(path))?;
+    if old.as_ref().is_some_and(|old| old.permissions().readonly()) {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    let (unfinished, file) = Unfinished::next_to(path)?;
-    if let Some(permissions) = permissions {
-        fs::set_permissions(&unfinished.0, permissions)?;
+    let (unfinished, file) = Unfinished::next_to(path, old.is_some())?;
+    if let Some(old) = old {
+        open_to_the_same(&file, &old)?;
     }
     let mut file = BufWriter::new(file);
     write(&mut file)?;

@@ -224,7 +224,8 @@ it was tilted, `resampled`, `fill_value` if it was, `largest_error_mm` and `warn
 - **The file gets its name when it is whole.** Until then it is next to it as
   `trasluz-….part`, so an order that is stopped leaves the one that was there as it was.
   A `.part` that stays may be deleted. With `--force` there has to be room for both. If that
-  name was a link, it is one no more, and what it led to is not touched.
+  name was a link, it is one no more, and what it led to is not touched. On Linux and macOS it
+  keeps who could read it; on Windows it gets the permissions of its folder.
 - **Place.** The voxels are in the order of `probe` (column, row, slice) and `affine`
   takes them to millimetres towards the right, the front and the head, as NIfTI wants.
   DICOM, and `probe`, count towards the left and the back: x and y have the other sign.
