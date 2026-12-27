@@ -74,13 +74,15 @@ pub(super) fn distances(volume: &Volume) -> impl Iterator<Item = Distance> {
     })
 }
 
-fn unordered_reason(error: &Error, lang: Language) -> &'static str {
+fn why_unordered(error: &Error, lang: Language) -> &'static str {
     let texts = &lang.texts().findings;
     let lower = error.to_string().to_ascii_lowercase();
     if lower.contains("duplicate slice") {
         texts.same_position
     } else if lower.contains("dimensions") {
         texts.several_sizes
+    } else if lower.contains("orthogonal") {
+        texts.impossible_direction
     } else if lower.contains("orientation") {
         texts.several_directions
     } else if lower.contains("modality") {
@@ -153,6 +155,11 @@ fn rescale_issues<'a, I: Iterator<Item = &'a DicomImage>>(
     .collect()
 }
 
+/// Whether the values of the image are one, whatever is stored.
+fn has_no_scale(image: &DicomImage) -> bool {
+    !image.is_color() && image.details.has_rescale && image.rescale_slope == 0.0
+}
+
 /// Positions are only comparable from one point of reference.
 fn reference_issue<'a>(
     slices: impl Iterator<Item = &'a DicomImage>,
@@ -220,6 +227,13 @@ pub(super) fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) 
                         issues.extend(rescale_issues(sliced, lang));
                     }
                     issues.extend(reference_issue(sliced(), lang));
+                    issues.extend(counted(
+                        lang,
+                        "zero_slope",
+                        Severity::Notice,
+                        sliced().filter(|image| has_no_scale(image)).count(),
+                        &lang.texts().findings.zero_slope,
+                    ));
                     if role == Role::Volume {
                         issues.extend(spacing_issues(&volume, lang));
                     }
@@ -248,15 +262,15 @@ pub(super) fn stacks(draft: &SeriesDraft, lang: Language, only_secondary: bool) 
                 } else {
                     Severity::Notice
                 };
+                let mut reason = why_unordered(&error, lang).to_string();
+                if role != Role::Localizer {
+                    reason = format!("{reason} {}", lang.texts().findings.no_volume);
+                }
                 out.push(Stack {
                     role,
                     slices: all_frames(&ordered),
                     volume: None,
-                    issues: vec![Issue::new(
-                        "unordered_series",
-                        severity,
-                        unordered_reason(&error, lang).to_string(),
-                    )],
+                    issues: vec![Issue::new("unordered_series", severity, reason)],
                 });
             }
         }

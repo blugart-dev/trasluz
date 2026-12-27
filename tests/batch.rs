@@ -152,8 +152,23 @@ fn several_copies_are_checked_in_one_go() {
     args.extend(copies.iter().map(String::as_str));
     args.extend(["--csv", csv.as_str()]);
     let output = run(&args);
-    // One of them could not be checked, which is the worst.
+    // One of them could not be checked, which is worse than a hole.
     assert_eq!(output.status.code(), Some(1), "{}", said(&output));
+    // And the code of one hides those of the rest: how many of each, at the end.
+    let last: Vec<String> = said(&output)
+        .trim_end()
+        .rsplit("\n\n")
+        .next()
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let ends = |line: &String| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        format!("{}: {}", words[0], words[words.len() - 1])
+    };
+    let counted: Vec<String> = last[1..].iter().map(ends).collect();
+    assert_eq!(counted, ["1: 1", "2: 1", "5: 1", "0: 1"], "{last:?}");
 
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(!text.contains("data:image"));
@@ -202,8 +217,9 @@ fn several_copies_are_checked_in_one_go() {
     );
 }
 
-/// The worst is not the largest number: that a copy is bad is worse than that
-/// it cannot be read here.
+/// The worst is not the largest number. A copy that is known to be of no use goes
+/// before all, also before a path with a mistake: it is what somebody has to do
+/// something about.
 #[test]
 fn the_exit_code_of_several_copies_is_the_worst_one() {
     let dir = TempDir::new("batch-worst");
@@ -212,6 +228,12 @@ fn the_exit_code_of_several_copies_is_the_worst_one() {
     let whole = image_bytes(&slice("1.2.3.3", 0));
     dir.write("cut/IM0.dcm", &whole[..whole.len() / 2]);
     dir.write("letters/letter.txt", b"hello");
+    for z in 0..6 {
+        // It opens, and it is no volume.
+        let mut spec = slice("1.2.3.4", z);
+        spec.spacing = [1.0, if z < 3 { 1.0 } else { 2.0 }];
+        dir.write(&format!("odd/IM{z}"), &image_bytes(&spec));
+    }
     let code = |names: &[&str]| {
         let places: Vec<String> = names
             .iter()
@@ -223,9 +245,12 @@ fn the_exit_code_of_several_copies_is_the_worst_one() {
     };
     assert_eq!(code(&["good", "good"]), Some(0));
     assert_eq!(code(&["good", "hole"]), Some(2));
-    assert_eq!(code(&["letters", "hole"]), Some(5));
+    assert_eq!(code(&["letters", "hole"]), Some(2));
     assert_eq!(code(&["letters", "cut", "hole"]), Some(3));
-    assert_eq!(code(&["gone", "cut"]), Some(1));
+    assert_eq!(code(&["gone", "cut"]), Some(3));
+    assert_eq!(code(&["gone", "hole"]), Some(1));
+    assert_eq!(code(&["odd", "good"]), Some(6));
+    assert_eq!(code(&["odd", "letters"]), Some(5));
 }
 
 #[test]

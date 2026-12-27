@@ -8,22 +8,57 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::doctor::{Checked, DoctorReport, InputProblem, Severity, check_path, explain_error};
+use crate::doctor::{
+    Checked, DoctorReport, InputProblem, Language, Severity, check_path, explain_error,
+};
 use crate::error::Error;
 
 use super::doctor::{
-    Options, cannot_save, clean_path, doctor_options, exit_code, private_file, tell, tell_result,
+    NO_VOLUME, Options, cannot_save, clean_path, code_of, doctor_options, private_file, tell,
+    tell_result,
 };
-use super::messages::said;
+use super::messages::{exit_codes, said};
 use super::tone::{harmless, harmless_json};
 
-/// From the best to the worst. That nothing opens because the copy is bad is
-/// worse than that it cannot be read here, and not to know is the worst.
-const FROM_THE_BEST: [u8; 6] = [0, 2, 4, 5, 3, 1];
+/// From the worst to the best, as the help says it. First what is known to be of
+/// no use: neither a path with a mistake nor a folder without studies may hide it.
+const FROM_THE_WORST: [u8; 7] = [3, 1, 2, 5, 4, NO_VOLUME, 0];
 
-fn worst(a: u8, b: u8) -> u8 {
-    let place = |code: u8| FROM_THE_BEST.iter().position(|one| *one == code);
-    if place(a) >= place(b) { a } else { b }
+/// How many copies there are with each exit code.
+#[derive(Default)]
+struct Tally([usize; FROM_THE_WORST.len()]);
+
+impl Tally {
+    fn add(&mut self, code: u8) {
+        self.0[usize::from(code)] += 1;
+    }
+
+    fn found(&self) -> impl Iterator<Item = (u8, usize)> {
+        FROM_THE_WORST
+            .into_iter()
+            .map(|code| (code, self.0[usize::from(code)]))
+            .filter(|(_, count)| *count > 0)
+    }
+
+    fn worst(&self) -> u8 {
+        self.found().next().map_or(0, |(code, _)| code)
+    }
+
+    /// The exit code is one, and says nothing of the rest: this does.
+    fn told(&self, lang: Language) -> String {
+        let total = lang.integer(self.0.iter().sum());
+        let title = (lang.texts().console.results_of)(&total);
+        let mut out = lang.labelled(&title, "").trim_end().to_string();
+        for (code, count) in self.found() {
+            let meanings: Vec<&str> = exit_codes(lang)
+                .into_iter()
+                .filter_map(|(one, meaning)| (one == code).then_some(meaning))
+                .collect();
+            let line = lang.labelled(&meanings.join(" / "), &lang.integer(count));
+            out.push_str(&format!("\n  {code}  {line}"));
+        }
+        out
+    }
 }
 
 /// The place of the copy is not here, as it may say who somebody is: only its
@@ -171,7 +206,7 @@ pub(super) fn check_all(inputs: &[OsString], options: &Options) -> Result<u8, Er
 
     let mut doctor = doctor_options(options);
     doctor.show_thumbnails = false;
-    let mut of_all = 0;
+    let mut tally = Tally::default();
     for (at, input) in inputs.iter().enumerate() {
         let (copy, path) = (at + 1, clean_path(input));
         let number = (texts.console.copy_of)(&copy.to_string(), &inputs.len().to_string());
@@ -188,7 +223,7 @@ pub(super) fn check_all(inputs: &[OsString], options: &Options) -> Result<u8, Er
                     report: Some(report),
                     error: None,
                 };
-                (exit_code(report.verdict_code), line)
+                (code_of(report), line)
             }
             Err(error) => {
                 let message = explain_error(error, lang);
@@ -205,7 +240,7 @@ pub(super) fn check_all(inputs: &[OsString], options: &Options) -> Result<u8, Er
                 (1, line)
             }
         };
-        of_all = worst(of_all, code);
+        tally.add(code);
         let json = serde_json::to_string(&line)
             .map_err(|error| Error::Render(format!("JSON serialization failed: {error}")))?;
         if let Some(file) = &mut json_file {
@@ -219,7 +254,8 @@ pub(super) fn check_all(inputs: &[OsString], options: &Options) -> Result<u8, Er
             written.map_err(|_| cannot_save(lang))?;
         }
     }
-    Ok(of_all)
+    tell(&format!("\n{}", tally.told(lang)));
+    Ok(tally.worst())
 }
 
 #[cfg(test)]
@@ -228,17 +264,19 @@ mod tests {
 
     #[test]
     fn the_worst_is_not_the_largest_number() {
-        for (a, b, both) in [
-            (0, 0, 0),
-            (0, 2, 2),
-            (2, 4, 4),
-            (3, 4, 3),
-            (5, 2, 5),
-            (3, 5, 3),
-            (1, 3, 1),
+        for (codes, worst) in [
+            (&[][..], 0),
+            (&[0, 0], 0),
+            (&[0, 6], 6),
+            (&[6, 4, 0], 4),
+            (&[4, 5], 5),
+            (&[5, 2, 4], 2),
+            (&[2, 1], 1),
+            (&[1, 3, 5, 2, 6], 3),
         ] {
-            assert_eq!(worst(a, b), both);
-            assert_eq!(worst(b, a), both);
+            let mut tally = Tally::default();
+            codes.iter().for_each(|code| tally.add(*code));
+            assert_eq!(tally.worst(), worst, "{codes:?}");
         }
     }
 

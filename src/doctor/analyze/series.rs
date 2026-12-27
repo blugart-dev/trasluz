@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::dicom::{DicomImage, Irregularity};
 use crate::doctor::media::MediaInput;
 use crate::doctor::thumbnail::slices_to_try;
-use crate::doctor::{Album, Issue, Language, Privacy, SeriesReport, Severity, Status};
+use crate::doctor::{Album, Issue, Language, Privacy, SeriesReport, Severity, Status, VolumeCode};
 use crate::i18n::Plural;
 
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
@@ -387,6 +387,20 @@ fn three_d_impact(
     (false, text)
 }
 
+fn volume_code(draft: &SeriesDraft, role: Role, is_affected: bool, files: &[usize]) -> VolumeCode {
+    let is_repaired = |&at: &usize| !draft.parsed[at].irregularities.is_empty();
+    // Most of what nuclear medicine makes is seen from outside, without slices.
+    let has_slices = OF_SLICES.contains(&draft.modality.as_str())
+        && (draft.modality != "NM" || draft.typed(&["RECON"]));
+    match role {
+        Role::Volume if is_affected => VolumeCode::Incomplete,
+        Role::Volume if files.iter().any(is_repaired) => VolumeCode::Nonstandard,
+        Role::Volume => VolumeCode::Complete,
+        Role::Unordered | Role::Loose | Role::Unusable if has_slices => VolumeCode::Failed,
+        _ => VolumeCode::NotExpected,
+    }
+}
+
 pub(super) fn build_series(
     context: &SeriesContext<'_>,
     raw_uid: &str,
@@ -587,6 +601,7 @@ fn build_report(
         usable_reason: format!("{opens} {impact}"),
         role: role.label(lang).to_string(),
         role_code: role.code(),
+        volume_code: volume_code(draft, role, three_d_affected, &files),
         use_for_3d,
         preferred_for_3d: false,
         three_d_affected,

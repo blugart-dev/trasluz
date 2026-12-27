@@ -299,9 +299,15 @@ pub(super) static CATALOG: Catalog = Catalog {
         several_sizes: "Die Bilder sind verschieden groß.",
         several_directions: "Die Bilder wurden in verschiedenen Richtungen aufgenommen.",
         several_modalities: "Die Bilder stammen von verschiedenen Arten von Untersuchungen.",
-        several_scales: "Die Bilder haben verschiedene Maßstäbe.",
+        several_scales: "Die Bilder haben verschiedene Maßstäbe (Millimeter pro Pixel).",
         too_large_for_3d: "Die Serie ist zu groß, um sie hier in 3D zusammenzusetzen.",
         odd_positions: "Die Lagen der Bilder passen nicht zusammen.",
+        impossible_direction: "Laut den Bildern stehen ihre Zeilen und Spalten nicht im rechten Winkel (90°), was nicht sein kann.",
+        no_volume: "Sie lassen sich nicht zu einem Volumen zusammensetzen.",
+        zero_slope: plural!(
+            "{n} Bild hat eine Werteskala von null (RescaleSlope): Alle seine Werte sind dieselbe Zahl.",
+            "{n} Bilder haben eine Werteskala von null (RescaleSlope): Alle Werte jedes dieser Bilder sind dieselbe Zahl."
+        ),
         missing_numbers: plural!(list;
             "Nach der Nummerierung fehlt vielleicht {n} Bild (Nummer {list}), oder das Krankenhaus hat es aussortiert.",
             "Nach der Nummerierung fehlen vielleicht {n} Bilder (Nummern {list}), oder das Krankenhaus hat sie aussortiert."
@@ -649,6 +655,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         press_to_close: "Drücken Sie die Eingabetaste, um dieses Fenster zu schließen.",
         several_things: "Sie haben mehrere Dinge hierher gezogen. Ziehen Sie nur eines: den Ordner, die CD oder das ZIP.",
         copy_of: say!(n, total; "Kopie {n} von {total}"),
+        results_of: say!(n; "Ergebnisse der {n} Kopien, das schlechteste zuerst"),
         reports_folder: "Prüfberichte",
         report_file: "Prüfbericht",
     },
@@ -697,8 +704,8 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         folder: "Ordner",
         open: "Prüft die Kopie einer Untersuchung und öffnet ihre Bilder und den Prüfbericht.",
         doctor: "Dieselbe Prüfung, mit Wahl des Speicherorts.",
-        batch: "Mehrere Kopien auf einmal: eine JSON-Zeile für jede und eine Tabelle mit ihrem Ort und dem Befund der Prüfung. Der Rückgabewert ist der schlechteste.",
-        series: "Zeigt die Serien des Ordners als JSON.",
+        batch: "Mehrere Kopien auf einmal: eine JSON-Zeile für jede und eine Tabelle mit ihrem Ort und dem Befund der Prüfung. Der Exit-Code ist der schlechteste, in dieser Reihenfolge: 3, 1, 2, 5, 4, 6, 0. Am Ende steht, wie viele es von jedem gibt.",
+        series: "Zeigt die Serien des Ordners als JSON. Der Exit-Code ist 5, wenn keine davon brauchbar ist.",
         slice: "Speichert eine Schicht als PNG-Bild.",
         mip: "Speichert eine Maximumintensitätsprojektion als PNG-Bild.",
         probe: "Gibt Wert und Lage eines Punktes als JSON aus.",
@@ -709,5 +716,6 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         lang: "Sprache der Meldungen. Ohne sie gilt die des Systems.",
         exit_codes: "Exit-Code von „doctor“",
         not_done: "Die Prüfung konnte nicht durchgeführt werden",
+        no_volume: "Zum Ansehen brauchbar, aber einige Schichten ergeben kein ganzes Volumen, und die anderen Befehle nehmen sie nicht an („volume_code“ jeder Serie)",
     },
 };

@@ -7,7 +7,7 @@ use crate::doctor::{InputProblem, Status};
 use crate::error::{Error, SeriesProblem};
 use crate::i18n::{Catalog, Language};
 
-use super::doctor::exit_code;
+use super::doctor::{NO_VOLUME, exit_code};
 use super::tone::harmless;
 
 /// A finished sentence, as an error.
@@ -59,6 +59,16 @@ pub(super) fn take_language(args: &[OsString]) -> (Language, Vec<OsString>, Opti
 /// "Trasluz: check your medical images. Not a medical device."
 pub(super) fn heading(texts: &Catalog) -> String {
     format!("{}. {}.", texts.tagline, texts.limits.not_a_device)
+}
+
+/// Every exit code of a check, and what it says.
+pub(super) fn exit_codes(lang: Language) -> Vec<(u8, &'static str)> {
+    let texts = &lang.texts().help;
+    let mut codes = vec![(1, texts.not_done), (NO_VOLUME, texts.no_volume)];
+    codes.extend(Status::ALL.map(|status| (exit_code(status), status.label(lang))));
+    // Those of one code stay in the order of the verdicts.
+    codes.sort_by_key(|(code, _)| *code);
+    codes
 }
 
 pub(super) fn help(lang: Language) -> String {
@@ -118,13 +128,9 @@ pub(super) fn help(lang: Language) -> String {
     }
     let codes = Language::ALL.map(Language::code).join("|");
     out.push_str(&format!("\n  --lang {codes}\n      {}", texts.lang));
-    let mut exit_codes = vec![(1, texts.not_done)];
-    exit_codes.extend(Status::ALL.map(|status| (exit_code(status), status.label(lang))));
-    // Those of one code stay in the order of the verdicts.
-    exit_codes.sort_by_key(|(code, _)| *code);
     let heading = lang.labelled(texts.exit_codes, "");
     out.push_str(&format!("\n\n{}", heading.trim_end()));
-    for (code, meaning) in exit_codes {
+    for (code, meaning) in exit_codes(lang) {
         out.push_str(&format!("\n  {code}  {meaning}"));
     }
     out

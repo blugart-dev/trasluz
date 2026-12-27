@@ -55,7 +55,7 @@ pub fn dir_arg(path: &Path) -> String {
 /// Whether it did what it was asked, whatever it found: one is for what could
 /// not be done.
 pub fn was_done(output: &Output) -> bool {
-    matches!(output.status.code(), Some(0 | 2..=5))
+    matches!(output.status.code(), Some(0 | 2..=6))
 }
 
 pub fn series_json(dir: &Path) -> Value {

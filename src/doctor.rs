@@ -260,6 +260,8 @@ pub struct SummaryReport {
     pub image_file_count: usize,
     pub usable_series_count: usize,
     pub unusable_series_count: usize,
+    /// Of those whose slices should make a whole volume and do not.
+    pub series_without_volume_count: usize,
     pub recommended_series: Vec<String>,
     pub non_dicom_count: usize,
     pub dicomdir_missing_count: usize,
@@ -362,6 +364,30 @@ pub struct NonDicomEntry {
     pub suspicious: bool,
 }
 
+/// Whether the slices of a series are a volume, for programs. What is not
+/// `complete` or `not_expected` is not taken by the other commands, or not as it
+/// should be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeCode {
+    Complete,
+    /// Some slice is missing, does not open or has lost a part.
+    Incomplete,
+    /// It is put together here, and only here: its files break the standard, and
+    /// where there are values to give nothing is guessed.
+    Nonstandard,
+    /// They are slices, and they do not make a volume.
+    Failed,
+    /// Images that are not one by their nature, as those of an ultrasound.
+    NotExpected,
+}
+
+impl VolumeCode {
+    pub(crate) fn is_missed(self) -> bool {
+        !matches!(self, Self::Complete | Self::NotExpected)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SeriesReport {
     pub series_id: String,
@@ -387,6 +413,7 @@ pub struct SeriesReport {
     pub usable_reason: String,
     pub role: String,
     pub role_code: &'static str,
+    pub volume_code: VolumeCode,
     pub use_for_3d: bool,
     pub preferred_for_3d: bool,
     pub three_d_affected: bool,

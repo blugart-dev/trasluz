@@ -242,6 +242,18 @@ pub(super) const fn exit_code(verdict: Status) -> u8 {
     }
 }
 
+/// Of what can be used to look at it, with slices that are no volume.
+pub(super) const NO_VOLUME: u8 = 6;
+
+/// The one of its verdict, unless it would say that all is well when some series
+/// is not for the other commands.
+pub(super) fn code_of(report: &DoctorReport) -> u8 {
+    match exit_code(report.verdict_code) {
+        0 if report.summary.series_without_volume_count > 0 => NO_VOLUME,
+        code => code,
+    }
+}
+
 /// `trasluz doctor <path>... [options]`. Gives the exit code.
 pub(super) fn command(args: &[OsString], lang: Language) -> Result<u8, Error> {
     let (inputs, rest) = paths_first(args);
@@ -263,7 +275,7 @@ pub(super) fn command(args: &[OsString], lang: Language) -> Result<u8, Error> {
     if options.out.is_none() || io::stdout().is_terminal() {
         tell_result(options.lang, &report, path.as_deref());
     }
-    Ok(exit_code(report.verdict_code))
+    Ok(code_of(&report))
 }
 
 /// Undoes what consoles do to dropped paths: quotes around them, and the

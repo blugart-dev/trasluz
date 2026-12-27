@@ -716,6 +716,9 @@ pub(crate) fn analyze_media(
             image_file_count: total,
             usable_series_count: usable_series,
             unusable_series_count: all_series().count() - usable_series,
+            series_without_volume_count: all_series()
+                .filter(|series| series.volume_code.is_missed())
+                .count(),
             recommended_series: recommended.clone(),
             non_dicom_count: other_files.entries.len(),
             dicomdir_missing_count: index_count(|dir| dir.missing_count),

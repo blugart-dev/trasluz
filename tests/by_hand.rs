@@ -346,7 +346,8 @@ fn a_copy_cannot_give_orders_to_the_console() {
     media.write("otro/IM0", &[&file_meta(orders), data_set].concat());
     let folder = media.path().to_str().unwrap();
     let (output, said) = run(&home, &["doctor", folder, "--show-free-text"], "");
-    assert!(output.status.success(), "{said}");
+    // A scan that cannot be read here.
+    assert_eq!(output.status.code(), Some(6), "{said}");
     assert!(said.contains("1.2.840"), "{said}");
     let order = said
         .chars()

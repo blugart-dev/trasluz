@@ -191,6 +191,7 @@ pub fn doctor_with(path: &Path, extra: &[&str]) -> Value {
     );
     let json: Value = serde_json::from_slice(&output.stdout).expect("doctor JSON");
     let expected = match json["verdict_code"].as_str().unwrap() {
+        "ok" | "notice" if json["summary"]["series_without_volume_count"] != 0 => 6,
         "ok" | "notice" => 0,
         "problem" => 2,
         "unusable" => 3,
