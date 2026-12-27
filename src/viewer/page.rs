@@ -120,7 +120,7 @@ pub(super) fn html(
     .concat();
     let scripts = [
         "alive", "cine", "grey", "roi", "measures", "ruler", "loader", "panel", "planes", "link",
-        "cross", "fusion", "viewer",
+        "cross", "fusion", "saver", "viewer",
     ]
     .map(|name| format!("<script src=\"{name}.js\" defer></script>\n"))
     .concat();
@@ -211,7 +211,8 @@ mod tests {
             include_str!("roi.js"),
             include_str!("link.js"),
             include_str!("cross.js"),
-            include_str!("fusion.js")
+            include_str!("fusion.js"),
+            include_str!("saver.js")
         );
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();

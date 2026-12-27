@@ -84,3 +84,23 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
   values are counts, without a unit for the scale.
 - The whole PET is in memory, and in the three planes the CT too. If the two do not fit
   within the limit only one is kept, and going from one to the other takes longer.
+
+## A view that is saved
+
+- It is the first thing that leaves the viewer, so by itself it says nothing of the
+  patient (`saver.js`): not the description, nor the date, nor "Patient 1". People write
+  names in the description, so it takes a tick, which goes away with another series. The
+  name of the file never has any of it, as it is seen where the image is not.
+- What the pixels themselves say cannot be known here, and is said next to the button, all
+  the time and not only for an ultrasound: a scan of paper may be in any series.
+- The page draws it, in a canvas, from what is on the screen. The program writes no file
+  and has no new address: the browser saves it as any download.
+- **Only what is seen**: while the image of the number, or the PET over it, has not come,
+  the button does nothing. Otherwise a picture might have the number of one slice and the
+  pixels of another.
+- It is as large as the image on the screen or, if there are more pixels in the file, as
+  sharp as they are, up to 4096. An enlarged one has what is in sight.
+- "Not for diagnosis", the window, and for a PET its scale and the warning of the
+  breathing are part of the picture: once sent, there is no page around it to say so.
+- Not done: DICOM objects (SR, GSPS, secondary capture). They would go into an archive as
+  if a device had made them, and would have to say whose they are.

@@ -75,7 +75,7 @@ window.imagePanel = function (given) {
       if (current && name === fusion.over(current)) {
         fusion.tell();
         draw();
-        ruler.tell();
+        tell();
       }
     },
   };
@@ -167,8 +167,14 @@ window.imagePanel = function (given) {
     enable("zoom-out", larger);
     enable("zoom-in", zoom < largest());
     ruler.draw();
-    ruler.tell();
+    tell();
     cross();
+  }
+
+  // What depends on whether the image is there.
+  function tell() {
+    ruler.tell();
+    saver.tell();
   }
 
   // Where the images of the other panels go through this one.
@@ -274,7 +280,7 @@ window.imagePanel = function (given) {
       draw();
     }
     fusion.tell();
-    ruler.tell();
+    tell();
     page.seen();
   }
 
@@ -338,7 +344,7 @@ window.imagePanel = function (given) {
       $("unreadable").hidden = true;
       $("loading").hidden = Boolean(shown);
       ruler.clear();
-      ruler.tell();
+      tell();
       tellPosition();
       page.seen();
     }
@@ -391,6 +397,7 @@ window.imagePanel = function (given) {
   const ruler = window.imageRuler({
     $, shown: () => shown, name: () => current, measures, point, changed, over: (pixel) => fusion.at(pixel),
   });
+  const saver = window.viewSaver({ $, shown: () => shown, name: () => current, whole: () => !fusion.late });
 
   const list = (text) => JSON.parse(text || "[]");
 
@@ -437,12 +444,13 @@ window.imagePanel = function (given) {
     $("windows").hidden = !ct;
     $("about").hidden = !about;
     $("about").textContent = about || "";
+    saver.begin();
     $("about-suv").hidden = !("suv" in option.dataset);
     $("no-suv").hidden = !("nosuv" in option.dataset);
     shown = null;
     grey.forget();
     ruler.clear();
-    ruler.tell();
+    tell();
     tellSides();
     tellPosition();
     tellMissing();
@@ -483,7 +491,7 @@ window.imagePanel = function (given) {
   });
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
-  for (const one of [series, $("brightness"), $("contrast"), $("speed"), $("pet"), $("strength")]) {
+  for (const one of [series, $("brightness"), $("contrast"), $("speed"), $("pet"), $("strength"), $("named")]) {
     let pointed = false;
     one.addEventListener("pointerdown", () => { pointed = true; });
     one.addEventListener("keydown", () => { pointed = false; });
@@ -497,7 +505,7 @@ window.imagePanel = function (given) {
   $("next").addEventListener("click", () => go(at + 1));
 
   // What has its own use for the keys, and what may not fit where it is.
-  const own = ["select", ...["brightness", "contrast", "width", "level", "strength", "most"].map((id) => "#" + id + suffix)].join(", ");
+  const own = ["select", ...["brightness", "contrast", "width", "level", "strength", "most", "named"].map((id) => "#" + id + suffix)].join(", ");
   const texts = ["#verdict", "#notices", "#notes" + suffix, "#more" + suffix].join(", ");
 
   function press(event) {

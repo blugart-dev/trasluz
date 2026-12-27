@@ -555,6 +555,17 @@ pub(crate) struct ViewerTexts {
     /// All the time that there is one.
     pub(crate) about_fusion: Text,
     pub(crate) about_pet_values: Text,
+    /// What is seen of an image, as a picture in a file.
+    pub(crate) save_view: Text,
+    /// Next to a box to tick: what the files call the series, and the day.
+    pub(crate) save_about: Text,
+    /// Before saving one.
+    pub(crate) about_saving: Text,
+    pub(crate) not_saved: Text,
+    /// Written on every picture that is saved.
+    pub(crate) saved_caveat: Text,
+    /// Of a picture that is saved with white as black.
+    pub(crate) inverted: Text,
     pub(crate) cannot_show: Text,
     pub(crate) play: Text,
     pub(crate) pause: Text,

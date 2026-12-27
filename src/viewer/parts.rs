@@ -259,6 +259,9 @@ fn tools(lang: Language) -> String {
 </div>
 <div class=\"buttons\">{measuring}</div>
 <div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
+<div id=\"saving\"><button type=\"button\" id=\"save\" data-caveat=\"{saved_caveat}\" data-width=\"{width_text}\" data-level=\"{level_text}\" data-inverted=\"{inverted}\">{save_view}</button><label id=\"with-about\" hidden><input type=\"checkbox\" id=\"named\"> {save_about}</label>
+<p id=\"about-saving\">{about_saving}</p>
+<p id=\"not-saved\" role=\"status\" hidden>{not_saved}</p></div>
 <div class=\"buttons\"><span id=\"windows\">{windows}</span>{invert}{reset}</div>
 <div class=\"pair\" id=\"levels\">{width}{level}<span id=\"unit\"></span></div>
 <div class=\"pair\">{brightness}</div>
@@ -281,6 +284,14 @@ fn tools(lang: Language) -> String {
         about_fusion = esc(texts.about_fusion),
         three_planes = esc(texts.three_planes),
         one_plane = esc(texts.one_plane),
+        saved_caveat = esc(texts.saved_caveat),
+        width_text = esc(texts.width),
+        level_text = esc(texts.level),
+        inverted = esc(texts.inverted),
+        save_view = esc(texts.save_view),
+        save_about = esc(texts.save_about),
+        about_saving = esc(texts.about_saving),
+        not_saved = esc(texts.not_saved),
         erase = button("erase", texts.erase_all),
         invert = switch("invert", texts.invert),
         reset = button("reset", texts.reset),

@@ -173,7 +173,7 @@ into focused modules.
   `link.js` says if they may be together and how they move, and `planes.js` has where
   the images are (`p/<series>`, from `places.rs`) and its mathematics. With a series in
   three planes, `cross.js` takes the images to one point. `fusion.js` gives its colour to
-  a PET over an image. Of a panel are
+  a PET over an image, and `saver.js` saves what is seen as a PNG. Of a panel are
   `grey.js` (the window), `ruler.js` (the tools to measure, and the value under the
   pointer) and `cine.js` (which plays clips). `measures.js` keeps the measurements and
   writes what they say, and `roi.js` has their mathematics. `alive.js` tells the

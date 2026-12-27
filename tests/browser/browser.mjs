@@ -43,6 +43,8 @@ class Element {
     this.offsetHeight = 31;
   }
   blur() { this.blurred = true; }
+  click() { this.fire("click"); }
+  getAttribute(name) { return this.attributes[name] ?? null; }
   cloneNode() {
     const copy = new Element(this.tag, "");
     Object.assign(copy, { attributes: { ...this.attributes }, dataset: { ...this.dataset }, text: this.text, hidden: this.hidden });
@@ -71,12 +73,39 @@ class Element {
     const side = (name) => parseFloat(this.style[name]);
     return { left: STAGE.left + side("left"), top: STAGE.top + side("top"), width: side("width"), height: side("height") };
   }
-  getContext() {
-    return {
-      createImageData: (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
-      putImageData: (pixels) => { this.pixels = pixels.data; },
-    };
+  getContext() { return this.pen ??= new Pen(this); }
+  toBlob(done, kind) { done(this.lost ? null : { canvas: this, kind }); }
+}
+
+// What is drawn: `drawn` has it in its order, in pixels of the canvas. Each letter
+// is half as wide as it is high.
+class Pen {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.drawn = [];
+    this.times = 1;
   }
+  createImageData(width, height) { return { data: new Uint8ClampedArray(width * height * 4) }; }
+  putImageData(pixels) { this.canvas.pixels = pixels.data; }
+  scale(times) { this.times *= times; }
+  add(what, place, more) { this.drawn.push({ what, place: place.map((one) => one * this.times), ...more }); }
+  measureText(text) { return { width: String(text).length * this.size / 2 }; }
+  get size() { return parseFloat(this.font.split(" ")[1]); }
+  fillText(text, x, y) {
+    this.add("text", [x, y - this.size / 2, this.measureText(text).width, this.size], { text, color: this.fillStyle });
+  }
+  fillRect(...place) { this.add("box", place, { color: this.fillStyle }); }
+  drawImage(from, ...place) { this.add("image", place, { from, pixels: [...from.pixels] }); }
+  stroke(path) { this.add("line", [this.lineWidth], { path: path?.path, color: this.strokeStyle }); }
+  rect(...place) { this.around = place; }
+  clip() { this.add("clip", this.around); }
+  createLinearGradient() { return { addColorStop() {} }; }
+  save() {}
+  restore() {}
+  beginPath() {}
+  moveTo() {}
+  lineTo() {}
+  setLineDash() {}
 }
 
 /// The page, just opened. `storage` is that of the tab, and `fills` whether
@@ -121,9 +150,15 @@ export class Page {
     this.busy = 0;
     this.clock = 1000;     // of the pictures of the browser, in ms
     this.frames = [];      // what is waiting for the next one
+    this.saved = [];       // the files that were saved
     const document = Object.assign(new Element("document", ""), {
       getElementById: (id) => { assert(this.$(id), "no #" + id); return this.$(id); },
-      createElement: (tag) => new Element(tag, ""),
+      createElement: (tag) => {
+        const element = new Element(tag, "");
+        if (tag === "canvas") element.lost = this.cannotSave;
+        if (tag === "a") element.addEventListener("click", () => this.saved.push({ name: element.download, ...element.href }));
+        return element;
+      },
       documentElement: this.root,
       fullscreenElement: null,
       exitFullscreen: () => { document.fullscreenElement = null; document.fire("fullscreenchange"); },
@@ -148,6 +183,8 @@ export class Page {
       setInterval() {},
       setTimeout: (what, ms) => { this.waits.push(ms); return this.later(what, ms / 100); },
       clearTimeout: (timer) => { if (timer && !timer.done) { clearTimeout(timer.id); this.finish(timer); } },
+      Path2D: class { constructor(path) { this.path = path; } },
+      URL: { createObjectURL: (blob) => blob, revokeObjectURL() {} },
       ResizeObserver: class { constructor(what) { page.sized.push(what); } observe() {} },
       fetch: (route) => this.fetch(route),
     });

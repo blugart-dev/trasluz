@@ -97,6 +97,8 @@ window.petOver = function (viewer) {
       if (!pet || Number.isNaN(pet.own[pixel])) return null;
       return { image: pet, value: pet.own[pixel] };
     },
+    // Whether one is wanted that has not come.
+    get late() { return Boolean(list.value) && now() === undefined; },
     // What a person has chosen, for another panel with the same series.
     get state() { return { pet: list.value, white, strength: strength.value }; },
     adopt(state) {

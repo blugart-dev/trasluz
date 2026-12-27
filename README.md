@@ -170,6 +170,13 @@ medical device, and the images it shows are not enough for a diagnosis.**
 - Each image keeps all that was measured on it, with a list to delete one or all. It is
   still there after going to another image or to the report, and is lost when the tab
   is closed. Nothing is written in the copy.
+- **Save this view** makes a PNG of what is seen of the image in use: its zoom, what was
+  measured, the letters of the sides, the plane, the window, the PET over it, and "Not for
+  diagnosis". It does not say whose it is: the description of the series and the date are
+  written only if a box is ticked, once for each series, and never go in the name of the
+  file (`trasluz-1-cor-34.png`: series, plane and image). **A name written inside the
+  image itself, as in many ultrasounds, stays there**: look at it before sending it. The
+  browser saves it where it saves downloads. It is not a DICOM object.
 - At the bottom right of a slice, where it is and how thick. `H 123.5 mm` is 123.5 mm
   towards the head from the point that the scanner took as its origin, straight across
   the slice. That point means nothing in the body: it is of use to compare slices of
@@ -900,10 +907,11 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   geometry, custom layouts, and ambiguous stored multi-frame mosaics are skipped.
 - **Viewer:** three planes along the slices and straight across them, not at any angle,
   nor curved, nor thick. A PET goes over a CT only where the scanner says, and is never
-  moved by hand nor by content. Two series side by side are never aligned by their content, so those of two dates
-  are only paired by hand; brightness and zoom are of each one. Measurements cannot be moved, nor
-  saved when the tab is closed; areas are of one slice, not of a volume. SUV by body
-  weight only. An ultrasound made smaller whose calibrated parts still
+  moved by hand nor by content. Two series side by side are never aligned by their
+  content, so those of two dates are only paired by hand; brightness and zoom are of each
+  one. Measurements cannot be moved, and are lost when the tab is closed, except in the
+  pictures that were saved; those are of one image each. Areas are of one slice, not of a
+  volume. SUV by body weight only. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,
   alternative kernels, CLI window presets/auto window, annotations, or scale
