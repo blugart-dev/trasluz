@@ -7,9 +7,9 @@ macro_rules! scripts {
 }
 
 /// The name of each one and what is in it.
-pub(super) const SCRIPTS: [(&str, &str); 19] = scripts![
-    "alive", "common", "cine", "grey", "roi", "measures", "voi", "ruler", "loader", "framing",
-    "hands", "panel", "planes", "link", "match", "cross", "fusion", "saver", "viewer",
+pub(super) const SCRIPTS: [(&str, &str); 20] = scripts![
+    "alive", "common", "cine", "grey", "roi", "measures", "outline", "voi", "ruler", "loader",
+    "framing", "hands", "panel", "planes", "link", "match", "cross", "fusion", "saver", "viewer",
 ];
 
 pub(super) fn named(name: &str) -> Option<&'static str> {

@@ -413,16 +413,8 @@ window.imagePanel = function (given) {
     page.used(self);
     choose();
   });
-  // After using one of these with the mouse, the arrows are for the images. With
-  // the keyboard they are still for it.
   for (const one of [series, $("brightness"), $("contrast"), $("speed"), $("pet"), $("strength"), $("named"), $("rule")]) {
-    let pointed = false;
-    one.addEventListener("pointerdown", () => { pointed = true; });
-    one.addEventListener("keydown", () => { pointed = false; });
-    one.addEventListener("change", () => {
-      if (pointed) one.blur();
-      pointed = false;
-    });
+    window.giveBack(one);
   }
   slider.addEventListener("input", () => go(slider.value - 1));
   $("previous").addEventListener("click", () => go(at - 1));
@@ -455,19 +447,20 @@ window.imagePanel = function (given) {
       player.stop();
       see(to);
     },
-    // To a pixel of this series, in the middle if it is enlarged: `top` has its
-    // image, its row and its column in the slices and in each cut.
-    visit(top) {
+    // To a place of the patient, in the middle if it is enlarged.
+    visit(place) {
       const [number, inside] = series.value.split("-");
       // The whole body at once has no slices.
+      const stack = page.volumes.planes.of(inside === "all" ? number : series.value);
+      if (!stack || !stack.length || !stack.every(Boolean)) return;
+      const { through, parts: partsOf } = window.planeMath, index = through(stack, place, at);
       if (inside === "all") {
         series.value = number;
-        choose(top[""][0]);
+        choose(index);
         return;
       }
-      const [index, y, x] = top[series.value.slice(number.length)];
       self.follow(index);
-      if (shown && framing.zoom > 1) framing.adopt(framing.zoom, [(x + 0.5) / shown.width, (y + 0.5) / shown.height]);
+      if (shown && framing.zoom > 1) framing.adopt(framing.zoom, partsOf(stack[index], place));
     },
     // The other image is another one: whether this may be next to it.
     review() {

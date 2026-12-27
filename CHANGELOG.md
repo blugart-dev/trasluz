@@ -8,6 +8,9 @@ with `0.`, anything may change from one to the next.
 - **`trasluz nifti <dir> --all --out <folder>`** saves all the series of a folder at once, with
   the numbers of the check as their names and nothing of the patient. The JSON says which
   ones were saved, and why the others were not. It does not replace files without `--force`.
+- **The balls of a PET can be moved and changed after drawing them**: with the tool on, drag
+  the middle to move one and its side to make it larger or smaller, in any plane. Each one
+  may have its own threshold, and one list is still for all of them.
 - **A very large ball in a PET does not use up the memory.** In a series of 400 x 400 x 400
   voxels one of 40 cm took 2 GB, which could end the program, and the planes waited
   for it some 18 seconds. Now a ball may have up to some two million voxels, the page

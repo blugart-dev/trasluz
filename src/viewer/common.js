@@ -14,3 +14,16 @@ window.say = function (element, text) {
   element.hidden = !text;
   if (element.textContent !== text) element.textContent = text;
 };
+
+// After using one of these with the mouse, the arrows are for the images. With
+// the keyboard they are still for it.
+window.giveBack = function (element) {
+  "use strict";
+  let pointed = false;
+  element.addEventListener("pointerdown", () => { pointed = true; });
+  element.addEventListener("keydown", () => { pointed = false; });
+  element.addEventListener("change", () => {
+    if (pointed) element.blur();
+    pointed = false;
+  });
+};

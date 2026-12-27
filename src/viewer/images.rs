@@ -185,34 +185,21 @@ impl Images {
         }
     }
 
-    /// What `v/<series>/<image>/<x>/<y>/<radius>/<rule>` asks for: a ball of a PET
-    /// with its middle in a point of an image of it, in pixels, and its radius in
-    /// mm. Only of one with SUV.
+    /// What `v/<series>/<x>/<y>/<z>/<radius>/<rule>` asks for: a ball of a PET with
+    /// its middle in a place of the patient, all in mm. Only of one with SUV.
     pub(super) fn ball(&self, route: &str) -> Option<(usize, Ball, Rule)> {
-        let mut parts = route.strip_prefix("v/")?.split('/');
-        let mut next = || parts.next();
-        let place = self.find(&format!("i/{}/{}", next()?, next()?))?;
-        let [x, y, radius] = [next()?, next()?, next()?].map(voi::decimal);
-        let rule = Rule::named(next()?)?;
-        if next().is_some() {
+        let parts: Vec<&str> = route.strip_prefix("v/")?.split('/').collect();
+        let [series, x, y, z, radius, rule] = parts[..] else {
             return None;
-        }
-        let (series, cut, at) = match place {
-            Place::Slice(series, at) => (series, None, at),
-            Place::Cut(series, cut, at) => (series, Some(cut), at),
-            _ => return None,
         };
-        let is_known = matches!(self.albums[series].unit, Unit::Suv(_));
-        let canvas = self.canvas(series, cut, at).filter(|_| is_known)?;
-        let [u, v] = [x? / canvas.size[0] as f64, y? / canvas.size[1] as f64];
+        let series = number(series)?.checked_sub(1)?;
+        let album = self.albums.get(series)?;
         let ball = Ball {
-            center: std::array::from_fn(|axis| {
-                canvas.corner[axis] + u * canvas.across[axis] + v * canvas.down[axis]
-            }),
-            radius: radius?,
+            center: [voi::signed(x)?, voi::signed(y)?, voi::signed(z)?],
+            radius: voi::decimal(radius)?,
         };
-        let is_in = u <= 1.0 && v <= 1.0 && ball.is_sensible();
-        is_in.then_some((series, ball, rule))
+        let is_known = matches!(album.unit, Unit::Suv(_)) && usable_grid(album).is_some();
+        (is_known && ball.is_sensible()).then_some((series, ball, Rule::named(rule)?))
     }
 
     /// What there is inside it, as JSON. It may take a second, and the images do

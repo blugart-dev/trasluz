@@ -50,9 +50,14 @@ fn huge(dir: &TempDir, series: usize) {
     });
 }
 
+/// A ball in the middle of the largest one, whose first voxel is at 0 mm.
+fn middle(radius: f64) -> String {
+    let mm = SIDE / 2;
+    format!("v/1/{mm}/{mm}/{mm}/{radius}/41p")
+}
+
 fn ask(open: &Open, radius: f64) -> Value {
-    let middle = SIDE / 2;
-    let route = format!("v/1/{middle}/{middle}.5/{middle}.5/{radius}/41p");
+    let route = middle(radius);
     let answer = open.get(&route);
     assert_eq!(answer.status, 200, "{route}");
     serde_json::from_slice(&answer.body).unwrap()
@@ -71,10 +76,7 @@ fn a_huge_ball_takes_little_memory() {
     assert!(small["count"].as_u64().unwrap() > 200);
     // With the answer, that here has three numbers for each voxel, and that who asks
     // keeps twice.
-    let answer = within(200 * MB, "two million voxels", || {
-        let middle = SIDE / 2;
-        open.get(&format!("v/1/{middle}/{middle}.5/{middle}.5/79.9/41p"))
-    });
+    let answer = within(200 * MB, "two million voxels", || open.get(&middle(79.9)));
     let said: Value = serde_json::from_slice(&answer.body).unwrap();
     let ball = 4.0 / 3.0 * std::f64::consts::PI * 79.9_f64.powi(3);
     let part = said["count"].as_f64().unwrap() / ball;

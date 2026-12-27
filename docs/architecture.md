@@ -230,7 +230,8 @@ And the scripts:
   `saver.js` (which saves what is seen as a PNG).
 - `measures.js` keeps the measurements and writes what they say, and `roi.js` has their
   mathematics. `voi.js` keeps the balls of a PET, asks the program for their numbers and
-  draws them: a page has one slice at a time, and a volume needs all.
+  draws them, with the paths of `outline.js`: a page has one slice at a time, and a volume
+  needs all.
 - With two images, `link.js` says if they may be together and how they move, and
   `match.js` gives them one scale and, if it is wanted, one window. `planes.js` has where
   the images are, and its mathematics. With a series in three planes, `cross.js` takes the
@@ -248,6 +249,9 @@ What the server sends, besides the page:
   the one of the colour. Its JSON says if there is none somewhere because a slice of the
   PET is missing (`gap`).
 - Where the images of a series are (`p/<series>`).
+- What there is in a ball of a PET (`v/<series>/<x>/<y>/<z>/<radius>/<rule>`, in mm of the
+  patient): its numbers, where the highest value is, and which pixels of each slice and cut
+  are counted.
 
 `tests/viewer_*.mjs` run the scripts of the page in Node, with the small imitation of a
 browser of `tests/browser`.

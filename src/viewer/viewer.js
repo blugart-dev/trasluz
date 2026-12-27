@@ -152,8 +152,8 @@
   function take(panel, part) { three.take(panel, part); }
 
   // To the highest value of a volume: all three, or the image that is asked.
-  function visit(panel, top) {
-    for (const one of mode === "planes" ? panels : [panel]) one.visit(top);
+  function visit(panel, place) {
+    for (const one of mode === "planes" ? panels : [panel]) one.visit(place);
     if (mode !== "planes") moved(panel);
   }
 

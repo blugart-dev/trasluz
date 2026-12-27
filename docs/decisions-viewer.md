@@ -124,7 +124,17 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
     something is counted. Not if a person does anything before the answer comes. With one
     image there is no cross, and changing the slice that somebody has just drawn on would be
     a surprise: there it is a button.
-  - Only the middle, the radius and the rule are kept, in the `sessionStorage` of the tab.
+  - A ball is a place of the patient and a radius, in mm, and not a pixel of the image where
+    it was drawn: it can be moved along any plane, and its middle may be between two slices.
+  - It is taken by its middle or by its side, which is nothing new to learn, and only with the
+    tool on: without it dragging goes through the images. From a slice that does not go
+    through its middle it moves along that slice, and its side there is where the hand
+    leaves it. The cross does not go after it, as who moves it is looking at that place.
+  - The threshold is one for all until somebody wants another for one of them. Then the list
+    for all says that they are not alike: with one of the two there, some number would be
+    read with the wrong threshold.
+  - Only the middle, the radius and the rule of each one are kept, in the `sessionStorage` of
+    the tab.
 - The place of a slice is its distance to the origin along the line across it, with the
   letters of where that is: the same in slices that lean, where the `z` of the corner
   says little. In an animal, a sign and no letters. The thickness is `SliceThickness`

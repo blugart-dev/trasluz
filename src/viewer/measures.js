@@ -109,8 +109,8 @@ window.measureReader = function (texts) {
       text = "≈ " + number(angle, 1, 1) + "° / " + number(180 - angle, 1, 1) + "°";
     } else {
       const [x1, y1, x2, y2] = one.ends;
-      const mm = Math.hypot((x2 - x1) * scale[1], (y2 - y1) * scale[0]);
-      // Of a ball, from its middle to its side.
+      // Of a ball, from its middle to its side: it may not be the one of this image.
+      const mm = one.mm ?? Math.hypot((x2 - x1) * scale[1], (y2 - y1) * scale[0]);
       text = one.kind === "volume" ? `r ${number(mm, 1, 1)} mm\n⌀ ${number(2 * mm, 1, 1)} mm` : "≈ " + number(mm, 1, 1) + " mm";
     }
     return { short: text, long: text };

@@ -1,11 +1,10 @@
-// Volumes of a PET: a ball with its middle in a point of an image, that goes
-// through all its slices. The program works out what is inside (`voi.rs`), and
+// Volumes of a PET: a ball with its middle in a place of the patient, that goes
+// through all the slices. The program works out what is inside (`voi.rs`), and
 // here it is asked for, drawn in every image that it goes through, and told.
 //
-// A ball is only a drawing, as a measurement: `view`, the series or the cut where
-// it was drawn; `at`, its image; `spot`, its middle in pixels of it; `size`, how
-// many it has across and down; and `radius`, in mm. What is counted of them is one
-// rule for all, to compare them.
+// A ball is only a drawing, as a measurement: the number of its `series`; `center`,
+// where its middle is, and `radius`, in mm of the patient; and `rule`, what is
+// counted of it. That is the same for all, to compare them, until one gets its own.
 
 // They are of the tab. `changed` is told of each change.
 window.volumeStore = function (changed) {
@@ -13,10 +12,6 @@ window.volumeStore = function (changed) {
   const KEY = "volumes of " + location.pathname;
   // Those that are usual: from 41 % of the highest value, and from SUV 2.5.
   const USUAL = { kind: "part", part: 41, suv: 2.5 };
-  const isNumber = (one) => Number.isFinite(one) && one >= 0;
-  const goodBall = (one) => Boolean(one) && /^\d+(-(sag|cor|tra))?$/.test(one.view) && Number.isInteger(one.at) && one.at >= 0
-    && [one.spot, one.size].every((two) => Array.isArray(two) && two.length === 2 && two.every(isNumber))
-    && one.size.every((side) => side > 0) && isNumber(one.radius) && one.radius > 0;
   // Never with an exponent, which the program does not read: a place in thousandths,
   // and a threshold as it is, or as near as it can be written.
   const plain = (value) => value.toFixed(3);
@@ -24,6 +19,8 @@ window.volumeStore = function (changed) {
   const goodFrom = (value) => Number.isFinite(value) && value < 1e15 && Number(exact(value)) > 0;
   const goodRule = (one) => Boolean(one) && ["all", "part", "suv"].includes(one.kind)
     && goodFrom(one.part) && one.part <= 100 && goodFrom(one.suv);
+  const goodBall = (one) => Boolean(one) && /^\d+$/.test(one.series) && Array.isArray(one.center) && one.center.length === 3
+    && one.center.every(Number.isFinite) && Number.isFinite(one.radius) && one.radius > 0 && goodRule(one.rule);
 
   let balls = [], rule = USUAL;
   try {
@@ -59,13 +56,19 @@ window.volumeStore = function (changed) {
     known.set(route, said);
     changed();
   }
-  const name = () => ({ all: "all", part: exact(rule.part) + "p", suv: exact(rule.suv) })[rule.kind];
+  const named = ({ kind, part, suv }) => ({ all: "all", part: exact(part) + "p", suv: exact(suv) })[kind];
 
-  const seriesOf = (view) => view.split("-")[0];
   return {
-    of: (series) => balls.filter((one) => seriesOf(one.view) === seriesOf(series)),
+    of: (series) => balls.filter((one) => one.series === series),
     add(one) {
       balls.push(one);
+      write();
+    },
+    // Another place, another size or another rule. The rest is as it was.
+    change(one, what) {
+      const next = { ...one, ...what };
+      // Also if it cannot be: the page has to say what there is.
+      if (goodBall(next)) balls = balls.map((other) => (other === one ? next : other));
       write();
     },
     remove(one) {
@@ -73,85 +76,36 @@ window.volumeStore = function (changed) {
       write();
     },
     erase(series) {
-      balls = balls.filter((one) => seriesOf(one.view) !== seriesOf(series));
+      balls = balls.filter((one) => one.series !== series);
       write();
     },
+    // That of the next ones and, once it is set, of all those that there are.
     get rule() { return rule; },
     set rule(wanted) {
-      if (goodRule(wanted)) rule = wanted;
-      // Also if it is not: the page has to say the one that there is.
+      if (goodRule(wanted)) {
+        rule = wanted;
+        balls = balls.map((one) => ({ ...one, rule }));
+      }
       write();
     },
-    said({ view, at, spot, radius }) {
-      const route = ["v", view, at, ...spot.map(plain), plain(radius), name()].join("/");
+    // Whether a ball has another one.
+    differs: (one) => named(one.rule) !== named(rule),
+    said({ series, center, radius, rule: its }) {
+      const route = ["v", series, ...center.map(plain), plain(radius), named(its)].join("/");
       if (!known.has(route)) ask(route);
       return known.get(route);
     },
   };
 };
 
-// A circle, or an ellipse, as a path: its middle and how far its sides are.
-window.ovalOf = function (x, y, across, down) {
-  "use strict";
-  const half = `A${across} ${down} 0 1 0 `;
-  return `M${x - across} ${y}${half}${x + across} ${y}${half}${x - across} ${y}Z`;
-};
-
-// The outline of some pixels, as a path. `rows` has, for each one, its number and
-// from which pixel to before which one; `across` and `down` give the place on the
-// screen of a side of a pixel.
-window.outlineOf = function (rows, across, down) {
-  "use strict";
-  const sides = new Map(); // from a line of the image to the pixels above and below
-  const flip = (line, x) => {
-    if (!sides.has(line)) sides.set(line, new Set());
-    const some = sides.get(line);
-    // What two rows share is not a side.
-    if (!some.delete(x)) some.add(x);
-  };
-  const parts = [];
-  // The upright sides of the last rows that go on: from "x" to where it began.
-  let open = new Map(), last = null;
-  const close = (some, y) => { for (const [x, from] of some) parts.push(`M${across(x)} ${down(from)}V${down(y)}`); };
-  const numbers = [...new Set(rows.map(([y]) => y))].sort((a, b) => a - b);
-  for (const y of numbers) {
-    const now = new Map();
-    if (last !== null && last !== y - 1) {
-      close(open, last + 1);
-      open = new Map();
-    }
-    for (const [row, from, to] of rows) {
-      if (row !== y) continue;
-      for (const x of [from, to]) now.set(x, open.has(x) ? open.get(x) : y);
-      for (let x = from; x < to; x++) {
-        flip(y, x);
-        flip(y + 1, x);
-      }
-    }
-    close([...open].filter(([x]) => !now.has(x)), y);
-    open = now;
-    last = y;
-  }
-  if (last !== null) close(open, last + 1);
-  for (const [line, some] of sides) {
-    const all = [...some].sort((a, b) => a - b);
-    all.forEach((x, i) => {
-      if (all[i - 1] === x - 1) return;
-      let end = i;
-      while (all[end + 1] === all[end] + 1) end++;
-      parts.push(`M${across(x)} ${down(line)}H${across(all[end] + 1)}`);
-    });
-  }
-  return parts.join("");
-};
-
 // The volumes of the series of a panel: `$` finds an element of it by its name,
 // `shown` gives the image on the screen, if any, and `name` its name if it is the
-// one that is wanted; `planes` has where the images are; `visit` goes to a pixel of
-// them; and `added` is told of a volume that is new.
+// one that is wanted; `planes` has where the images are; `visit` goes to a place of
+// the patient; and `added` is told of a volume that is new.
 window.petVolumes = function (viewer) {
   "use strict";
   const { $, shown, name, store, planes, visit, added } = viewer;
+  const { spot, height, parts } = window.planeMath;
   const stage = $("stage"), canvas = $("picture"), series = $("series"), tags = $("tags");
   const list = $("volumes-list"), rule = $("rule"), from = $("from");
   const texts = list.dataset, lang = document.documentElement.lang;
@@ -161,7 +115,9 @@ window.petVolumes = function (viewer) {
   // One that is very small, with its first three figures: it is not nothing.
   const small = (value) => number(value, window.decimalsOf(value));
   const ml = (value) => (value < 10 ? small(value) : number(value, 1));
-  const has = () => store.of(series.value);
+  // The number of the series that is measured.
+  const pet = () => series.value.split("-")[0];
+  const has = () => store.of(pet());
 
   // What is known of a ball, in one line.
   function tell(ball) {
@@ -188,54 +144,78 @@ window.petVolumes = function (viewer) {
     return [across + ": " + what + ".", ...more].join(" ");
   }
 
+  // What a rule is in a list and its number, and what they are told to be.
+  function tellRule(which, least, { kind, part, suv: value }) {
+    which.value = kind;
+    least.hidden = kind === "all";
+    // Who is writing there has not finished.
+    if (document.activeElement !== least) least.value = kind === "part" ? part : value;
+  }
+  // `set` is given what the hand makes of the rule that `now` says.
+  function hearRule(which, least, now, set) {
+    which.addEventListener("change", () => set({ ...now(), kind: which.value }));
+    least.addEventListener("change", () => {
+      const kind = now().kind;
+      if (kind !== "all") set({ ...now(), [kind]: Number(least.value) });
+    });
+  }
+
+  // What is said of one ball, and what can be done with it.
+  function line() {
+    const item = document.createElement("li"), its = () => has()[[...list.children].indexOf(item)];
+    const [place, forget, go, which, least] = ["span", "button", "button", "select", "input"]
+      .map((tag) => document.createElement(tag));
+    for (const button of [forget, go]) button.setAttribute("type", "button");
+    forget.setAttribute("aria-label", texts.erase);
+    forget.setAttribute("title", texts.erase);
+    forget.textContent = "×";
+    forget.addEventListener("click", () => store.remove(its()));
+    go.textContent = texts.top;
+    go.addEventListener("click", () => {
+      const said = store.said(its());
+      if (said && said.top) visit(said.top);
+    });
+    // As the one for all, but for the one that says that each has its own.
+    which.replaceChildren(...[...rule.children].filter((one) => one.value).map((one) => one.cloneNode(true)));
+    window.giveBack(which);
+    for (const one of ["type", "step", "min", "aria-label"]) least.setAttribute(one, from.getAttribute(one));
+    // It has its own use for the keys.
+    least.classList.add("own");
+    hearRule(which, least, () => its().rule, (wanted) => store.change(its(), { rule: wanted }));
+    item.replaceChildren(place, forget, go, which, least);
+    return item;
+  }
+
   function tellAll(balls) {
     $("volumes").hidden = !balls.length;
     const items = [...list.children].slice(0, balls.length);
-    while (items.length < balls.length) {
-      const item = document.createElement("li");
-      const [forget, go] = ["button", "button"].map((tag) => document.createElement(tag));
-      for (const button of [forget, go]) button.setAttribute("type", "button");
-      forget.setAttribute("aria-label", texts.erase);
-      forget.setAttribute("title", texts.erase);
-      forget.textContent = "×";
-      const its = () => has()[[...list.children].indexOf(item)];
-      forget.addEventListener("click", () => store.remove(its()));
-      go.textContent = texts.top;
-      go.addEventListener("click", () => {
-        const said = store.said(its());
-        if (said && said.top) visit(said.top);
-      });
-      item.replaceChildren(document.createElement("span"), forget, go);
-      items.push(item);
-    }
+    while (items.length < balls.length) items.push(line());
     if (items.length !== list.children.length) list.replaceChildren(...items);
     balls.forEach((ball, i) => {
-      const text = tell(ball), [place, , go] = items[i].children, said = store.said(ball);
+      const text = tell(ball), [place, , go, which, least] = items[i].children, said = store.said(ball);
       if (place.textContent !== text) place.textContent = text;
       go.hidden = !(said && said.top);
+      which.setAttribute("aria-label", texts.own.replace("[name]", "V" + (i + 1)));
+      tellRule(which, least, ball.rule);
     });
-    const { kind, part, suv: least } = store.rule;
-    rule.value = kind;
-    from.hidden = kind === "all";
-    // Who is writing there has not finished.
-    if (document.activeElement !== from) from.value = kind === "part" ? part : least;
+    tellRule(rule, from, store.rule);
+    if (balls.some(store.differs)) {
+      rule.value = "";
+      from.hidden = true;
+    }
   }
 
   // Where a ball has its side in the image on the screen, in pixels: its middle, and
   // how far it is across and down. Null if it does not go through it, or while it
   // is not known where the image is.
   function sideOf(ball, image) {
-    const here = planes.at(name()), its = planes.at(ball.view + "/" + ball.at);
-    const oval = ([x, y], mm) => ({ x, y, across: mm / image.colMm, down: mm / image.rowMm });
-    if (name() === ball.view + "/" + ball.at) return oval(ball.spot, ball.radius);
-    if (!here || !its) return null;
-    const { spot, height, parts } = window.planeMath;
-    const middle = spot(its, ball.spot[0] / ball.size[0], ball.spot[1] / ball.size[1]);
-    const left = ball.radius ** 2 - height(here, middle) ** 2;
+    const here = planes.at(name());
+    if (!here) return null;
+    const left = ball.radius ** 2 - height(here, ball.center) ** 2;
     // What only touches it is lost in the sums.
     if (left < -1e-6 * ball.radius ** 2) return null;
-    const [u, v] = parts(here, middle);
-    return oval([u * image.width, v * image.height], Math.sqrt(Math.max(0, left)));
+    const [u, v] = parts(here, ball.center), mm = Math.sqrt(Math.max(0, left));
+    return { x: u * image.width, y: v * image.height, across: mm / image.colMm, down: mm / image.rowMm };
   }
 
   function put(id, paths) {
@@ -244,8 +224,9 @@ window.petVolumes = function (viewer) {
   }
 
   // The balls in the image on the screen, what is counted of them there, and the
-  // number of each one.
-  function outline(balls) {
+  // number of each one. With `handles`, also where their middles can be taken hold
+  // of. The one that the hand has is drawn with it.
+  function outline(balls, { held, handles }) {
     const image = shown(), here = image && name();
     const paths = [], sides = [], marks = [];
     const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
@@ -254,6 +235,7 @@ window.petVolumes = function (viewer) {
       const across = (x) => box.left - around.left + x / image.width * box.width;
       const down = (y) => box.top - around.top + y / image.height * box.height;
       balls.forEach((ball, i) => {
+        if (ball === held) return;
         const said = store.said(ball), drawn = said && said.drawn && said.drawn[view.slice(view.split("-")[0].length)];
         const rows = drawn && drawn[at], side = sideOf(ball, image);
         if (rows) paths.push(window.outlineOf(rows, across, down));
@@ -262,6 +244,7 @@ window.petVolumes = function (viewer) {
           const [x, y] = [across(side.x), down(side.y)];
           const [wide, high] = [across(side.x + side.across) - x, down(side.y + side.down) - y];
           sides.push(window.ovalOf(x, y, wide, high));
+          if (handles && wide > 12) sides.push(...[-3, 3].map((far) => `M${x} ${y}H${x + far}M${x} ${y}V${y + far}`));
           // Up and to the right of it.
           corner = [x + wide * Math.SQRT1_2, y - high * Math.SQRT1_2];
         } else if (rows) {
@@ -281,13 +264,8 @@ window.petVolumes = function (viewer) {
     }));
   }
 
-  function choose() {
-    const value = Number(from.value), kind = rule.value;
-    store.rule = { ...store.rule, kind, ...(kind === "part" && { part: value }), ...(kind === "suv" && { suv: value }) };
-  }
-  rule.addEventListener("change", () => { store.rule = { ...store.rule, kind: rule.value }; });
-  from.addEventListener("change", choose);
-  $("erase-volumes").addEventListener("click", () => store.erase(series.value));
+  hearRule(rule, from, () => store.rule, (wanted) => { store.rule = wanted; });
+  $("erase-volumes").addEventListener("click", () => store.erase(pet()));
 
   return {
     // Whether there may be volumes in the series that is chosen, and in the image
@@ -298,18 +276,62 @@ window.petVolumes = function (viewer) {
       const isCut = /-(sag|cor|tra)$/.test(series.value);
       return Boolean(image) && image.unit === "SUVbw" && image.measurable && image.areas && ("planes" in option.dataset || isCut);
     },
+    // Whether it is known where that image is: until then nothing can be drawn.
+    get ready() { return Boolean(planes.at(name())); },
     get some() { return has().length > 0; },
-    draw() {
+    draw(how) {
       const balls = has();
+      // So as to know it when it is wanted.
+      if (this.offered) planes.of(series.value);
       tellAll(balls);
-      outline(balls);
+      outline(balls, how);
     },
     // From its middle to a point of its side, in pixels of the image.
-    add([x1, y1, x2, y2], { width, height, rowMm, colMm }) {
-      const [view, at] = name().split("/"), radius = Math.hypot((x2 - x1) * colMm, (y2 - y1) * rowMm);
-      const ball = { view, at: Number(at), spot: [x1, y1], size: [width, height], radius };
+    add([x1, y1, x2, y2], { width, height: high, rowMm, colMm }) {
+      const center = spot(planes.at(name()), x1 / width, y1 / high);
+      const ball = { series: pet(), center, radius: Math.hypot((x2 - x1) * colMm, (y2 - y1) * rowMm), rule: store.rule };
       added(ball);
       store.add(ball);
     },
+    // What there is to take hold of at a point of the image, no further away than
+    // this in the screen: the middle of a ball, to move it, or its side, to have it
+    // larger or smaller. Of several, the nearest one.
+    grab(from, reach) {
+      const image = shown(), box = canvas.getBoundingClientRect();
+      const far = ([x, y], side) => Math.hypot((x - side.x) / image.width * box.width, (y - side.y) / image.height * box.height);
+      let best = null;
+      for (const ball of has()) {
+        const side = sideOf(ball, image);
+        if (!side) continue;
+        const away = far(from, side), radius = side.across / image.width * box.width;
+        // Of a small one, the middle is not all of it.
+        const ways = [["move", away, Math.min(reach, radius / 2)], ["size", Math.abs(away - radius), reach]];
+        for (const [how, mine, most] of ways) {
+          if (mine <= most && (!best || mine <= best.mine)) best = { ball, how, mine, side, from };
+        }
+      }
+      return best;
+    },
+    // Where that ball goes with the hand here: how it is drawn, its radius in mm, and
+    // what changes of it.
+    pull({ ball, how, side, from }, [x, y]) {
+      const { width, height: high, colMm, rowMm } = shown();
+      if (how === "move") {
+        const plane = planes.at(name()), by = [x - from[0], y - from[1]];
+        const [here, there] = [spot(plane, 0, 0), spot(plane, by[0] / width, by[1] / high)];
+        const middle = [side.x + by[0], side.y + by[1]];
+        const center = ball.center.map((one, i) => one + there[i] - here[i]);
+        return { ends: [...middle, middle[0] + side.across, middle[1]], mm: ball.radius, next: { center } };
+      }
+      const far = (at) => Math.hypot((at[0] - side.x) * colMm, (at[1] - side.y) * rowMm);
+      const before = side.across * colMm, now = far([x, y]);
+      // By as much as the hand has gone out, and never to nothing.
+      const mm = Math.max(colMm / 2, before + now - far(from)), part = now > 0 ? mm / now : 0;
+      const end = part ? [side.x + (x - side.x) * part, side.y + (y - side.y) * part] : [side.x + mm / colMm, side.y];
+      // This image may not go through its middle.
+      const radius = Math.sqrt(Math.max(0, ball.radius ** 2 - before ** 2) + mm ** 2);
+      return { ends: [side.x, side.y, ...end], mm: radius, next: { radius } };
+    },
+    change: store.change,
   };
 };

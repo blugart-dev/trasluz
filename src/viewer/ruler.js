@@ -25,6 +25,12 @@ window.imageRuler = function (viewer) {
   let outside = false;      // whether the last try began or went where there is no scale
   let fingertip = false;    // whether a finger covers what it points at
 
+  // How near the hand has to be to take hold of a ball, in the screen.
+  const reach = (event) => (event.pointerType === "touch" ? 22 : 7);
+  // What it would take there, or null.
+  const held = (event) => (tool === "volume" && shown() && !whyNot(tool) && volumes.ready
+    ? volumes.grab(point(event), reach(event)) : null);
+
   const isArea = (kind) => kind === "ellipse" || kind === "rectangle";
   const has = () => (shown() && name() ? measures.of(name()) : []);
 
@@ -216,8 +222,9 @@ window.imageRuler = function (viewer) {
     drawAll(shapes.filter(({ one, says }) => says || one === drawing));
     tellAll(shapes);
     $("volume").hidden = !volumes.offered && tool !== "volume";
-    // Nothing of them changes while the hand draws.
-    if (!drawing) volumes.draw();
+    // Nothing of the rest changes while the hand draws.
+    if (!drawing || drawing.held) volumes.draw({ held: drawing && drawing.held.ball, handles: tool === "volume" });
+    if (tool !== "volume") stage.classList.remove("moves", "sizes");
   }
 
   // What was half done is not wanted any more.
@@ -263,6 +270,9 @@ window.imageRuler = function (viewer) {
     stage.addEventListener(type, (event) => {
       pointer = { x: event.clientX, y: event.clientY };
       tell();
+      if (drawing) return;
+      const its = held(event);
+      for (const [name, how] of [["moves", "move"], ["sizes", "size"]]) stage.classList.toggle(name, Boolean(its) && its.how === how);
     });
   }
   stage.addEventListener("pointerleave", () => {
@@ -287,6 +297,13 @@ window.imageRuler = function (viewer) {
     hold(event) {
       if (!shown() || whyNot(tool)) return null;
       const start = point(event);
+      if (tool === "volume" && !volumes.ready) return null;
+      const its = held(event);
+      if (its) {
+        outside = false;
+        fingertip = event.pointerType === "touch";
+        return { what: "measure", its, x: event.clientX, y: event.clientY, moved: false };
+      }
       let scale = scaleAt(start, tool);
       // The two lines of an angle are in the same place of the body.
       if (scale && first && !alike(scale.mm, scaleAt(first.ends, "angle").mm)) scale = null;
@@ -299,6 +316,11 @@ window.imageRuler = function (viewer) {
       // A click measures nothing.
       from.moved = from.moved || Math.hypot(event.clientX - from.x, event.clientY - from.y) >= 3;
       if (!from.moved) return;
+      if (from.its) {
+        drawing = { kind: tool, held: from.its, ...volumes.pull(from.its, point(event)) };
+        draw();
+        return;
+      }
       // It goes where the hand does. A shorter one would have a number that nobody
       // asked for.
       const ends = [...from.start, ...point(event)];
@@ -312,6 +334,10 @@ window.imageRuler = function (viewer) {
       const one = drawing;
       drawing = null;
       if (!one || one.lost) return;
+      if (one.held) {
+        volumes.change(one.held.ball, one.next);
+        return;
+      }
       if (tool === "angle" && !one.other) {
         first = one;
       } else {

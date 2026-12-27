@@ -41,6 +41,36 @@ export const close = (got, expected, what) => assert(Math.abs(got - expected) < 
 export const said = (value, digits) => value.toLocaleString("es", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 export const asked = (page) => page.requests.filter((route) => route.startsWith("v/"));
 
+// Where the images of a series are, or those of one of its cuts: a corner of each
+// one, how far its rows go and how far its columns, in mm of the patient.
+export const places = async (page, series) => JSON.parse(new TextDecoder().decode(await (await page.fetch("p/" + series)).arrayBuffer()));
+const dot = (a, b) => a.reduce((sum, one, i) => sum + one * b[i], 0);
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// That of a point of an image, in pixels of it.
+export const placeOf = (plane, image, x, y) =>
+  [0, 1, 2].map((i) => plane[i] + x / image.width * plane[3 + i] + y / image.height * plane[6 + i]);
+// And the other way: which image a place is in, and its row and column there.
+export function pixelOf(planes, image, place) {
+  const far = planes.map((plane) => {
+    const normal = cross(plane.slice(3, 6), plane.slice(6, 9));
+    return Math.abs(dot(normal, place.map((one, i) => one - plane[i])) / Math.hypot(...normal));
+  });
+  const at = far.indexOf(Math.min(...far)), plane = planes[at], way = place.map((one, i) => one - plane[i]);
+  const [x, y] = [plane.slice(3, 6), plane.slice(6, 9)].map((side) => dot(way, side) / dot(side, side));
+  return [at, Math.floor(y * image.height), Math.floor(x * image.width)];
+}
+// The ball that an address asks for.
+export function ballOf(route) {
+  const [, series, x, y, z, radius, rule] = route.split("/");
+  return { series, center: [x, y, z].map(Number), radius: Number(radius), rule };
+}
+export function sameBall(got, series, center, radius, what) {
+  assert.equal(got.series, series, what);
+  for (const [one, other] of [...got.center.map((one, i) => [one, center[i]]), [got.radius, radius]]) {
+    assert(Math.abs(one - other) < 0.002, `${what}: ${JSON.stringify(got)} and not ${center} ${radius}`);
+  }
+}
+
 // What the program says of the last ball that was asked for.
 export async function known(page) {
   const answer = await page.fetch(asked(page).at(-1));

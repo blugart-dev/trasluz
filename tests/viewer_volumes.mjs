@@ -4,7 +4,9 @@
 // program: here, that the page asks for the right ball and says what it is told.
 import assert from "node:assert";
 import { run, STAGE } from "./browser/browser.mjs";
-import { asked, ball, close, known, listed, open, outline, said, sides, tags, to } from "./browser/volumes.mjs";
+import {
+  asked, ball, ballOf, close, known, listed, open, outline, pixelOf, placeOf, places, said, sameBall, sides, tags, to,
+} from "./browser/volumes.mjs";
 
 // Where a ball has its side in an image this far from its middle, in mm.
 function sideIs(found, [x, y], radius, far, image, what) {
@@ -19,7 +21,6 @@ function sideIs(found, [x, y], radius, far, image, what) {
   }
   return true;
 }
-const places = async (page, series) => JSON.parse(new TextDecoder().decode(await (await page.fetch("p/" + series)).arrayBuffer()));
 const goes = (page, i = 0) => page.$("volumes-list").children[i].children[2];
 // The value of a pixel of an image: its row and its column.
 const valueAt = (image, y, x) => image.raw[y * image.width + x] * image.slope + image.intercept;
@@ -81,10 +82,10 @@ const checks = {
     assert.deepEqual(page.readings, []);
     assert.equal(listed(page)[0], `Esfera de ${said(2 * radius, 1)} mm de diámetro: calculando…`);
     await page.settle();
-    const [, view, at, x, y, mm, rule] = asked(page)[0].split("/");
-    assert.deepEqual([view, Number(at), rule], [page.series.value, page.at, "41.000p"]);
-    for (const [got, expected] of [[x, 10.5], [y, 9.5], [mm, radius]]) assert(Math.abs(got - expected) < 0.002, got);
-    const its = await known(page);
+    const its = await known(page), wanted = ballOf(asked(page)[0]);
+    const center = placeOf((await places(page, page.series.value))[page.at], page.size, 10.5, 9.5);
+    sameBall(wanted, page.series.value, center, radius, "asked");
+    assert.equal(wanted.rule, "41.000p");
     const text = listed(page)[0];
     for (const part of [`SUVmax ${said(its.max, 2)} · SUVmean ${said(its.mean, 2)} · SUVpeak ${said(its.peak, 2)} · MTV `,
       `TLG ${said(its.mean * its.ml, its.mean * its.ml < 10 ? 2 : 1)} g`, `vóxeles: ${its.count}.`, `Se cuenta desde SUV ${said(its.from, 2)}.`]) {
@@ -123,18 +124,21 @@ const checks = {
     page.click("planes");
     await page.settle();
     const { second, third } = page;
-    const size = await page.image(`i/${second.series.value}/${parseInt(second.$("where").textContent) - 1}`);
+    const image = parseInt(second.$("where").textContent) - 1;
+    const size = await page.image(`i/${second.series.value}/${image}`);
     await ball(page, [10.5, 9.5, 14.5, 9.5]);
     for (const panel of [page, second, third]) {
       assert.deepEqual(listed(panel), listed(page));
       assert.equal(panel.$("volume").attributes["aria-pressed"], "true");
     }
-    // And one that is drawn in a cut.
+    // And one that is drawn in a cut, wherever the cross has taken it.
+    size.at = parseInt(second.$("where").textContent) - 1;
     second.stage.fire("pointerdown", second.over([10.5 / size.width, 8.5 / size.height]));
     second.stage.fire("pointermove", second.over([12.5 / size.width, 8.5 / size.height]));
     second.stage.fire("pointerup", second.over([12.5 / size.width, 8.5 / size.height]));
     await page.settle();
-    assert(asked(page).at(-1).startsWith(`v/${second.series.value}/`), asked(page).at(-1));
+    const plane = (await places(page, second.series.value))[Number(size.at)];
+    sameBall(ballOf(asked(page).at(-1)), page.series.value, placeOf(plane, size, 10.5, 8.5), 2 * size.col, "from a cut");
     for (const panel of [page, second, third]) assert.equal(listed(panel).length, 2);
   },
 
@@ -215,10 +219,11 @@ const checks = {
     const index = (panel) => parseInt(panel.$("where").textContent) - 1;
     const there = async (its, what) => {
       for (const panel of panels) {
-        const view = panel.series.value, [at, y, x] = its.top[view.slice(1)];
+        const view = panel.series.value, image = await page.image(`i/${view}/${index(panel)}`);
+        const [at, y, x] = pixelOf(await places(page, view), image, its.top);
         assert.equal(index(panel), at, `${what}, ${view}`);
         // The cross is in the middle of that pixel, and it has that value.
-        const image = await page.image(`i/${view}/${at}`), pixel = panel.under(cross(panel));
+        const pixel = panel.under(cross(panel));
         close(pixel[0] * image.width, x + 0.5, what);
         close(pixel[1] * image.height, y + 0.5, what);
         assert(Math.abs(valueAt(image, y, x) - its.max) < 1e-3 * its.max, `${what}, ${view}: ${its.max}`);
@@ -256,13 +261,14 @@ const checks = {
   async "in one plane a button goes to it"() {
     const page = await open("Cuerpo");
     await ball(page, [7.5, 7.5, 11.5, 7.5]);
-    const start = page.at, { top } = await known(page);
+    const start = page.at, planes = await places(page, page.series.value);
+    const [slice, row, col] = pixelOf(planes, page.size, (await known(page)).top);
     // Who is looking at a slice is not taken away from it.
-    assert.notEqual(top[""][0], start);
+    assert.notEqual(slice, start);
     assert.deepEqual([goes(page).hidden, goes(page).textContent], [false, "Ir a su máximo"]);
     goes(page).fire("click");
     await page.settle();
-    assert.equal(page.at, top[""][0]);
+    assert.equal(page.at, slice);
     // From the whole body at once, to that slice.
     page.click("overall");
     await page.settle();
@@ -270,13 +276,13 @@ const checks = {
     assert.deepEqual([sides(page, page.size), tags(page)], [[], []]);
     goes(page).fire("click");
     await page.settle();
-    assert.deepEqual([page.series.value.endsWith("-all"), page.at], [false, top[""][0]]);
+    assert.deepEqual([page.series.value.endsWith("-all"), page.at], [false, slice]);
     // Enlarged, it is brought to the middle, as far as there is image.
     for (let i = 0; i < 5; i++) page.key("+");
     page.key("Home");
     goes(page).fire("click");
     await page.settle();
-    const spot = page.over([(top[""][2] + 0.5) / page.size.width, (top[""][1] + 0.5) / page.size.height]);
+    const spot = page.over([(col + 0.5) / page.size.width, (row + 0.5) / page.size.height]);
     assert(spot.clientX > STAGE.left && spot.clientX < STAGE.left + STAGE.width, "across");
     assert(spot.clientY > STAGE.top && spot.clientY < STAGE.top + STAGE.height, "down");
     // Without a highest value there is nowhere to go.
@@ -338,7 +344,7 @@ const checks = {
   async "they are kept in the tab and taken away"() {
     const tab = new Map(), page = await open("Cuerpo", tab);
     await ball(page, [10.5, 9.5, 14.5, 9.5]);
-    await ball(page, [10.5, 9.5, 12.5, 9.5]);
+    await ball(page, [16.5, 11.5, 18.5, 11.5]);
     assert.deepEqual(tags(page), ["V1", "V2"]);
     const again = await open("Cuerpo", tab);
     assert.deepEqual(listed(again), listed(page));
@@ -348,16 +354,18 @@ const checks = {
     again.$("volumes-list").children[0].children[1].fire("click");
     await again.settle();
     assert.deepEqual([listed(again), tags(again)], [[second], ["V1"]]);
+    const [name, kept] = [...tab].find(([one]) => one.startsWith("volumes"));
+    assert.deepEqual(listed(await open("Cuerpo", new Map([[name, kept]]))), [second]);
     again.click("erase-volumes");
     assert.deepEqual([listed(again), again.$("volumes").hidden], [[], true]);
-    const [name, kept] = [...tab].find(([one]) => one.startsWith("volumes"));
     for (const wrong of ["nonsense", "null", "7", '{"balls":3}', '{"balls":[null,{"view":"1"}],"rule":{"kind":"x"}}',
-      '{"balls":[{"view":"1/../close","at":0,"spot":[1,1],"radius":3}]}', '{"balls":[{"view":"1","at":0,"spot":["1",1],"radius":3}]}']) {
+      ...['"series":"1/../close"', '"center":["1",1,1]', '"center":[1,1]', '"radius":0', '"rule":{"kind":"part"}', '"rule":null'].map((one) =>
+        kept.replace(new RegExp(one.split(":")[0] + ':(".*?"|\\[.*?\\]|\\{.*?\\}|[\\d.]+)'), one))]) {
+      assert.notEqual(wrong, kept);
       const other = await open("Cuerpo", new Map([[name, wrong]]));
       assert.deepEqual(listed(other), [], wrong);
       assert.equal(other.$("from").value, "41", wrong);
     }
-    assert(kept);
   },
 
   async "only of a PET with SUV and with its slices in order"() {

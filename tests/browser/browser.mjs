@@ -64,7 +64,7 @@ class Element {
     return event;
   }
   matches(list) {
-    return list.split(/,\s*/).some((one) => one === "#" + this.attributes.id || one === this.tag);
+    return list.split(/,\s*/).some((one) => one === "#" + this.attributes.id || one === this.tag || this.classList.has(one.slice(1)));
   }
   closest(list) { return this.matches(list) ? this : null; }
   setPointerCapture() {}

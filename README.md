@@ -178,8 +178,14 @@ medical device, and the images it shows are not enough for a diagnosis.**
   it crosses, whatever is counted. A solid green one goes around what is counted of it: all
   the ball, or what reaches a part of its highest SUV (41 % unless another one is written)
   or an SUV.
-  - In three planes the cross goes to its SUVmax by itself after drawing it, unless another
-    thing is done before the numbers come. In one plane the slice stays, as somebody is
+  - With the tool on, dragging the middle of a ball moves it along the image, and dragging
+    its side makes it larger or smaller, in any slice or plane that it crosses. To begin
+    another one there, begin it a little further away and move it.
+  - **Count in all** is for all of them, to compare them, and for the next ones. Each one may
+    then have its own threshold next to its numbers, and the first list says that they are
+    not alike.
+  - In three planes the cross goes to its SUVmax by itself after drawing it (not after moving
+    it), unless another thing is done before the numbers come. In one plane the slice stays, as somebody is
     looking at it. A button of each ball goes to its highest value at any time.
   - **Volume** (ml): of the voxels that are counted, whole, if their middle is in the ball.
     With a threshold it is the **MTV**. Voxels that reach it and are apart from the rest
@@ -1075,10 +1081,10 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   nor curved, nor thick. A PET goes over a CT only where the scanner says, and is never
   moved by hand nor by content. Two series side by side are never aligned by their
   content, so those of two dates are only paired by hand, and nobody turns one to
-  fit the other. Measurements cannot be moved, and are lost when the tab is closed, except in the
-  pictures that were saved; those are of one image each. The volumes of a PET are balls, with
-  one threshold for all: they cannot be moved, painted by hand nor exported, are not
-  drawn on a PET over a CT, and are not in the MCP server. SUV by body weight only: no
+  fit the other. Distances, angles and areas cannot be moved, and all measurements are lost when the tab is closed, except in the
+  pictures that were saved; those are of one image each. The volumes of a PET are balls with
+  a threshold: they cannot be painted by hand nor exported, are not drawn on a PET over a
+  CT, and are not in the MCP server. SUV by body weight only: no
   SUL, and no threshold from the liver. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,

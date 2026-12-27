@@ -160,6 +160,9 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #stage.zoomed { cursor: grab; }
 #stage.panning { cursor: grabbing; }
 #stage.measuring { cursor: crosshair; }
+/* Over a volume that the hand can take hold of. */
+#stage.moves { cursor: move; }
+#stage.sizes { cursor: ew-resize; }
 #stage.still:not(.zoomed) { cursor: default; }
 #picture { position: absolute; }
 #picture.absent { visibility: hidden; }
@@ -266,11 +269,13 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 :is(#measures, #volumes) ol { list-style: none; margin: 0 0 6px; padding: 0; counter-reset: one; }
 :is(#measures, #volumes) li { display: flex; gap: 8px; align-items: center; margin: 2px 0; counter-increment: one; }
 :is(#measures, #volumes) li::before { content: counter(one); min-width: 1.2em; color: var(--muted); }
-/* What each one says takes some lines: its button goes below. */
-#volumes li { display: grid; grid-template-columns: auto 1fr auto; }
-#volumes li button:last-child { grid-area: 2 / 2; justify-self: start; }
+/* What each one says takes some lines: what can be done with it goes below. */
+#volumes li { flex-wrap: wrap; margin-bottom: 8px; }
+#volumes li span { flex: 1 1 calc(100% - 7em); }
+#volumes li select { flex: 1 1 10em; }
+#volumes li input { flex: 0 1 6em; min-width: 0; }
 #volumes li::before { content: "V" counter(one); color: #7dffa0; }
-:is(#measures, #volumes) li span { flex: 1; }
+#measures li span { flex: 1; }
 :is(#measures, #volumes) li button { min-height: 32px; padding: 0 10px; line-height: 1; }
 /* Takes no room, so that the image and what is used with it fill the window
    and this begins below. */

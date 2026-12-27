@@ -338,6 +338,7 @@ fn volumes(lang: Language) -> String {
         ("waiting", texts.volume_waiting),
         ("lost", texts.volume_lost),
         ("top", texts.volume_top),
+        ("own", texts.volume_rule_own),
         ("erase", texts.erase),
     ]
     .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))
@@ -351,10 +352,11 @@ fn volumes(lang: Language) -> String {
     .concat();
     format!(
         "<div id=\"volumes\" hidden><ol id=\"volumes-list\" aria-live=\"polite\"{sayings}></ol>
-<div class=\"pair\"><label for=\"rule\">{rule}</label><select id=\"rule\">{rules}</select><input type=\"number\" id=\"from\" step=\"any\" min=\"0\" aria-label=\"{from}\"></div>
+<div class=\"pair\"><label for=\"rule\">{rule}</label><select id=\"rule\"><option value=\"\" hidden>{mixed}</option>{rules}</select><input type=\"number\" id=\"from\" step=\"any\" min=\"0\" aria-label=\"{from}\"></div>
 {erase}
 <p id=\"about-volumes\">{about}</p></div>",
         rule = esc(texts.volume_rule),
+        mixed = esc(texts.volume_rule_mixed),
         from = esc(texts.volume_from),
         erase = button("erase-volumes", texts.erase_all),
         about = esc(texts.about_volume),

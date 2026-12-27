@@ -23,7 +23,7 @@ window.panelHands = function (viewer) {
   // --- The keys. ---
 
   // What has its own use for the keys, and what may not fit where it is.
-  const own = ["select", ...["brightness", "contrast", "width", "level", "strength", "most", "named", "from"].map((id) => "#" + id + suffix)].join(", ");
+  const own = ["select", ".own", ...["brightness", "contrast", "width", "level", "strength", "most", "named", "from"].map((id) => "#" + id + suffix)].join(", ");
   const texts = ["#verdict", "#notices", "#notes" + suffix, "#more" + suffix].join(", ");
 
   function press(event) {

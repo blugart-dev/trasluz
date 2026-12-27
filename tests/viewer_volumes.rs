@@ -92,17 +92,32 @@ impl Pet {
         serde_json::from_slice(&answer.body).unwrap()
     }
 
+    /// A ball with its middle in a slice, a row and a column.
+    fn ball(&self, at: [f64; 3], radius: f64, rule: &str) -> Value {
+        let [x, y, z] = place(at);
+        self.ask(&format!("v/1/{x:.6}/{y:.6}/{z:.6}/{radius}/{rule}"))
+    }
+
     /// The number in the list of the images of each slice: the first may be that
     /// of either end.
     fn image(&self, slice: usize) -> usize {
         let places = self.open.get("p/1").body;
         let places: Vec<Vec<Value>> = serde_json::from_slice(&places).unwrap();
-        let mm = 100.0 + MM[0] * slice as f64;
+        let mm = place([slice as f64, 0.0, 0.0])[2];
         places
             .iter()
             .position(|place| (place[2].as_f64().unwrap() - mm).abs() < 1e-3)
             .unwrap()
     }
+}
+
+/// Where a slice, a row and a column are in the patient.
+fn place([slice, row, col]: [f64; 3]) -> [f64; 3] {
+    [
+        -40.0 + MM[2] * col,
+        -35.0 + MM[1] * row,
+        100.0 + MM[0] * slice,
+    ]
 }
 
 /// Every voxel, in the order of `stored`.
@@ -149,7 +164,6 @@ fn mean_around(pet: &Pet, at: [usize; 3]) -> f64 {
 #[test]
 fn a_ball_has_what_is_inside_of_it() {
     let pet = Pet::new(|_, _| {});
-    let image = pet.image(7);
     // A row and a column, not at the middle of any voxel.
     let (row, col) = (9.31, 10.77);
     let mut peaks = 0;
@@ -163,12 +177,7 @@ fn a_ball_has_what_is_inside_of_it() {
         (2.2, "all"),
     ] {
         let what = format!("{radius} mm, {rule}");
-        // The first pixel begins half a voxel before its middle.
-        let said = pet.ask(&format!(
-            "v/1/{image}/{}/{}/{radius}/{rule}",
-            col + 0.5,
-            row + 0.5
-        ));
+        let said = pet.ball([7.0, row, col], radius, rule);
         let ball: Vec<_> = all()
             .filter(|voxel| distance([7.0, row, col], *voxel) <= radius)
             .collect();
@@ -193,18 +202,18 @@ fn a_ball_has_what_is_inside_of_it() {
             &what,
         );
         near(&said["max"], most(&counted), 1e-6, &what);
-        // Where that one is, in the slices and in the cuts.
-        let top = |view: &str| -> [usize; 3] {
-            std::array::from_fn(|i| said["top"][view][i].as_u64().unwrap() as usize)
-        };
+        // Where that one is.
         let highest = counted
             .iter()
             .max_by(|a, b| pet.suv(**a).total_cmp(&pet.suv(**b)))
             .unwrap();
-        let &[slice, y, x] = highest;
-        assert_eq!(top(""), [pet.image(slice), y, x], "{what}");
-        assert_eq!(top("-cor"), [y, SLICES - 1 - slice, x], "{what}");
-        assert_eq!(top("-sag"), [x, SLICES - 1 - slice, y], "{what}");
+        for (axis, mm) in place(highest.map(|one| one as f64)).into_iter().enumerate() {
+            let got = said["top"][axis].as_f64().unwrap();
+            assert!((got - mm).abs() < 1e-3, "{what}: {got} and not {mm}");
+        }
+        for (got, mm) in [(&said["pixel"][0], MM[2]), (&said["pixel"][1], MM[1])] {
+            near(got, mm, 1e-9, &what);
+        }
         let sum: f64 = counted.iter().map(|one| pet.suv(*one)).sum();
         near(&said["mean"], sum / count, 1e-6, &what);
         match from {
@@ -272,49 +281,33 @@ fn a_ball_has_what_is_inside_of_it() {
 #[test]
 fn what_is_apart_is_told() {
     let pet = Pet::new(|_, _| {});
-    let image = pet.image(7);
-    let pieces = |rule: &str| pet.ask(&format!("v/1/{image}/12.5/9.5/24/{rule}"))["pieces"].clone();
+    let pieces = |rule: &str| pet.ball([7.0, 9.0, 12.0], 24.0, rule)["pieces"].clone();
     assert_eq!(pieces("all"), 1);
     assert_eq!(pieces("0.5"), 1);
     assert_eq!(pieces("45p"), 2);
 }
 
-/// The same ball, drawn in a slice and in a cut.
-#[test]
-fn it_is_the_same_from_any_side() {
-    let pet = Pet::new(|_, _| {});
-    // The middle of the voxel [7, 9, 10].
-    let slice = pet.ask(&format!("v/1/{}/10.5/9.5/15/41p", pet.image(7)));
-    let front = pet.ask(&format!("v/1-cor/9/10.5/{}/15/41p", SLICES as f64 - 7.5));
-    let side = pet.ask(&format!("v/1-sag/10/9.5/{}/15/41p", SLICES as f64 - 7.5));
-    assert_eq!(slice, front);
-    assert_eq!(slice, side);
-}
-
 #[test]
 fn without_all_of_it_there_is_no_number() {
     let whole = Pet::new(|_, _| {});
-    let none = |pet: &Pet, route: String| {
-        let said = pet.ask(&route);
+    let none = |pet: &Pet, at: [f64; 3], radius: f64, rule: &str| {
+        let said = pet.ball(at, radius, rule);
         let none = said["none"].as_str().unwrap_or("").to_string();
         assert!(none.is_empty() || said.get("max").is_none(), "{said}");
         none
     };
-    let first = whole.image(0);
-    // Out by the last slice, by a side, and right to it.
-    assert_eq!(none(&whole, format!("v/1/{first}/10/9/5/all")), "outside");
-    assert_eq!(
-        none(&whole, format!("v/1/{}/1/9/5/all", whole.image(7))),
-        "outside"
-    );
-    assert_eq!(none(&whole, format!("v/1/{first}/10/9/1.6/all")), "empty");
-    let edge = whole.ask(&format!("v/1/{first}/10.5/9.5/1.6/all"));
+    // Out by the last slice, by a side, and altogether; and right to it.
+    for at in [[0.0, 8.5, 9.5], [7.0, 8.5, 0.5], [7.0, 90.0, 9.5]] {
+        assert_eq!(none(&whole, at, 5.0, "all"), "outside", "{at:?}");
+    }
+    assert_eq!(none(&whole, [0.0, 8.5, 9.5], 1.6, "all"), "empty");
+    let edge = whole.ball([0.0, 9.0, 10.0], 1.6, "all");
     assert_eq!(
         (&edge["count"], &edge["peak"]),
         (&Value::from(1), &Value::Null)
     );
     // Nothing gets there, and it says what it did not get to.
-    let said = whole.ask(&format!("v/1/{}/10.5/9.5/15/900", whole.image(7)));
+    let said = whole.ball([7.0, 9.0, 10.0], 15.0, "900");
     assert_eq!(
         (said["none"].as_str(), said["from"].as_f64()),
         (Some("empty"), Some(900.0))
@@ -325,15 +318,9 @@ fn without_all_of_it_there_is_no_number() {
             spec.series_uid.clear();
         }
     });
-    assert_eq!(
-        none(&gap, format!("v/1/{}/10.5/9.5/12/41p", gap.image(7))),
-        "missing"
-    );
-    let near = "10.5/9.5/6/all";
-    let (some, same) = (
-        gap.ask(&format!("v/1/{}/{near}", gap.image(7))),
-        whole.ask(&format!("v/1/{}/{near}", whole.image(7))),
-    );
+    let at = [7.0, 9.0, 10.0];
+    assert_eq!(none(&gap, at, 12.0, "41p"), "missing");
+    let [some, same] = [&gap, &whole].map(|pet| pet.ball(at, 6.0, "all"));
     assert_eq!(
         (&some["count"], &some["mean"]),
         (&same["count"], &same["mean"])
@@ -355,35 +342,37 @@ fn nothing_else_has_volumes() {
         dosed(spec, slice, &dose);
     });
     assert!(without.open.page().contains("data-nosuv"));
-    assert_eq!(without.open.get("v/1/7/10/9/5/all").status, 404);
+    assert_eq!(without.open.get("v/1/0/0/125/5/all").status, 404);
     let pet = Pet::new(|_, _| {});
-    assert_eq!(pet.open.get("v/1/7/10/9/5/all").status, 200);
+    assert_eq!(pet.open.get("v/1/0/-0.5/125/5/all").status, 200);
     for wrong in [
-        "v/1/7/10/9/5",
-        "v/1/7/10/9/5/all/",
-        "v/1/7/10/9/5/none",
-        "v/1/7/10/9/0/all",
-        "v/1/7/10/9/-5/all",
-        "v/1/7/10/9/1e9/all",
-        "v/1/7/10/9/99999/all",
-        "v/1/7/10/9/nan/all",
-        "v/1/7/23/9/5/all",
-        "v/1/7/10/21/5/all",
-        "v/1/16/10/9/5/all",
-        "v/1-all/0/10/9/5/all",
-        "v/1-tra/7/10/9/5/all",
-        "v/2/7/10/9/5/all",
-        "v/1/7/10/9/5/0p",
-        "v/1/7/10/9/5/101p",
+        "v/1/0/0/125/5",
+        "v/1/0/0/125/5/all/",
+        "v/1/0/0/125/5/none",
+        "v/1/0/0/125/0/all",
+        "v/1/0/0/125/-5/all",
+        "v/1/0/0/125/1e9/all",
+        "v/1/0/0/125/99999/all",
+        "v/1/0/0/125/nan/all",
+        "v/1/--1/0/125/5/all",
+        "v/1/+1/0/125/5/all",
+        "v/1/1e2/0/125/5/all",
+        "v/1/0//125/5/all",
+        "v/1-all/0/0/125/5/all",
+        "v/1-cor/0/0/125/5/all",
+        "v/2/0/0/125/5/all",
+        "v/01/0/0/125/5/all",
+        "v/1/0/0/125/5/0p",
+        "v/1/0/0/125/5/101p",
         "v/",
     ] {
         assert_eq!(pet.open.get(wrong).status, 404, "{wrong}");
     }
 }
 
-#[test]
-fn the_page_measures_them() {
-    let dir = TempDir::new("viewer-volumes-page");
+/// What the page is tried with: one that can be measured, and two that cannot.
+fn folder(name: &str) -> TempDir {
+    let dir = TempDir::new(name);
     let named = |spec: &mut ImageSpec, name: &str| {
         extra_text(spec, TAG_SERIES_DESCRIPTION, "LO", name);
     };
@@ -399,7 +388,23 @@ fn the_page_measures_them() {
         named(spec, "Desigual");
         spec.ipp[2] = 100.0 + (slice * slice) as f64;
     });
+    dir
+}
+
+#[test]
+fn the_page_measures_them() {
+    let dir = folder("viewer-volumes-page");
     run_page(Open::new(dir.path(), Language::Es), "viewer_volumes.mjs");
+}
+
+/// One that is drawn is moved, made larger and counted as it is wanted.
+#[test]
+fn the_page_changes_them() {
+    let dir = folder("viewer-volumes-hands");
+    run_page(
+        Open::new(dir.path(), Language::Es),
+        "viewer_volume_hands.mjs",
+    );
 }
 
 /// In a small one both lines are nearly in the same place.

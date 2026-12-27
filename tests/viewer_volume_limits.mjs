@@ -35,10 +35,12 @@ const checks = {
     const all = await known(page);
     assert(all.ml > 0.01 && all.ml < 0.1, all.ml);
     assert(listed(page)[0].includes(`volumen ${said(all.ml, 4)} ml`), listed(page)[0]);
+    // From its middle, the first one would be moved.
+    page.click("erase-volumes");
     await ball(page, [12, 12, 23, 12]);
     const large = await known(page);
     assert(large.ml > 0.1);
-    assert(listed(page)[1].includes(`volumen ${said(large.ml, 2)} ml`), listed(page)[1]);
+    assert(listed(page)[0].includes(`volumen ${said(large.ml, 2)} ml`), listed(page)[0]);
   },
 
   async "a threshold of nearly nothing is one"() {
@@ -80,7 +82,7 @@ const checks = {
     await set(page, "part", 41);
     assert(listed(page)[0].includes(why), listed(page)[0]);
     // Far from it there is nothing to say, not even of what is lost in a sum.
-    await ball(page, [5.5, 10.5, 7.4, 10.5]);
+    await ball(page, [4.5, 6.5, 6.4, 6.5]);
     const far = await known(page);
     assert(far.peak !== null && far.peak < far.max * (1 + 1e-9));
     assert(!listed(page)[1].includes(why), listed(page)[1]);

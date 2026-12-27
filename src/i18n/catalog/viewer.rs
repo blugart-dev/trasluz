@@ -82,8 +82,11 @@ pub(crate) struct ViewerTexts {
     pub(crate) volume: Text,
     pub(crate) how_to_volume: Text,
     pub(crate) no_volume: Text,
-    /// What is counted of each ball.
+    /// What is counted of all the balls and, for who does not see it, of one.
     pub(crate) volume_rule: Text,
+    pub(crate) volume_rule_own: Text,
+    /// That they are not all alike.
+    pub(crate) volume_rule_mixed: Text,
     pub(crate) volume_all: Text,
     pub(crate) volume_part: Text,
     pub(crate) volume_suv: Text,

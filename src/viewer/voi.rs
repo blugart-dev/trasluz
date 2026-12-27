@@ -49,6 +49,14 @@ pub(super) fn decimal(text: &str) -> Option<f64> {
     (plain && text.len() <= 24 && number.is_finite()).then_some(number)
 }
 
+/// The same, that may have a `-` before.
+pub(super) fn signed(text: &str) -> Option<f64> {
+    match text.strip_prefix('-') {
+        Some(rest) => decimal(rest).map(|number| -number),
+        None => decimal(text),
+    }
+}
+
 impl Rule {
     /// `all`, `41p` or `2.5`: a percentage of the highest value, or an SUV.
     pub(super) fn named(name: &str) -> Option<Self> {
@@ -520,6 +528,14 @@ fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Found, Nothing> {
     })
 }
 
+/// Where the middle of a voxel is in the patient.
+fn place(grid: &Grid, point: [usize; 3]) -> [f64; 3] {
+    std::array::from_fn(|side| {
+        let along = |axis: usize| point[axis] as f64 * grid.mm[axis] * grid.directions[axis][side];
+        grid.origin[side] + along(0) + along(1) + along(2)
+    })
+}
+
 impl Nothing {
     fn told(self) -> Value {
         match self {
@@ -544,12 +560,13 @@ pub(super) fn answer(solid: &Solid, grid: &Grid, factor: f64, ball: Ball, rule: 
         Err(nothing) => return nothing.told().to_string().into_bytes(),
     };
     let region = &found.region;
-    let tops = views(solid, grid).map(|view| (view.name, json!((view.pixel)(region.top))));
     let mut said = json!({
         "count": region.count,
         "ml": found.ml,
         "max": region.max,
-        "top": Value::Object(tops.collect()),
+        // In mm of the patient, and the size of a pixel of the slices.
+        "top": place(grid, region.top),
+        "pixel": [grid.mm[0], grid.mm[1]],
         "mean": found.mean,
         "peak": found.peak,
         "from": region.from,
