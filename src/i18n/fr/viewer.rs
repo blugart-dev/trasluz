@@ -73,7 +73,7 @@ pub(super) const TEXTS: ViewerTexts = ViewerTexts {
     volume_counted: "Compté à partir de SUV [suv].",
     volume_pieces: "En parties séparées\u{a0}: [count].",
     volume_goes_on: "Il atteint le bord de la sphère et peut continuer au-dehors\u{a0}: le volume pourrait être plus grand.",
-    volume_no_peak: "Il n'y a pas de SUVpeak\u{a0}: sa sphère sortirait des images.",
+    volume_no_peak: "Il n'y a pas de SUVpeak\u{a0}: sa sphère sortirait des images, ou il y a trop de voxels.",
     volume_outside: "elle sort des images. Dessinez-en une plus petite.",
     volume_missing: "une coupe manque à l'intérieur, donc aucun chiffre n'est donné.",
     volume_empty: "rien n'y atteint SUV [suv].",

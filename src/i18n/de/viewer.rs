@@ -73,7 +73,7 @@ pub(super) const TEXTS: ViewerTexts = ViewerTexts {
     volume_counted: "Gezählt ab SUV [suv].",
     volume_pieces: "In getrennten Teilen: [count].",
     volume_goes_on: "Es reicht bis an den Rand der Kugel und kann außerhalb weitergehen: Das Volumen könnte größer sein.",
-    volume_no_peak: "Es gibt keinen SUVpeak: Seine Kugel würde über die Bilder hinausgehen.",
+    volume_no_peak: "Es gibt keinen SUVpeak: Seine Kugel würde über die Bilder hinausgehen, oder es gibt zu viele Voxel.",
     volume_outside: "Sie geht über die Bilder hinaus. Bitte eine kleinere zeichnen.",
     volume_missing: "Darin fehlt eine Schicht, daher gibt es keine Zahlen.",
     volume_empty: "Nichts darin erreicht SUV [suv].",

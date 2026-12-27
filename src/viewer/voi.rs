@@ -20,6 +20,10 @@ const PEAK_VOLUME: f64 = 1000.0;
 /// In how many parts two of the sides of a voxel are split to know how much of it
 /// is inside that ball.
 const PARTS: usize = 40;
+/// The most values that are added up for a SUVpeak: some seconds. Those of a
+/// person, with the smallest voxels that a PET has, are far from it. The size of
+/// the voxels is what a file says, and it may say anything.
+const MOST_PEAK_SUMS: f64 = 1e9;
 /// The largest ball that is asked for, in mm: more than a person.
 const MOST_RADIUS: f64 = 1000.0;
 
@@ -304,10 +308,18 @@ fn pieces(points: &[[usize; 3]]) -> usize {
 
 /// How much of each voxel around another one is inside a ball of 1 ml with its
 /// middle in that one: along the rows, exactly, and by thin parts in the other
-/// two directions.
-fn peak_weights(mm: [f64; 3]) -> Vec<([isize; 3], f64)> {
+/// two directions. Nothing if there are so many voxels that it could not be done
+/// around all the `counted` ones.
+fn peak_weights(mm: [f64; 3], counted: usize) -> Option<Vec<([isize; 3], f64)>> {
     let radius = (PEAK_VOLUME * 3.0 / 4.0 / std::f64::consts::PI).cbrt();
-    let reach = mm.map(|mm| (radius / mm + 0.5).ceil() as isize);
+    let reach = mm.map(|mm| (radius / mm + 0.5).ceil());
+    let box_of_it: f64 = reach.iter().map(|reach| 2.0 * reach + 1.0).product();
+    // Each voxel of one of them takes as much as a sum for each of its parts.
+    let work = box_of_it * counted.max(PARTS * PARTS) as f64;
+    if work.is_nan() || work > MOST_PEAK_SUMS {
+        return None;
+    }
+    let reach = reach.map(|reach| reach as isize);
     // The squares of the distances to the middles of the parts of a voxel.
     let squares = |axis: usize, at: isize| -> [f64; PARTS] {
         std::array::from_fn(|part| {
@@ -339,14 +351,15 @@ fn peak_weights(mm: [f64; 3]) -> Vec<([isize; 3], f64)> {
             }
         }
     }
-    weights
+    Some(weights)
 }
 
 /// The highest mean of a ball of 1 ml with its middle in that of a counted
 /// voxel. What is around it is part of it, counted or not. Nothing if one of
-/// those balls goes out of the images: the highest could be that one.
+/// those balls goes out of the images: the highest could be that one. Nor if it
+/// would take too long.
 fn peak(uptake: &Uptake<'_>, points: &[[usize; 3]]) -> Option<f64> {
-    let weights = peak_weights(uptake.grid.mm);
+    let weights = peak_weights(uptake.grid.mm, points.len())?;
     let all: f64 = weights.iter().map(|(_, weight)| weight).sum();
     let mut most = f64::MIN;
     for &point in points {
@@ -457,7 +470,7 @@ mod tests {
             [2.7, 2.7, 3.27],
             [12.0, 9.0, 20.0],
         ] {
-            let weights = peak_weights(mm);
+            let weights = peak_weights(mm, 10_000).unwrap();
             let all: f64 = weights.iter().map(|(_, weight)| weight).sum();
             let ml = all * mm.iter().product::<f64>() / 1000.0;
             assert!((ml - 1.0).abs() < 0.002, "{mm:?}: {ml}");
@@ -465,6 +478,23 @@ mod tests {
             let middle = weights.iter().find(|(by, _)| *by == [0, 0, 0]).unwrap();
             assert!(middle.1 > 0.4, "{mm:?}: {middle:?}");
         }
+    }
+
+    /// A file may say that its voxels are of any size.
+    #[test]
+    fn a_peak_that_would_never_end_is_not_begun() {
+        for mm in [
+            [1e-5, 1e-5, 1e-5],
+            [4.0, 4.0, 1e-9],
+            [f64::MIN_POSITIVE, 4.0, 4.0],
+            [0.0, 4.0, 4.0],
+        ] {
+            assert!(peak_weights(mm, 1).is_none(), "{mm:?}");
+        }
+        // That of a mouse, and three litres of a person.
+        assert!(peak_weights([0.4, 0.4, 0.4], 10_000).is_some());
+        assert!(peak_weights([1.65, 1.65, 1.65], 660_000).is_some());
+        assert!(peak_weights([1.65, 1.65, 1.65], 100_000_000).is_none());
     }
 
     #[test]
