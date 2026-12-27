@@ -126,6 +126,16 @@ impl Cut {
         point
     }
 
+    /// And the other way: which picture a point of the grid is in, and its row and
+    /// column there.
+    pub(super) fn pixel(self, grid: &Grid, point: [usize; 3]) -> [usize; 3] {
+        let here = |(axis, backwards): (usize, bool)| match backwards {
+            true => grid.size[axis] - 1 - point[axis],
+            false => point[axis],
+        };
+        [point[self.through], here(self.down), here(self.across)]
+    }
+
     /// Where the picture has nothing: because a slice is missing, and because
     /// the scanner did not get there.
     fn holes(self, grid: &Grid, at: usize, solid: &Solid) -> [Vec<Rectangle>; 2] {
@@ -287,6 +297,7 @@ mod tests {
                     let [corner, across, down] = cut.place(&grid, at);
                     for (x, y) in [(0, 0), (width - 1, 0), (1, height - 1)] {
                         let point = cut.point(&grid, at, x, y);
+                        assert_eq!(cut.pixel(&grid, point), [at, y, x]);
                         for axis in 0..3 {
                             let seen = corner[axis]
                                 + across[axis] * (x as f64 + 0.5) / width as f64

@@ -91,6 +91,31 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
     be too low; nor in the view of a whole PET, which is not a slice.
   - In an ultrasound, only if the rectangle around it has no other scale inside, not
     even in a corner. In a radiograph, values without size, as with distances.
+- A volume of a PET (`voi.rs`) is worked out by the program and not by the page, which has
+  one slice at a time. There is no standard of how to do it, so each choice is told:
+  - **A ball and a threshold**, as it is what the guidelines ask for and what can be
+    checked: the same ball and the same rule give the same number to anybody. 41 % is that
+    of the EANM for tumours, and is only what the page starts with.
+  - A voxel is counted whole if its middle is inside, as in an area. In the edges that is
+    too much in some and too little in others, and it is what makes the volume be a number of
+    voxels, which can be counted by hand.
+  - All that reaches the threshold counts, also if it is apart. To take only the part with
+    the highest value would leave out a piece of a lesion with a dead middle, without a word;
+    now the number of parts is told, and they are outlined.
+  - **The SUVpeak goes with the counted voxels and not only with the highest one**, as in
+    PERCIST: the ball of 1 ml with the most uptake may be around another. Its middle is that
+    of a voxel, as with finer steps the values would have to be interpolated. It has the
+    part of each voxel that is inside: exact along the rows, and by 40 × 40 lines in the other
+    two directions. With whole voxels, of which only a few dozen fit, it would jump.
+  - It takes what is around the threshold too. A mean of only what was counted would be higher,
+    and higher still with a higher threshold: a peak that says the threshold is no peak.
+  - With a slice missing inside, or a piece out of what was scanned, there is no number: it
+    would be of a smaller ball. The SUVpeak is missed on its own, if only its ball goes out.
+  - "It may go on outside" is told if a voxel next to a counted one, out of the ball, would
+    also be counted. Without it, a ball that is too small gives a small volume that looks right.
+  - SUV and places have the same conditions as anywhere else in the page (`Unit::Suv`,
+    `usable_grid`). If they are not met the button is off, and says why.
+  - Only the middle, the radius and the rule are kept, in the `sessionStorage` of the tab.
 - The place of a slice is its distance to the origin along the line across it, with the
   letters of where that is: the same in slices that lean, where the `z` of the corner
   says little. In an animal, a sign and no letters. The thickness is `SliceThickness`

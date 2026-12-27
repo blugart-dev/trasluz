@@ -129,6 +129,7 @@ export class Page {
       this.$("speed" + suffix).value = 1;
       this.$("pet" + suffix).children = after("pet" + suffix, (element) => element.tag === "option");
       this.$("ruler" + suffix).children = after("ruler" + suffix, (element) => element.tag === "path");
+      this.$("outlines" + suffix).children = after("outlines" + suffix, (element) => element.tag === "path");
       this.$("crossing" + suffix).children = after("crossing" + suffix, (element) => element.tag === "path");
       this.$("windows" + suffix).children = after("windows" + suffix, (element) => "low" in element.dataset);
     }

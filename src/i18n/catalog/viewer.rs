@@ -78,6 +78,32 @@ pub(crate) struct ViewerTexts {
     pub(crate) area_pixels: Text,
     /// Only a part of an ultrasound can be measured.
     pub(crate) outside_scale: Text,
+    /// The volume of a lesion of a PET. In those with `[...]`, the script puts its numbers.
+    pub(crate) volume: Text,
+    pub(crate) how_to_volume: Text,
+    pub(crate) no_volume: Text,
+    /// What is counted of each ball.
+    pub(crate) volume_rule: Text,
+    pub(crate) volume_all: Text,
+    pub(crate) volume_part: Text,
+    pub(crate) volume_suv: Text,
+    /// For who does not see it: the box with that number.
+    pub(crate) volume_from: Text,
+    pub(crate) volume_ball: Text,
+    pub(crate) volume_size: Text,
+    pub(crate) volume_voxels: Text,
+    pub(crate) volume_counted: Text,
+    pub(crate) volume_pieces: Text,
+    pub(crate) volume_goes_on: Text,
+    pub(crate) volume_no_peak: Text,
+    pub(crate) volume_outside: Text,
+    pub(crate) volume_missing: Text,
+    pub(crate) volume_empty: Text,
+    pub(crate) volume_nothing: Text,
+    pub(crate) volume_waiting: Text,
+    pub(crate) volume_lost: Text,
+    /// What each number is.
+    pub(crate) about_volume: Text,
     /// Two series side by side, and back to one.
     pub(crate) compare: Text,
     pub(crate) stop_comparing: Text,

@@ -39,6 +39,8 @@ window.measureStore = function (changed) {
     add: (name, one) => write(name, [...of(name), one]),
     remove: (name, one) => write(name, of(name).filter((other) => other !== one)),
     erase: (name) => write(name, []),
+    // Those of a PET, which are of a series and not of an image.
+    volumes: window.volumeStore(changed),
   };
 };
 
@@ -108,7 +110,8 @@ window.measureReader = function (texts) {
     } else {
       const [x1, y1, x2, y2] = one.ends;
       const mm = Math.hypot((x2 - x1) * scale[1], (y2 - y1) * scale[0]);
-      text = "≈ " + number(mm, 1, 1) + " mm";
+      // Of a ball, from its middle to its side.
+      text = one.kind === "volume" ? "⌀ " + number(2 * mm, 1, 1) + " mm" : "≈ " + number(mm, 1, 1) + " mm";
     }
     return { short: text, long: text };
   }

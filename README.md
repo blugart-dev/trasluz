@@ -170,9 +170,25 @@ medical device, and the images it shows are not enough for a diagnosis.**
   of a sample), the lowest and the highest value, the size and how many pixels there
   are, as the MCP tool `region_statistics` gives them: a pixel is inside if its middle
   is. **They are of one slice**: the highest SUV there is not that of the lesion, which
-  goes on in others. In a radiograph there are values and no size, and in a colour
+  goes on in others and has the next tool. In a radiograph there are values and no size, and in a colour
   image a size and no values. Not where the image is shown reduced (over 4096 pixels),
   nor in the view of a whole PET.
+- **PET volume**: a ball, dragged from the middle of the spot outwards and seen in every
+  slice and plane that it crosses. What is counted of it is outlined: all the ball, or
+  what reaches a part of its highest SUV (41 % unless another one is written) or an SUV.
+  - **Volume** (ml): of the voxels that are counted, whole, if their middle is in the ball.
+    With a threshold it is the **MTV**. Voxels that reach it and are apart from the rest
+    are counted too, and the page says in how many parts it all is.
+  - **SUVmax** and **SUVmean** of those voxels, and **TLG** (g), which is SUVmean × MTV.
+  - **SUVpeak**: the highest mean of a ball of 1 ml (12.4 mm across) with its middle in the
+    middle of one of the counted voxels. It has everything around it, counted or not, and a
+    voxel that is only partly inside counts by that part. Programs differ in all of
+    this: compare a SUVpeak only with others worked out in the same way.
+  - If what is counted reaches the edge of the ball and goes on outside, the page says so.
+    **What shines in the ball is counted, healthy or not**: a bladder too.
+  - Only in a PET with SUV and with all its slices at the same distance. There is no number
+    if the ball goes out of the images or a slice is missing inside, nor a SUVpeak if its
+    ball would.
 - Each image keeps all that was measured on it, with a list to delete one or all. It is
   still there after going to another image or to the report, and is lost when the tab
   is closed. Nothing is written in the copy.
@@ -1018,8 +1034,10 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
   moved by hand nor by content. Two series side by side are never aligned by their
   content, so those of two dates are only paired by hand, and nobody turns one to
   fit the other. Measurements cannot be moved, and are lost when the tab is closed, except in the
-  pictures that were saved; those are of one image each. Areas are of one slice, not of a
-  volume. SUV by body weight only. An ultrasound made smaller whose calibrated parts still
+  pictures that were saved; those are of one image each. The volumes of a PET are balls, with
+  one threshold for all: they cannot be moved, painted by hand nor exported, are not
+  drawn on a PET over a CT, and are not in the MCP server. SUV by body weight only: no
+  SUL, and no threshold from the liver. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.
 - **Rendering:** no GPU, volume rendering, curved/oblique reformatting,
   alternative kernels, CLI window presets/auto window, annotations, or scale

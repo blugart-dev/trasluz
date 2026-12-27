@@ -506,7 +506,7 @@ window.imagePanel = function (given) {
   });
   // After using one of these with the mouse, the arrows are for the images. With
   // the keyboard they are still for it.
-  for (const one of [series, $("brightness"), $("contrast"), $("speed"), $("pet"), $("strength"), $("named")]) {
+  for (const one of [series, $("brightness"), $("contrast"), $("speed"), $("pet"), $("strength"), $("named"), $("rule")]) {
     let pointed = false;
     one.addEventListener("pointerdown", () => { pointed = true; });
     one.addEventListener("keydown", () => { pointed = false; });
@@ -520,7 +520,7 @@ window.imagePanel = function (given) {
   $("next").addEventListener("click", () => go(at + 1));
 
   // What has its own use for the keys, and what may not fit where it is.
-  const own = ["select", ...["brightness", "contrast", "width", "level", "strength", "most", "named"].map((id) => "#" + id + suffix)].join(", ");
+  const own = ["select", ...["brightness", "contrast", "width", "level", "strength", "most", "named", "from"].map((id) => "#" + id + suffix)].join(", ");
   const texts = ["#verdict", "#notices", "#notes" + suffix, "#more" + suffix].join(", ");
 
   function press(event) {

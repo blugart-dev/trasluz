@@ -18,6 +18,7 @@ use super::overall::pictures;
 use super::places::Places;
 use super::sides::{position, sides};
 use super::solid::Solid;
+use super::voi::{self, Ball, Rule};
 
 /// Larger sides than this are reduced: no screen shows more, and some
 /// browsers do not draw it.
@@ -178,6 +179,44 @@ impl Images {
             }
             None => (slice < album.slices.len()).then_some(Place::Slice(series, slice)),
         }
+    }
+
+    /// What `v/<series>/<image>/<x>/<y>/<radius>/<rule>` asks for: a ball of a PET
+    /// with its middle in a point of an image of it, in pixels, and its radius in
+    /// mm. Only of one with SUV.
+    pub(super) fn ball(&self, route: &str) -> Option<(usize, Ball, Rule)> {
+        let mut parts = route.strip_prefix("v/")?.split('/');
+        let mut next = || parts.next();
+        let place = self.find(&format!("i/{}/{}", next()?, next()?))?;
+        let [x, y, radius] = [next()?, next()?, next()?].map(voi::decimal);
+        let rule = Rule::named(next()?)?;
+        if next().is_some() {
+            return None;
+        }
+        let (series, cut, at) = match place {
+            Place::Slice(series, at) => (series, None, at),
+            Place::Cut(series, cut, at) => (series, Some(cut), at),
+            _ => return None,
+        };
+        let is_known = matches!(self.albums[series].unit, Unit::Suv(_));
+        let canvas = self.canvas(series, cut, at).filter(|_| is_known)?;
+        let [u, v] = [x? / canvas.size[0] as f64, y? / canvas.size[1] as f64];
+        let ball = Ball {
+            center: std::array::from_fn(|axis| {
+                canvas.corner[axis] + u * canvas.across[axis] + v * canvas.down[axis]
+            }),
+            radius: radius?,
+        };
+        let is_in = u <= 1.0 && v <= 1.0 && ball.is_sensible();
+        is_in.then_some((series, ball, rule))
+    }
+
+    /// What there is inside it, as JSON.
+    pub(super) fn uptake(&self, (series, ball, rule): (usize, Ball, Rule)) -> Option<Vec<u8>> {
+        let factor = self.albums[series].unit.factor();
+        self.with_solid(series, |solid, grid| {
+            voi::answer(solid, grid, factor, ball, rule)
+        })
     }
 
     /// What `work` makes of a whole series, which stays in memory with the one

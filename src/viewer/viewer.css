@@ -165,8 +165,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #picture.absent { visibility: hidden; }
 /* Another one is on its way; the usual wait is not seen. */
 #picture.late { opacity: .35; transition: opacity .1s .25s; }
-#ruler, #crossing { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
-#ruler.drawn, #crossing.drawn { visibility: visible; }
+#ruler, #crossing, #outlines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
+#ruler.drawn, #crossing.drawn, #outlines.drawn { visibility: visible; }
 /* A slice that is missing: stripes, which nothing in a body has. */
 #missing { position: absolute; pointer-events: none; }
 #missing span { position: absolute; background: repeating-linear-gradient(45deg, #57452a 0 5px, #12161b 5px 12px); }
@@ -180,6 +180,10 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #crossing .under { stroke: #000; stroke-width: 4; }
 #ruler path { fill: none; stroke: #ffe14d; stroke-width: 2; stroke-linecap: round; }
 #ruler .under { stroke: #000; stroke-width: 5; }
+/* What is counted of the volumes of a PET: neither a measurement nor a slice. */
+#outlines path { fill: none; stroke: #7dffa0; stroke-width: 2; }
+#outlines .under { stroke: #000; stroke-width: 4; }
+#tags p { position: absolute; padding: 0 4px; border-radius: 6px; background: #12161bd9; color: #7dffa0; font-size: .9rem; font-weight: 600; pointer-events: none; }
 /* Next to what is measured: who measures looks there. With the number that it
    has in the list. */
 #readings p { position: absolute; left: 0; top: 0; padding: 2px 8px; border-radius: 6px; background: #12161bd9; color: #ffe14d; font-weight: 600; line-height: 1.25; white-space: pre; pointer-events: none; }
@@ -215,6 +219,9 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #most { flex: 0 1 5em; }
 #fusion .pair { min-width: 0; }
 #fusion .pair input[type="range"] { min-width: 4em; }
+#volumes .pair { flex-wrap: wrap; margin-bottom: 6px; }
+#volumes .pair select { flex: 1 1 10em; }
+#about-volumes { margin-top: 4px; color: var(--muted); font-size: .9rem; }
 /* A picture that leaves the viewer, and what to look at before it does. */
 #saving { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
 #saving p { flex: 1 1 100%; font-size: .9rem; }
@@ -252,12 +259,13 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 .pair { display: flex; flex: 1 1 220px; gap: 8px; align-items: center; }
 #levels :is(label, span) { white-space: nowrap; }
 .buttons, #windows { display: flex; flex-wrap: wrap; gap: 8px; }
-#measures { flex: 1 1 100%; font-size: .95rem; }
-#measures ol { list-style: none; margin: 0 0 6px; padding: 0; counter-reset: one; }
-#measures li { display: flex; gap: 8px; align-items: center; margin: 2px 0; counter-increment: one; }
-#measures li::before { content: counter(one); min-width: 1.2em; color: var(--muted); }
-#measures li span { flex: 1; }
-#measures li button { min-height: 32px; padding: 0 10px; line-height: 1; }
+:is(#measures, #volumes) { flex: 1 1 100%; font-size: .95rem; }
+:is(#measures, #volumes) ol { list-style: none; margin: 0 0 6px; padding: 0; counter-reset: one; }
+:is(#measures, #volumes) li { display: flex; gap: 8px; align-items: center; margin: 2px 0; counter-increment: one; }
+:is(#measures, #volumes) li::before { content: counter(one); min-width: 1.2em; color: var(--muted); }
+#volumes li::before { content: "V" counter(one); color: #7dffa0; }
+:is(#measures, #volumes) li span { flex: 1; }
+:is(#measures, #volumes) li button { min-height: 32px; padding: 0 10px; line-height: 1; }
 /* Takes no room, so that the image and what is used with it fill the window
    and this begins below. */
 #more { height: 0; }
@@ -319,7 +327,7 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   #tools { grid-area: 4 / 2; flex-flow: column; gap: 6px; }
   #notes { max-height: none; overflow: visible; }
   #more, #reminder { grid-area: 5 / 2; }
-  #measures, #saving { flex: none; }
+  #measures, #volumes, #saving { flex: none; }
   #measures ol { max-height: 11rem; overflow: auto; }
   #more { height: auto; }
   .buttons { gap: 6px; }

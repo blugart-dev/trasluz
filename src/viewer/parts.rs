@@ -155,6 +155,8 @@ fn screen(lang: Language) -> String {
         ("cannot-measure", texts.cannot_measure),
         ("no-areas", texts.no_areas),
         ("outside-scale", texts.outside_scale),
+        ("how-to-volume", texts.how_to_volume),
+        ("no-volume", texts.no_volume),
     ]
     .map(|(id, text)| {
         let text = esc(text);
@@ -170,6 +172,8 @@ fn screen(lang: Language) -> String {
 <div id=\"missing\" aria-hidden=\"true\"></div>
 <div id=\"no-pet\" aria-hidden=\"true\"></div>
 <svg id=\"crossing\" aria-hidden=\"true\"><path class=\"under\"/><path id=\"crossing-line\"/></svg>
+<svg id=\"outlines\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
+<div id=\"tags\" aria-hidden=\"true\"></div>
 <svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
 <div id=\"readings\" aria-hidden=\"true\"></div>
 {sides}
@@ -254,6 +258,7 @@ fn tools(lang: Language) -> String {
     ]
     .map(|(id, text)| switch(id, text))
     .concat();
+    let volume = switch("volume", texts.volume).replacen('>', " hidden>", 1);
     format!(
         "<div id=\"tools\">
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
@@ -264,8 +269,9 @@ fn tools(lang: Language) -> String {
 <div class=\"pair\" id=\"pet-look\"><label for=\"strength\">{pet_strength}</label><input type=\"range\" id=\"strength\" min=\"0\" max=\"100\" value=\"60\"><label for=\"most\">{pet_most}</label><input type=\"number\" id=\"most\" step=\"any\" min=\"0\"><span id=\"most-unit\"></span></div>
 <p id=\"about-fusion\" role=\"status\" hidden>{about_fusion}</p>
 </div>
-<div class=\"buttons\">{measuring}</div>
+<div class=\"buttons\">{measuring}{volume}</div>
 <div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
+{volumes}
 <div id=\"saving\"><button type=\"button\" id=\"save\" data-caveat=\"{saved_caveat}\" data-width=\"{width_text}\" data-level=\"{level_text}\" data-inverted=\"{inverted}\">{save_view}</button><label id=\"with-about\" hidden><input type=\"checkbox\" id=\"named\"> {save_about}</label>
 <p id=\"about-saving\">{about_saving}</p>
 <p id=\"not-saved\" role=\"status\" hidden>{not_saved}</p></div>
@@ -301,12 +307,53 @@ fn tools(lang: Language) -> String {
         about_saving = esc(texts.about_saving),
         not_saved = esc(texts.not_saved),
         erase = button("erase", texts.erase_all),
+        volumes = volumes(lang),
         invert = switch("invert", texts.invert),
         reset = button("reset", texts.reset),
         width = number_box("width", texts.width),
         level = number_box("level", texts.level),
         brightness = slider("brightness", texts.brightness),
         contrast = slider("contrast", texts.contrast),
+    )
+}
+
+/// What is measured of the volumes of a PET. The script fills it in.
+fn volumes(lang: Language) -> String {
+    let texts = &lang.texts().viewer;
+    let sayings = [
+        ("ball", texts.volume_ball),
+        ("volume", texts.volume_size),
+        ("voxels", texts.volume_voxels),
+        ("from", texts.volume_counted),
+        ("pieces", texts.volume_pieces),
+        ("goeson", texts.volume_goes_on),
+        ("nopeak", texts.volume_no_peak),
+        ("outside", texts.volume_outside),
+        ("missing", texts.volume_missing),
+        ("empty", texts.volume_empty),
+        ("nothing", texts.volume_nothing),
+        ("waiting", texts.volume_waiting),
+        ("lost", texts.volume_lost),
+        ("erase", texts.erase),
+    ]
+    .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))
+    .concat();
+    let rules = [
+        ("part", texts.volume_part),
+        ("suv", texts.volume_suv),
+        ("all", texts.volume_all),
+    ]
+    .map(|(value, text)| format!("<option value=\"{value}\">{}</option>", esc(text)))
+    .concat();
+    format!(
+        "<div id=\"volumes\" hidden><ol id=\"volumes-list\" aria-live=\"polite\"{sayings}></ol>
+<div class=\"pair\"><label for=\"rule\">{rule}</label><select id=\"rule\">{rules}</select><input type=\"number\" id=\"from\" step=\"any\" min=\"0\" aria-label=\"{from}\"></div>
+{erase}
+<p id=\"about-volumes\">{about}</p></div>",
+        rule = esc(texts.volume_rule),
+        from = esc(texts.volume_from),
+        erase = button("erase-volumes", texts.erase_all),
+        about = esc(texts.about_volume),
     )
 }
 

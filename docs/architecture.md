@@ -206,7 +206,7 @@ ends. In `src/viewer/`, in Rust:
 - `images.rs` finds what a route asks for, reads one image at a time and prepares it.
   `solid.rs` has whole series in memory: `cuts.rs` cuts them across their slices and
   `fusion.rs` finds a PET at the pixels of an image of another series. `overall.rs` makes
-  the two pictures of a whole PET.
+  the two pictures of a whole PET, and `voi.rs` measures what there is in a ball of it.
 - `sides.rs` finds towards where the patient is and where a slice is, and `places.rs`
   where all the images of a series are.
 - `page.rs` writes the page, `parts.rs` what it has for one image, `choices.rs` its list
@@ -225,7 +225,8 @@ And the scripts:
   (which plays clips), `fusion.js` (which gives its colour to a PET over an image) and
   `saver.js` (which saves what is seen as a PNG).
 - `measures.js` keeps the measurements and writes what they say, and `roi.js` has their
-  mathematics.
+  mathematics. `voi.js` keeps the balls of a PET, asks the program for their numbers and
+  draws them: a page has one slice at a time, and a volume needs all.
 - With two images, `link.js` says if they may be together and how they move, and
   `match.js` gives them one scale and, if it is wanted, one window. `planes.js` has where
   the images are, and its mathematics. With a series in three planes, `cross.js` takes the

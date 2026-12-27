@@ -18,7 +18,7 @@ window.viewSaver = function (viewer) {
   // The longest side of the picture, in pixels.
   const MOST = 4096;
   // Those of `viewer.css`.
-  const BACK = "#12161bd9", TEXT = "#e8edf1", MUTED = "#a9b4be", WARN = "#f0b64a", LINE = "#ffe14d";
+  const BACK = "#12161bd9", TEXT = "#e8edf1", MUTED = "#a9b4be", WARN = "#f0b64a", LINE = "#ffe14d", VOLUME = "#7dffa0";
   const font = (size, weight = 600) => `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
 
   const ready = () => Boolean(shown() && name() && whole());
@@ -34,6 +34,11 @@ window.viewSaver = function (viewer) {
       all.push([inverted ? `${text} · ${save.dataset.inverted}` : text, TEXT]);
     }
     if (!$("about-fusion").hidden) all.push([$("about-fusion").textContent, TEXT]);
+    // The numbers of the volumes that are outlined.
+    for (const { textContent } of $("tags").children) {
+      const item = $("volumes-list").children[Number(textContent.slice(1)) - 1];
+      all.push([`${textContent}: ${item.children[0].textContent}`, TEXT]);
+    }
     if (named.checked && $("about").textContent) all.push([$("about").textContent, TEXT]);
     return all;
   }
@@ -135,6 +140,18 @@ window.viewSaver = function (viewer) {
     });
   }
 
+  function marks(pen) {
+    for (const mark of $("tags").children) {
+      const [left, top] = [mark.style.left, mark.style.top].map(parseFloat);
+      pen.font = font(14.4);
+      pen.textAlign = "left";
+      pen.fillStyle = BACK;
+      pen.fillRect(left, top, pen.measureText(mark.textContent).width + 8, 20);
+      pen.fillStyle = VOLUME;
+      pen.fillText(mark.textContent, left + 4, top + 10);
+    }
+  }
+
   // What each colour of the PET is worth, and that there is none here, if so.
   function scale(pen, room) {
     if ($("scale").hidden) return;
@@ -181,6 +198,8 @@ window.viewSaver = function (viewer) {
     stripes(pen, place, image.missing || [], "#57452a", 5, "#12161b");
     stripes(pen, place, without(), "#6fb1ffa6", 2);
     stroke(pen, "crossing", "#59d3ff", 4, [9, 7]);
+    stroke(pen, "outlines", VOLUME, 4, []);
+    marks(pen);
     stroke(pen, "ruler", LINE, 5, []);
     readings(pen);
     const texts = [

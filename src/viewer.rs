@@ -30,6 +30,7 @@ mod sides;
 mod solid;
 mod token;
 mod uptake;
+mod voi;
 
 use crowd::{Crowd, Guest};
 use http::{Answer, Refusal};
@@ -204,6 +205,10 @@ impl Viewer {
                 }
                 if let Some(planes) = self.images.planes(route) {
                     return Ok(Answer::data(&planes).send(stream));
+                }
+                if let Some(ball) = self.images.ball(route) {
+                    let said = self.images.uptake(ball).ok_or(Refusal::Unreadable)?;
+                    return Ok(Answer::data(&said).send(stream));
                 }
                 let place = self.images.find(route).ok_or(Refusal::NotFound)?;
                 // Held until it has been sent.

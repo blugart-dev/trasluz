@@ -3,6 +3,15 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## Unreleased
+
+- **PET volume** in the viewer: a ball through all the slices, or what in it reaches a part
+  of its highest SUV or an SUV. It gives the volume (MTV) in ml, SUVmax, SUVmean, SUVpeak
+  and TLG, and outlines what is counted in the three planes. Only in a PET with SUV and
+  with its slices at even distances; if a slice is missing inside the ball, or the ball goes
+  out of the images, there is no number. The README says how each one is worked out: there
+  is more than one way, and other programs may give other numbers.
+
 ## 0.1.0-beta.5
 
 - **Images of two people are never put together as a volume.** With the same series UID in

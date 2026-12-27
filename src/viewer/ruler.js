@@ -1,5 +1,5 @@
-// Measures on the image: distances, angles and areas. And says the value under
-// the pointer.
+// Measures on the image: distances, angles, areas and, of a PET, volumes. And says
+// the value under the pointer.
 //
 // `$` finds an element of the panel by its name; `shown` gives the image on the
 // screen, if any, and `name` its name if it is the one that is wanted;
@@ -15,7 +15,9 @@ window.imageRuler = function (viewer) {
   // The tools, with the hint of how to use each one.
   const HINTS = {
     measure: "how-to-measure", angle: "how-to-angle", ellipse: "how-to-area", rectangle: "how-to-area",
+    volume: "how-to-volume",
   };
+  const volumes = window.petVolumes({ $, shown, name, store: measures.volumes });
   let tool = null;
   let drawing = null;       // what the hand is drawing
   let first = null;         // the first line of an angle that has no second one
@@ -32,6 +34,7 @@ window.imageRuler = function (viewer) {
   // Why nothing can be measured with a tool in this image, as the hint of it.
   function whyNot(kind) {
     const image = shown();
+    if (kind === "volume") return volumes.here ? null : "no-volume";
     if (isArea(kind)) {
       if (!image.areas) return "no-areas";
       // Of values without a scale something can be said, and of colours not.
@@ -133,6 +136,10 @@ window.imageRuler = function (viewer) {
   }
 
   function outline(kind, [x1, y1, x2, y2]) {
+    if (kind === "volume") {
+      const far = Math.hypot(x2 - x1, y2 - y1), half = `A${far} ${far} 0 1 0 `;
+      return `M${x1 - far} ${y1}${half}${x1 + far} ${y1}${half}${x1 - far} ${y1}Z`;
+    }
     if (kind === "rectangle") return `M${x1} ${y1}H${x2}V${y2}H${x1}Z`;
     if (kind !== "ellipse") return `M${x1} ${y1}L${x2} ${y2}`;
     const half = `A${Math.abs(x2 - x1) / 2} ${Math.abs(y2 - y1) / 2} 0 1 0 `, y = (y1 + y2) / 2;
@@ -194,16 +201,19 @@ window.imageRuler = function (viewer) {
     const shapes = image ? all.map((one) => ({ one, says: read(one) })) : [];
     for (const id of Object.keys(HINTS)) $(id).setAttribute("aria-pressed", String(id === tool));
     // They are over the image, where one would begin to measure.
-    const done = shapes.some(({ one, says }) => says && HINTS[one.kind] === HINTS[tool]);
+    const done = tool === "volume" ? volumes.some : shapes.some(({ one, says }) => says && HINTS[one.kind] === HINTS[tool]);
     let hint = why;
     if (can) hint = outside ? "outside-scale" : drawing ? null : first ? "second-line" : done ? null : HINTS[tool];
-    for (const id of [...Object.values(HINTS), "second-line", "cannot-measure", "no-areas", "outside-scale"]) {
+    for (const id of [...Object.values(HINTS), "second-line", "cannot-measure", "no-areas", "outside-scale", "no-volume"]) {
       $(id).hidden = id !== hint;
     }
     stage.classList.toggle("measuring", can);
     stage.classList.toggle("still", Boolean(tool) && !can);
     drawAll(shapes.filter(({ one, says }) => says || one === drawing));
     tellAll(shapes);
+    $("volume").hidden = !volumes.offered && tool !== "volume";
+    // Nothing of them changes while the hand draws.
+    if (!drawing) volumes.draw();
   }
 
   // What was half done is not wanted any more.
@@ -302,7 +312,8 @@ window.imageRuler = function (viewer) {
         first = one;
       } else {
         first = null;
-        if (read(one)) measures.add(name(), one);
+        if (tool === "volume") volumes.add(one.ends, shown());
+        else if (read(one)) measures.add(name(), one);
       }
     },
     // It was not wanted.
