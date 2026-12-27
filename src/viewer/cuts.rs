@@ -136,6 +136,12 @@ impl Cut {
         [point[self.through], here(self.down), here(self.across)]
     }
 
+    /// The directions of the grid that its pictures, their rows and their columns
+    /// follow, and whether they go backwards.
+    pub(super) fn ways(self) -> [(usize, bool); 3] {
+        [(self.through, false), self.down, self.across]
+    }
+
     /// Where the picture has nothing: because a slice is missing, and because
     /// the scanner did not get there.
     fn holes(self, grid: &Grid, at: usize, solid: &Solid) -> [Vec<Rectangle>; 2] {

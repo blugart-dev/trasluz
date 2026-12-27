@@ -6,7 +6,7 @@
 //! of each one. Nothing is made up: with a slice missing inside, or a piece of
 //! the ball out of the images, there is no number.
 
-use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use serde_json::{Value, json};
 
@@ -24,6 +24,9 @@ const PARTS: usize = 40;
 /// person, with the smallest voxels that a PET has, are far from it. The size of
 /// the voxels is what a file says, and it may say anything.
 const MOST_PEAK_SUMS: f64 = 1e9;
+/// The most voxels of the box around a ball: two millions in the ball itself. Those
+/// of 1.65 mm make one of 9 litres, and those of 1 mm one of 2.
+const MOST_VOXELS: usize = 1 << 22;
 /// The largest ball that is asked for, in mm: more than a person.
 const MOST_RADIUS: f64 = 1000.0;
 
@@ -81,6 +84,8 @@ enum Nothing {
     Outside,
     /// A slice is missing inside.
     Missing,
+    /// It has so many voxels that it would take too long.
+    TooMany,
     /// No voxel has its middle inside, or none of them gets to the threshold.
     Empty(Option<f64>),
 }
@@ -113,124 +118,143 @@ fn moved(point: [usize; 3], by: [isize; 3]) -> Option<[usize; 3]> {
     Some(there)
 }
 
-/// What is counted.
+/// The points of a grid around a ball, and which ones are inside of it.
+struct Within<'a> {
+    grid: &'a Grid,
+    /// In mm along each direction of the grid, from the middle of its first point.
+    center: [f64; 3],
+    /// The square of its radius.
+    most: f64,
+    first: [usize; 3],
+    size: [usize; 3],
+}
+
+impl<'a> Within<'a> {
+    fn new(grid: &'a Grid, center: [f64; 3], radius: f64) -> Result<Self, Nothing> {
+        let (mut first, mut size) = ([0; 3], [0; 3]);
+        for axis in 0..3 {
+            let mm = grid.mm[axis];
+            let (low, high) = ((center[axis] - radius) / mm, (center[axis] + radius) / mm);
+            // Up to the sides of the first and the last one. What is lost in a sum
+            // is not out of the images.
+            let last = grid.size[axis] as f64 - 0.5;
+            if !(low >= -0.5 - 1e-6 && high <= last + 1e-6) {
+                return Err(Nothing::Outside);
+            }
+            first[axis] = (low - 1e-9).ceil().max(0.0) as usize;
+            let end = (((high + 1e-9).floor() + 1.0).max(0.0) as usize).min(grid.size[axis]);
+            size[axis] = end.saturating_sub(first[axis]);
+        }
+        if size.into_iter().fold(1, usize::saturating_mul) > MOST_VOXELS {
+            return Err(Nothing::TooMany);
+        }
+        Ok(Self {
+            grid,
+            center,
+            // One that is right on it is inside, whatever is lost in the sums.
+            most: radius * radius * (1.0 + 1e-9),
+            first,
+            size,
+        })
+    }
+
+    fn has(&self, point: [usize; 3]) -> bool {
+        let square =
+            |axis: usize| (point[axis] as f64 * self.grid.mm[axis] - self.center[axis]).powi(2);
+        square(2) + square(1) + square(0) <= self.most
+    }
+
+    fn points(&self) -> impl Iterator<Item = [usize; 3]> {
+        let points = box_of(self.first, self.size);
+        points.filter(|&point| self.has(point))
+    }
+}
+
+/// The points of a box, along its rows first.
+fn box_of(first: [usize; 3], size: [usize; 3]) -> impl Iterator<Item = [usize; 3]> {
+    let along = move |axis: usize| first[axis]..first[axis] + size[axis];
+    along(2).flat_map(move |layer| {
+        along(1).flat_map(move |row| along(0).map(move |col| [col, row, layer]))
+    })
+}
+
+/// What is counted. A ball may have millions of voxels, so of each one there is
+/// only whether it is.
 struct Region {
-    points: Vec<[usize; 3]>,
-    values: Vec<f64>,
+    block: Block,
+    count: usize,
+    sum: f64,
+    max: f64,
+    /// Where that one is: of several, the first one.
+    top: [usize; 3],
     /// The value from which on it is counted, if not all of it is.
     from: Option<f64>,
     /// Whether what is around the ball would be counted too: it may go on.
     goes_on: bool,
 }
 
-/// The points whose middle is inside a ball. `center` is in mm along each
-/// direction of the grid, from the middle of its first point.
-fn inside(uptake: &Uptake<'_>, center: [f64; 3], radius: f64) -> Result<Region, Nothing> {
-    let grid = uptake.grid;
-    let mut ends = [(0, 0); 3];
-    for axis in 0..3 {
-        let mm = grid.mm[axis];
-        let (low, high) = ((center[axis] - radius) / mm, (center[axis] + radius) / mm);
-        // Up to the sides of the first and the last one. What is lost in a sum
-        // is not out of the images.
-        let last = grid.size[axis] as f64 - 0.5;
-        if !(low >= -0.5 - 1e-6 && high <= last + 1e-6) {
-            return Err(Nothing::Outside);
-        }
-        ends[axis] = (
-            low.ceil().max(0.0) as usize,
-            high.floor().max(-1.0) as isize,
-        );
-    }
-    let along = |axis: usize| {
-        let (first, last) = ends[axis];
-        let last = usize::try_from(last + 1).unwrap_or(0);
-        first..last.min(grid.size[axis])
-    };
-    let square = |axis: usize, at: usize| (at as f64 * grid.mm[axis] - center[axis]).powi(2);
-    // One that is right on it is inside, whatever is lost in the sums.
-    let most = radius * radius * (1.0 + 1e-9);
-    let mut region = Region {
-        points: Vec::new(),
-        values: Vec::new(),
-        from: None,
-        goes_on: false,
-    };
-    for layer in along(2) {
-        for row in along(1) {
-            let away = square(2, layer) + square(1, row);
-            for col in along(0) {
-                if away + square(0, col) > most {
-                    continue;
-                }
-                let point = [col, row, layer];
-                let value = uptake.at(point);
-                region
-                    .values
-                    .push(value.ok_or(match uptake.solid.image_at(layer) {
-                        Some(_) => Nothing::Outside,
-                        None => Nothing::Missing,
-                    })?);
-                region.points.push(point);
-            }
-        }
-    }
-    match region.points.is_empty() {
-        true => Err(Nothing::Empty(None)),
-        false => Ok(region),
-    }
-}
-
-fn highest(values: &[f64]) -> f64 {
-    values.iter().copied().fold(f64::MIN, f64::max)
-}
-
-impl Region {
-    /// Where the highest value is: of several, the first one.
-    fn top(&self) -> [usize; 3] {
-        let highest = highest(&self.values);
-        let at = self.values.iter().position(|value| *value == highest);
-        self.points[at.unwrap_or_default()]
-    }
+/// The value at a point that is inside of a ball: with one of them missing there
+/// are no numbers.
+fn value_in(uptake: &Uptake<'_>, point: [usize; 3]) -> Result<f64, Nothing> {
+    uptake
+        .at(point)
+        .ok_or_else(|| match uptake.solid.image_at(point[2]) {
+            Some(_) => Nothing::Outside,
+            None => Nothing::Missing,
+        })
 }
 
 /// The points of a ball that a rule counts: all those that get to it, also if
 /// they do not touch each other. Others would have to be drawn in another ball,
 /// and leaving some out would not be seen in a number.
-fn counted(uptake: &Uptake<'_>, ball: Region, rule: Rule) -> Result<Region, Nothing> {
+fn counted(uptake: &Uptake<'_>, ball: &Within<'_>, rule: Rule) -> Result<Region, Nothing> {
+    let mut highest = None;
+    for point in ball.points() {
+        let value = value_in(uptake, point)?;
+        highest = Some(value.max(highest.unwrap_or(f64::MIN)));
+    }
+    let highest = highest.ok_or(Nothing::Empty(None))?;
     let from = match rule {
-        Rule::All => return Ok(ball),
-        Rule::Part(part) => part * highest(&ball.values),
-        Rule::Suv(suv) => suv,
+        Rule::All => None,
+        Rule::Part(part) => Some(part * highest),
+        Rule::Suv(suv) => Some(suv),
     };
     // Of a highest value that is nothing, there are no parts.
-    if from.is_nan() || from <= 0.0 {
+    if from.is_some_and(|from| from.is_nan() || from <= 0.0) {
         return Err(Nothing::Empty(None));
     }
-    let all = Block::of(&ball.points);
-    let (points, values): (Vec<_>, Vec<_>) = ball
-        .points
-        .iter()
-        .zip(&ball.values)
-        .filter(|(_, value)| **value >= from)
-        .unzip();
-    if points.is_empty() {
-        return Err(Nothing::Empty(Some(from)));
+    let mut region = Region {
+        block: Block::new(ball.first, ball.size),
+        count: 0,
+        sum: 0.0,
+        max: f64::MIN,
+        top: [0; 3],
+        from,
+        goes_on: false,
+    };
+    for point in ball.points() {
+        let value = value_in(uptake, point)?;
+        if from.is_some_and(|from| value < from) {
+            continue;
+        }
+        region.block.put(point);
+        region.count += 1;
+        region.sum += value;
+        if value > region.max {
+            (region.max, region.top) = (value, point);
+        }
+        if let Some(from) = from.filter(|_| !region.goes_on) {
+            region.goes_on = sides().any(|by| {
+                let in_ball = moved(point, by).is_some_and(|there| ball.has(there));
+                // Where nothing is known, it may be.
+                !in_ball && uptake.near(point, by).is_none_or(|value| value >= from)
+            });
+        }
     }
-    let goes_on = points.iter().any(|&point| {
-        sides().any(|by| {
-            let there = moved(point, by);
-            let in_ball = there.is_some_and(|there| all.has(there));
-            // Where nothing is known, it may be.
-            !in_ball && uptake.near(point, by).is_none_or(|value| value >= from)
-        })
-    });
-    Ok(Region {
-        points,
-        values,
-        from: Some(from),
-        goes_on,
-    })
+    match region.count {
+        0 => Err(Nothing::Empty(from)),
+        _ => Ok(region),
+    }
 }
 
 /// The six points that touch another one with a side.
@@ -242,7 +266,8 @@ fn sides() -> impl Iterator<Item = [isize; 3]> {
     })
 }
 
-/// Which points there are, in the smallest box with all of them.
+/// Which points of a box there are.
+#[derive(Clone)]
 struct Block {
     first: [usize; 3],
     size: [usize; 3],
@@ -250,23 +275,9 @@ struct Block {
 }
 
 impl Block {
-    fn of(points: &[[usize; 3]]) -> Self {
-        let end = |pick: fn(usize, usize) -> usize, from: usize| -> [usize; 3] {
-            std::array::from_fn(|axis| points.iter().map(|one| one[axis]).fold(from, pick))
-        };
-        let (first, last) = (end(usize::min, usize::MAX), end(usize::max, 0));
-        let size = std::array::from_fn(|axis| (last[axis] + 1).saturating_sub(first[axis]));
-        let mut all = Self {
-            first,
-            size,
-            there: vec![false; size.iter().product()],
-        };
-        for &point in points {
-            if let Some(at) = all.index(point) {
-                all.there[at] = true;
-            }
-        }
-        all
+    fn new(first: [usize; 3], size: [usize; 3]) -> Self {
+        let there = vec![false; size.iter().product()];
+        Self { first, size, there }
     }
 
     fn index(&self, point: [usize; 3]) -> Option<usize> {
@@ -281,33 +292,48 @@ impl Block {
         Some(at)
     }
 
+    /// And the other way.
+    fn point(&self, at: usize) -> [usize; 3] {
+        let [cols, rows, _] = self.size;
+        let here = [at % cols, at / cols % rows, at / cols / rows];
+        std::array::from_fn(|axis| self.first[axis] + here[axis])
+    }
+
     fn has(&self, point: [usize; 3]) -> bool {
         self.index(point).is_some_and(|at| self.there[at])
     }
 
-    /// Takes one away, if it is there.
-    fn take(&mut self, point: [usize; 3]) -> bool {
-        self.index(point)
-            .is_some_and(|at| std::mem::take(&mut self.there[at]))
+    fn put(&mut self, point: [usize; 3]) {
+        if let Some(at) = self.index(point) {
+            self.there[at] = true;
+        }
+    }
+
+    fn points(&self) -> impl Iterator<Item = [usize; 3]> {
+        let places = (0..self.there.len()).filter(|&at| self.there[at]);
+        places.map(|at| self.point(at))
     }
 }
 
 /// In how many parts that do not touch, not even by a corner.
-fn pieces(points: &[[usize; 3]]) -> usize {
-    let mut left = Block::of(points);
+fn pieces(block: &Block) -> usize {
+    let mut left = block.clone();
     let mut count = 0;
-    let mut next = Vec::new();
-    for &point in points {
-        if !left.take(point) {
+    // `MOST_VOXELS` fits.
+    let mut next: Vec<u32> = Vec::new();
+    for at in 0..left.there.len() {
+        if !std::mem::take(&mut left.there[at]) {
             continue;
         }
         count += 1;
-        next.push(point);
-        while let Some(point) = next.pop() {
+        next.push(at as u32);
+        while let Some(at) = next.pop() {
+            let point = left.point(at as usize);
             for way in 0..27 {
                 let by = [way % 3 - 1, way / 3 % 3 - 1, way / 9 - 1];
-                if let Some(there) = moved(point, by).filter(|there| left.take(*there)) {
-                    next.push(there);
+                let there = moved(point, by).and_then(|there| left.index(there));
+                if let Some(there) = there.filter(|&there| std::mem::take(&mut left.there[there])) {
+                    next.push(there as u32);
                 }
             }
         }
@@ -367,11 +393,11 @@ fn peak_weights(mm: [f64; 3], counted: usize) -> Option<Vec<([isize; 3], f64)>> 
 /// voxel. What is around it is part of it, counted or not. Nothing if one of
 /// those balls goes out of the images: the highest could be that one. Nor if it
 /// would take too long.
-fn peak(uptake: &Uptake<'_>, points: &[[usize; 3]]) -> Option<f64> {
-    let weights = peak_weights(uptake.grid.mm, points.len())?;
+fn peak(uptake: &Uptake<'_>, region: &Region) -> Option<f64> {
+    let weights = peak_weights(uptake.grid.mm, region.count)?;
     let all: f64 = weights.iter().map(|(_, weight)| weight).sum();
     let mut most = f64::MIN;
-    for &point in points {
+    for point in region.block.points() {
         let mut sum = 0.0;
         for &(by, weight) in &weights {
             sum += uptake.near(point, by)? * weight;
@@ -381,69 +407,128 @@ fn peak(uptake: &Uptake<'_>, points: &[[usize; 3]]) -> Option<f64> {
     Some(most)
 }
 
-/// What some points are in the images of the series and in those of its cuts, by
-/// what the name of each one ends with. `tell` is given a way to get the image,
-/// the row and the column of a point.
-fn in_each_view(
-    solid: &Solid,
-    grid: &Grid,
-    tell: impl Fn(&dyn Fn([usize; 3]) -> Option<[usize; 3]>) -> Value,
-) -> Value {
-    let own = |[col, row, layer]: [usize; 3]| {
-        let image = solid.image_at(layer)?;
-        let [left, top] = grid.shifts[image];
-        Some([image, row.checked_sub(top)?, col.checked_sub(left)?])
+/// How the points of a grid are seen in the images of a series, or in those of one
+/// of its cuts.
+struct View<'a> {
+    /// What the name of its images ends with.
+    name: String,
+    /// Of its images, its rows and its columns: which direction of the grid each one
+    /// is, and whether it goes backwards.
+    ways: [(usize, bool); 3],
+    /// The image, the row and the column of a point.
+    pixel: Box<dyn Fn([usize; 3]) -> Option<[usize; 3]> + 'a>,
+}
+
+fn views<'a>(solid: &'a Solid, grid: &'a Grid) -> impl Iterator<Item = View<'a>> {
+    let own = View {
+        name: String::new(),
+        ways: [(2, false), (1, false), (0, false)],
+        pixel: Box::new(|[col, row, layer]| {
+            let image = solid.image_at(layer)?;
+            let [left, top] = grid.shifts[image];
+            Some([image, row.checked_sub(top)?, col.checked_sub(left)?])
+        }),
     };
-    let mut all = serde_json::Map::new();
-    all.insert(String::new(), tell(&own));
-    for cut in Cut::all(grid) {
-        let name = format!("-{}", cut.name());
-        all.insert(name, tell(&|point| Some(cut.pixel(grid, point))));
-    }
-    Value::from(all)
+    let cuts = Cut::all(grid).map(|cut| View {
+        name: format!("-{}", cut.name()),
+        ways: cut.ways(),
+        pixel: Box::new(move |point| Some(cut.pixel(grid, point))),
+    });
+    std::iter::once(own).chain(cuts)
 }
 
-/// The pixels that are counted in each image: for each row, from which one to
-/// before which one.
-fn drawn(solid: &Solid, grid: &Grid, points: &[[usize; 3]]) -> Value {
-    type Rows = BTreeMap<usize, Vec<[usize; 3]>>;
-    in_each_view(solid, grid, |place| {
-        let mut pixels: Vec<_> = points.iter().filter_map(|&point| place(point)).collect();
-        pixels.sort_unstable();
-        let mut images = Rows::new();
-        for [image, y, x] in pixels {
-            let rows = images.entry(image).or_default();
-            match rows.last_mut() {
-                Some(last) if last[0] == y && last[2] == x => last[2] += 1,
-                _ => rows.push([y, x, x + 1]),
+/// The pixels that are counted in each image of a view, as JSON: for each row, from
+/// which one to before which one. It is written as it is found, as there may be a
+/// million.
+fn drawn(view: &View<'_>, block: &Block, out: &mut String) {
+    let along = |way: usize| {
+        let (axis, backwards) = view.ways[way];
+        let (first, size) = (block.first[axis], block.size[axis]);
+        (0..size).map(move |at| match backwards {
+            true => first + size - 1 - at,
+            false => first + at,
+        })
+    };
+    let [images, rows, cols] = view.ways.map(|(axis, _)| axis);
+    let mut point = [0; 3];
+    let mut image_before = None;
+    out.push('{');
+    for image in along(0) {
+        point[images] = image;
+        for row in along(1) {
+            point[rows] = row;
+            // The first pixel of those that go on, and the last one.
+            let mut run: Option<([usize; 3], usize)> = None;
+            let mut write = |run: &mut Option<([usize; 3], usize)>| {
+                let Some(([image, y, from], last)) = run.take() else {
+                    return;
+                };
+                let before = match image_before.replace(image) {
+                    Some(before) if before == image => ",",
+                    Some(_) => "],",
+                    None => "",
+                };
+                // Writing to a String cannot fail.
+                let _ = match before {
+                    "," => write!(out, ",[{y},{from},{}]", last + 1),
+                    _ => write!(out, "{before}\"{image}\":[[{y},{from},{}]", last + 1),
+                };
+            };
+            for col in along(2) {
+                point[cols] = col;
+                match (view.pixel)(point).filter(|_| block.has(point)) {
+                    Some(pixel) => match &mut run {
+                        Some((_, last)) => *last = pixel[2],
+                        None => run = Some((pixel, pixel[2])),
+                    },
+                    None => write(&mut run),
+                }
             }
+            write(&mut run);
         }
-        json!(images)
-    })
+    }
+    if image_before.is_some() {
+        out.push(']');
+    }
+    out.push('}');
 }
 
-fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Value, Nothing> {
+/// What there is inside a ball.
+struct Found {
+    region: Region,
+    ml: f64,
+    mean: f64,
+    peak: Option<f64>,
+    pieces: usize,
+}
+
+fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Found, Nothing> {
     let grid = uptake.grid;
     let way: [f64; 3] = std::array::from_fn(|axis| ball.center[axis] - grid.origin[axis]);
     // They are at right angles.
     let center = grid
         .directions
         .map(|direction| direction.iter().zip(way).map(|(a, b)| a * b).sum());
-    let region = counted(uptake, inside(uptake, center, ball.radius)?, rule)?;
-    let count = region.points.len();
-    let ml = count as f64 * grid.mm.iter().product::<f64>() / 1000.0;
-    Ok(json!({
-        "count": count,
-        "ml": ml,
-        "max": highest(&region.values),
-        "top": in_each_view(uptake.solid, grid, |place| json!(place(region.top()))),
-        "mean": region.values.iter().sum::<f64>() / count as f64,
-        "peak": peak(uptake, &region.points),
-        "from": region.from,
-        "pieces": pieces(&region.points),
-        "goes_on": region.goes_on,
-        "drawn": drawn(uptake.solid, grid, &region.points),
-    }))
+    let region = counted(uptake, &Within::new(grid, center, ball.radius)?, rule)?;
+    let count = region.count as f64;
+    Ok(Found {
+        ml: count * grid.mm.iter().product::<f64>() / 1000.0,
+        mean: region.sum / count,
+        peak: peak(uptake, &region),
+        pieces: pieces(&region.block),
+        region,
+    })
+}
+
+impl Nothing {
+    fn told(self) -> Value {
+        match self {
+            Self::Outside => json!({ "none": "outside" }),
+            Self::Missing => json!({ "none": "missing" }),
+            Self::TooMany => json!({ "none": "toomany" }),
+            Self::Empty(from) => json!({ "none": "empty", "from": from }),
+        }
+    }
 }
 
 /// What the page says of a ball, as JSON. `factor` makes a value of the files
@@ -454,12 +539,33 @@ pub(super) fn answer(solid: &Solid, grid: &Grid, factor: f64, ball: Ball, rule: 
         grid,
         factor,
     };
-    let found = work(&uptake, ball, rule).unwrap_or_else(|nothing| match nothing {
-        Nothing::Outside => json!({ "none": "outside" }),
-        Nothing::Missing => json!({ "none": "missing" }),
-        Nothing::Empty(from) => json!({ "none": "empty", "from": from }),
-    });
-    found.to_string().into_bytes()
+    let found = match work(&uptake, ball, rule) {
+        Ok(found) => found,
+        Err(nothing) => return nothing.told().to_string().into_bytes(),
+    };
+    let region = &found.region;
+    let tops = views(solid, grid).map(|view| (view.name, json!((view.pixel)(region.top))));
+    let mut said = json!({
+        "count": region.count,
+        "ml": found.ml,
+        "max": region.max,
+        "top": Value::Object(tops.collect()),
+        "mean": found.mean,
+        "peak": found.peak,
+        "from": region.from,
+        "pieces": found.pieces,
+        "goes_on": region.goes_on,
+    })
+    .to_string();
+    // Inside of the same braces.
+    said.pop();
+    said.push_str(",\"drawn\":{");
+    for (i, view) in views(solid, grid).enumerate() {
+        let _ = write!(said, "{}\"{}\":", if i > 0 { "," } else { "" }, view.name);
+        drawn(&view, &region.block, &mut said);
+    }
+    said.push_str("}}");
+    said.into_bytes()
 }
 
 #[cfg(test)]
@@ -516,8 +622,16 @@ mod tests {
 
     #[test]
     fn what_touches_by_a_corner_is_one_piece() {
-        assert_eq!(pieces(&[[3, 3, 3], [4, 4, 4], [5, 4, 4]]), 1);
-        assert_eq!(pieces(&[[3, 3, 3], [5, 3, 3], [3, 3, 5]]), 3);
-        assert_eq!(pieces(&[[0, 0, 0]]), 1);
+        let parts = |points: &[[usize; 3]]| {
+            let mut block = Block::new([0, 0, 0], [7, 6, 8]);
+            points.iter().for_each(|&point| block.put(point));
+            assert_eq!(block.points().count(), points.len());
+            pieces(&block)
+        };
+        assert_eq!(parts(&[[3, 3, 3], [4, 4, 4], [5, 4, 4]]), 1);
+        assert_eq!(parts(&[[3, 3, 3], [5, 3, 3], [3, 3, 5]]), 3);
+        // The last of a row does not touch the first of the next one.
+        assert_eq!(parts(&[[6, 0, 0], [0, 1, 0], [6, 5, 7]]), 3);
+        assert_eq!(parts(&[[0, 0, 0]]), 1);
     }
 }

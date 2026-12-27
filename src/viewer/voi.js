@@ -17,8 +17,13 @@ window.volumeStore = function (changed) {
   const goodBall = (one) => Boolean(one) && /^\d+(-(sag|cor|tra))?$/.test(one.view) && Number.isInteger(one.at) && one.at >= 0
     && [one.spot, one.size].every((two) => Array.isArray(two) && two.length === 2 && two.every(isNumber))
     && one.size.every((side) => side > 0) && isNumber(one.radius) && one.radius > 0;
+  // Never with an exponent, which the program does not read: a place in thousandths,
+  // and a threshold as it is, or as near as it can be written.
+  const plain = (value) => value.toFixed(3);
+  const exact = (value) => (Number(plain(value)) === value ? plain(value) : value.toFixed(20).slice(0, 24));
+  const goodFrom = (value) => Number.isFinite(value) && value < 1e15 && Number(exact(value)) > 0;
   const goodRule = (one) => Boolean(one) && ["all", "part", "suv"].includes(one.kind)
-    && one.part > 0 && one.part <= 100 && Number.isFinite(one.suv) && one.suv > 0;
+    && goodFrom(one.part) && one.part <= 100 && goodFrom(one.suv);
 
   let balls = [], rule = USUAL;
   try {
@@ -54,9 +59,7 @@ window.volumeStore = function (changed) {
     known.set(route, said);
     changed();
   }
-  // Never with an exponent, which the program does not read.
-  const plain = (value) => value.toFixed(3);
-  const name = () => ({ all: "all", part: plain(rule.part) + "p", suv: plain(rule.suv) })[rule.kind];
+  const name = () => ({ all: "all", part: exact(rule.part) + "p", suv: exact(rule.suv) })[rule.kind];
 
   const seriesOf = (view) => view.split("-")[0];
   return {
@@ -155,7 +158,9 @@ window.petVolumes = function (viewer) {
   const number = (value, most, least = most) => (Number(value.toFixed(most)) || 0)
     .toLocaleString(lang, { minimumFractionDigits: least, maximumFractionDigits: most });
   const suv = (value) => number(value, 2);
-  const ml = (value) => number(value, value < 10 ? 2 : 1);
+  // One that is very small, with its first three figures: it is not nothing.
+  const small = (value) => number(value, window.decimalsOf(value));
+  const ml = (value) => (value < 10 ? small(value) : number(value, 1));
   const has = () => store.of(series.value);
 
   // What is known of a ball, in one line.
@@ -164,7 +169,7 @@ window.petVolumes = function (viewer) {
     if (said === undefined) return across + ": " + texts.waiting;
     if (said === null) return across + ": " + texts.lost;
     if (said.none === "empty") {
-      return across + ": " + (said.from ? texts.empty.replace("[suv]", suv(said.from)) : texts.nothing);
+      return across + ": " + (said.from ? texts.empty.replace("[suv]", small(said.from)) : texts.nothing);
     }
     if (said.none) return across + ": " + texts[said.none];
     const part = said.from !== null;
@@ -174,10 +179,12 @@ window.petVolumes = function (viewer) {
       texts.voxels.replace("[count]", number(said.count, 0)),
     ].join(" · ");
     const more = [];
-    if (part) more.push(texts.from.replace("[suv]", suv(said.from)));
+    if (part) more.push(texts.from.replace("[suv]", small(said.from)));
     if (said.pieces > 1) more.push(texts.pieces.replace("[count]", number(said.pieces, 0)));
     if (said.goes_on) more.push(texts.goeson);
     if (said.peak === null) more.push(texts.nopeak);
+    // What is lost in the sums is not seen in the numbers.
+    else if (said.peak > said.max && suv(said.peak) !== suv(said.max)) more.push(texts.above);
     return [across + ": " + what + ".", ...more].join(" ");
   }
 

@@ -3,6 +3,18 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## 0.1.0-beta.7
+
+- **A very large ball in a PET does not use up the memory.** In a series of 400 x 400 x 400
+  voxels one of 40 cm took 2 GB, which could end the program, and the planes waited
+  for it some 18 seconds. Now a ball may have up to some two million voxels, the page
+  says it if it has more, and the images do not wait.
+- If the SUVpeak is higher than the SUVmax, the page says why next to it: its ball of 1 ml
+  takes in uptake from outside the one that was drawn.
+- A volume or a TLG under 0.1 has its first three figures, and not "0.00 ml".
+- A threshold as low as 0.0004 is used as it is written: it was rounded to nothing, and
+  the page said that it could not be worked out.
+
 ## 0.1.0-beta.6
 
 - **`trasluz nifti` does not replace a file that is already there** unless `--force` is

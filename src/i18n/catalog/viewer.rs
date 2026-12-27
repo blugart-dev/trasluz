@@ -96,7 +96,10 @@ pub(crate) struct ViewerTexts {
     pub(crate) volume_pieces: Text,
     pub(crate) volume_goes_on: Text,
     pub(crate) volume_no_peak: Text,
+    /// Why it can be more than the highest value.
+    pub(crate) volume_peak_above: Text,
     pub(crate) volume_outside: Text,
+    pub(crate) volume_too_many: Text,
     pub(crate) volume_missing: Text,
     pub(crate) volume_empty: Text,
     pub(crate) volume_nothing: Text,

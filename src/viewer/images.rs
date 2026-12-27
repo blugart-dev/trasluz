@@ -1,7 +1,8 @@
 //! The images as the page draws them: one at a time, read when it asks.
 
 use std::fmt;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -45,7 +46,9 @@ pub(super) struct Images {
     last: Mutex<Last>,
     /// The series that are whole in memory, the one that was used last at the
     /// end. It is locked after `last`.
-    solids: Mutex<Vec<(usize, Solid)>>,
+    solids: Mutex<Vec<(usize, Arc<Solid>)>>,
+    /// One ball is measured at a time. It is locked before `solids`.
+    measuring: Mutex<()>,
 }
 
 /// The last file that was read, as it may have many images, and the one before:
@@ -112,6 +115,7 @@ impl Images {
             albums,
             last: Mutex::default(),
             solids: Mutex::default(),
+            measuring: Mutex::default(),
         }
     }
 
@@ -211,17 +215,21 @@ impl Images {
         is_in.then_some((series, ball, rule))
     }
 
-    /// What there is inside it, as JSON.
+    /// What there is inside it, as JSON. It may take a second, and the images do
+    /// not wait for it.
     pub(super) fn uptake(&self, (series, ball, rule): (usize, Ball, Rule)) -> Option<Vec<u8>> {
+        let _alone = self
+            .measuring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let factor = self.albums[series].unit.factor();
-        self.with_solid(series, |solid, grid| {
-            voi::answer(solid, grid, factor, ball, rule)
-        })
+        let (solid, grid) = self.solid(series)?;
+        Some(voi::answer(&solid, grid, factor, ball, rule))
     }
 
-    /// What `work` makes of a whole series, which stays in memory with the one
-    /// that was used before: a PET may be over a CT.
-    fn with_solid<T>(&self, series: usize, work: impl FnOnce(&Solid, &Grid) -> T) -> Option<T> {
+    /// A whole series, which stays in memory with the one that was used before: a PET
+    /// may be over a CT.
+    fn solid(&self, series: usize) -> Option<(Arc<Solid>, &Grid)> {
         let album = &self.albums[series];
         let grid = usable_grid(album)?;
         let mut solids = self.solids.lock().unwrap_or_else(PoisonError::into_inner);
@@ -230,17 +238,17 @@ impl Images {
         } else {
             // Room for it before it is read.
             let bytes = Solid::bytes(album, grid);
-            let before = solids.pop().filter(|(other, _)| {
+            let fits = solids.last().is_some_and(|(other, _)| {
                 let other = &self.albums[*other];
                 let theirs = other.grid.as_ref().map(|grid| Solid::bytes(other, grid));
                 theirs.is_some_and(|theirs| theirs.saturating_add(bytes) <= most_bytes())
             });
-            solids.clear();
-            solids.extend(before);
-            solids.push((series, Solid::load(self, album, grid)?));
+            let rest = solids.len() - usize::from(fits);
+            solids.drain(..rest).for_each(|(_, old)| wait_for(old));
+            solids.push((series, Arc::new(Solid::load(self, album, grid)?)));
         }
         let (_, solid) = solids.last()?;
-        Some(work(solid, grid))
+        Some((Arc::clone(solid), grid))
     }
 
     pub(super) fn picture(&self, place: Place) -> Option<Vec<u8>> {
@@ -253,17 +261,15 @@ impl Images {
             Place::Cut(series, cut, at) => {
                 let window = self.window(series, &mut last).unwrap_or((0.0, 1.0));
                 let album = &self.albums[series];
-                return self.with_solid(series, |solid, grid| {
-                    cut.picture(grid, at, solid, album, window)
-                });
+                let (solid, grid) = self.solid(series)?;
+                return Some(cut.picture(grid, at, &solid, album, window));
             }
             Place::Over(pet, series, cut, at) => {
                 let window = self.window(pet, &mut last).unwrap_or((0.0, 1.0));
                 let unit = self.albums[pet].unit;
                 let canvas = self.canvas(series, cut, at)?;
-                return self.with_solid(pet, |solid, grid| {
-                    fusion::picture(solid, grid, unit, window, &canvas)
-                });
+                let (solid, grid) = self.solid(pet)?;
+                return Some(fusion::picture(&solid, grid, unit, window, &canvas));
             }
         };
         let album = &self.albums[series];
@@ -396,6 +402,14 @@ impl Images {
             });
             made.filter(|_| read.is_ok())
         })
+    }
+}
+
+/// Until nobody else uses a series, which is then forgotten: who does needs nothing
+/// more to end.
+fn wait_for(old: Arc<Solid>) {
+    while Arc::strong_count(&old) > 1 {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

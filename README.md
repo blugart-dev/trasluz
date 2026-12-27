@@ -187,13 +187,15 @@ medical device, and the images it shows are not enough for a diagnosis.**
   - **SUVmax** and **SUVmean** of those voxels, and **TLG** (g), which is SUVmean × MTV.
   - **SUVpeak**: the highest mean of a ball of 1 ml (12.4 mm across) with its middle in the
     middle of one of the counted voxels. It has everything around it, counted or not, and a
-    voxel that is only partly inside counts by that part. Programs differ in all of
+    voxel that is only partly inside counts by that part. So next to something brighter it
+    can be more than the SUVmax, and then the page says so. Programs differ in all of
     this: compare a SUVpeak only with others worked out in the same way.
   - If what is counted reaches the edge of the ball and goes on outside, the page says so.
     **What shines in the ball is counted, healthy or not**: a bladder too.
   - Only in a PET with SUV and with all its slices at the same distance. There is no number
     if the ball goes out of the images or a slice is missing inside, nor a SUVpeak if its
     ball would, or if there are so many voxels (some litres) that it would take too long.
+    A ball has two million voxels at the most: 9 litres with those of 1.65 mm.
 - Each image keeps all that was measured on it, with a list to delete one or all. It is
   still there after going to another image or to the report, and is lost when the tab
   is closed. Nothing is written in the copy.

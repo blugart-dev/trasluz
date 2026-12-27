@@ -3,43 +3,9 @@
 // `viewer_volumes.rs` starts it, makes the images and checks the numbers of the
 // program: here, that the page asks for the right ball and says what it is told.
 import assert from "node:assert";
-import { Page, run, STAGE } from "./browser/browser.mjs";
+import { run, STAGE } from "./browser/browser.mjs";
+import { asked, ball, close, known, listed, open, outline, said, sides, tags, to } from "./browser/volumes.mjs";
 
-async function open(name, tab) {
-  const page = new Page("", tab);
-  await page.settle();
-  await to(page, name);
-  return page;
-}
-async function to(page, name) {
-  const option = page.series.options.find((one) => one.dataset.about?.startsWith(name) && !one.value.endsWith("-all"));
-  assert(option, "no " + name);
-  await page.choose(option.value);
-  page.size = await page.image();
-}
-// From the middle of a ball to a point of its side, in pixels of the image.
-async function ball(page, [x1, y1, x2, y2], size = page.size) {
-  if (page.$("volume").attributes["aria-pressed"] !== "true") page.click("volume");
-  const spot = (x, y) => page.over([x / size.width, y / size.height]);
-  page.drag(spot(x1, y1), spot(x2, y2));
-  await page.settle();
-}
-const listed = (page) => page.$("volumes-list").children.map((one) => one.children[0].textContent);
-const tags = (page) => page.$("tags").children.map((one) => one.textContent);
-const outline = (page) => page.$("outlines").children[1].attributes.d;
-// The sides of the balls themselves, in pixels of the image: middle and radii.
-function sides(page, image) {
-  const { box } = page, svg = page.$("balls");
-  const path = svg.children[1].attributes.d ?? "";
-  assert.equal(svg.classList.has("drawn"), path !== "");
-  assert.equal(svg.children[0].attributes.d ?? "", path);
-  const [wide, high] = [image.width / box.width, image.height / box.height];
-  return [...path.matchAll(/M(\S+) (\S+)A(\S+) (\S+) 0 1 0 (\S+) (\S+?)A[^Z]+Z/g)].map((found) => {
-    const [x1, y, across, down, x2] = found.slice(1).map(Number);
-    return { x: ((x1 + x2) / 2 - box.left + STAGE.left) * wide, y: (y - box.top + STAGE.top) * high, across: across * wide, down: down * high };
-  });
-}
-const close = (got, expected, what) => assert(Math.abs(got - expected) < 1e-3, `${what}: ${got} and not ${expected}`);
 // Where a ball has its side in an image this far from its middle, in mm.
 function sideIs(found, [x, y], radius, far, image, what) {
   if (Math.abs(far) >= radius) {
@@ -58,15 +24,7 @@ const goes = (page, i = 0) => page.$("volumes-list").children[i].children[2];
 // The value of a pixel of an image: its row and its column.
 const valueAt = (image, y, x) => image.raw[y * image.width + x] * image.slope + image.intercept;
 
-const said = (value, digits) => value.toLocaleString("es", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const hinted = (page) => ["how-to-volume", "no-volume", "how-to-measure"].filter((id) => !page.$(id).hidden);
-const asked = (page) => page.requests.filter((route) => route.startsWith("v/"));
-
-// What the program says of the last ball that was asked for.
-async function known(page) {
-  const answer = await page.fetch(asked(page).at(-1));
-  return JSON.parse(new TextDecoder().decode(await answer.arrayBuffer()));
-}
 
 // The pixels inside an outline: those with an odd number of upright sides at
 // their left.
