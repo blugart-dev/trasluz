@@ -567,6 +567,8 @@ pub(crate) struct Cli {
     pub(crate) one_of: With3,
     pub(crate) no_color_mip: Text,
     pub(crate) nifti_name: Text,
+    /// A file with that name, which is not replaced.
+    pub(crate) nifti_there: With1,
     pub(crate) nifti_no_volume: Text,
     /// The file has one distance for all of them.
     pub(crate) nifti_uneven: Text,

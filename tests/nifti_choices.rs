@@ -458,6 +458,65 @@ fn a_scale_of_philips_with_a_doubt_is_not_used() {
     assert_eq!(summary["values"], "standard");
 }
 
+/// A file that is there may be the work of a day: it goes only if somebody says so.
+#[test]
+fn a_file_that_is_there_is_not_replaced_unless_asked() {
+    let dir = series((0..3).map(|at| slice(at, 1.0, 0.0)));
+    let out = TempDir::new("choices-there");
+    for name in ["one.nii", "one.nii.gz"] {
+        let path = out.path().join(name);
+        let first = save(dir.path(), &path, &[]);
+        assert!(first.status.success(), "{}", text(&first.stderr));
+        let good = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "mine").unwrap();
+        let mut all = Vec::new();
+        for lang in ["en", "es", "fr", "de", "pt", "it"] {
+            for more in [&[][..], &["--force=false"]] {
+                let output = save(dir.path(), &path, &[&["--lang", lang], more].concat());
+                let said = text(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{lang}: {said}");
+                assert!(output.stdout.is_empty(), "{lang}");
+                assert!(said.contains(name) && said.contains("--force"), "{said}");
+                assert_eq!(std::fs::read(&path).unwrap(), b"mine", "{lang}");
+                all.push(said);
+            }
+        }
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 6);
+        // Anywhere among the options, as it takes no value.
+        for more in [&["--force"][..], &["--force", "--scale", "standard"]] {
+            std::fs::write(&path, "mine").unwrap();
+            let output = save(dir.path(), &path, more);
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            assert_eq!(std::fs::read(&path).unwrap(), good);
+        }
+    }
+    // It is known before the series is read, but not before what is wrong in the order.
+    let path = out.path().join("one.nii");
+    let said = text(&save(dir.path(), &path, &["--force", "--force"]).stderr);
+    assert!(said.contains("--force"), "{said}");
+    let said = text(&save(dir.path(), &path, &["--force=maybe"]).stderr);
+    assert!(said.contains("--force"), "{said}");
+    // Nor does it make the folder of a name, or take one for a file.
+    let folder = out.path().join("folder.nii");
+    std::fs::create_dir(&folder).unwrap();
+    for more in [&[][..], &["--force"]] {
+        let output = save(dir.path(), &folder, more);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(text(&output.stderr).contains("could not write"));
+        assert!(folder.is_dir());
+    }
+    // New with it is as new without it, and the other commands do not know it.
+    let new = out.path().join("new.nii");
+    assert!(save(dir.path(), &new, &["--force"]).status.success());
+    let mut probe = vec!["probe".to_string(), dir_arg(dir.path())];
+    probe.extend(["--series", SERIES, "--voxel", "0,0,0", "--force"].map(str::to_string));
+    let output = trasluz(&probe);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("--force"));
+}
+
 /// For NIfTI, a slope of 0 is that there is no scale: the reader would give the
 /// stored values.
 #[test]

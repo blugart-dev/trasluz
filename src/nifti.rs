@@ -372,10 +372,15 @@ impl<'a> Nifti<'a> {
         Ok(())
     }
 
-    /// Half a file is worse than none.
-    pub(crate) fn save(&self, path: &Path, packing: Packing) -> Result<(), Error> {
+    /// Half a file is worse than none. One that is there is only touched if this
+    /// `replaces` it.
+    pub(crate) fn save(&self, path: &Path, packing: Packing, replaces: bool) -> Result<(), Error> {
         let lost = |error| Error::Io(error).with_path(path);
-        let mut file = BufWriter::new(File::create(path).map_err(lost)?);
+        let file = match replaces {
+            true => File::create(path),
+            false => File::create_new(path),
+        };
+        let mut file = BufWriter::new(file.map_err(lost)?);
         let saved = match packing {
             Packing::Plain => self.write_to(&mut file).and_then(|()| file.flush()),
             Packing::Gzip => Gzip::new(&mut file).and_then(|mut gzip| {

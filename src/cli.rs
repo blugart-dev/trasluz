@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -201,9 +202,18 @@ fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<()
             )?
             .unwrap_or_default(),
     };
+    let replaces = options.flag("force")?;
     options.finish()?;
     let texts = &lang.texts().cli;
     let packing = Packing::of(&out).ok_or_else(|| said(texts.nifti_name.to_string()))?;
+    let name = out.display().to_string();
+    // A folder is not replaced either way: that is another mistake.
+    let is_there = || fs::symlink_metadata(&out).is_ok_and(|there| !there.is_dir());
+    let there = || said((texts.nifti_there)(&name));
+    // Before the work of reading the series, and again when it is written.
+    if !replaces && is_there() {
+        return Err(there());
+    }
     let unfit = |why: Unfit| {
         said(match why {
             Unfit::NoVolume => texts.nifti_no_volume.to_string(),
@@ -219,8 +229,12 @@ fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     selected.load_native_slices(&all_slices)?;
     let nifti = Nifti::new(&selected.volume, choices).map_err(unfit)?;
     write_warnings(lang, &nifti.warnings())?;
-    nifti.save(&out, packing).map_err(|error| match error {
-        Error::Path { .. } => said((texts.cannot_write)(&out.display().to_string())),
+    let written = nifti.save(&out, packing, replaces);
+    written.map_err(|error| match error {
+        Error::Path { source, .. } => match *source {
+            Error::Io(error) if error.kind() == ErrorKind::AlreadyExists && is_there() => there(),
+            _ => said((texts.cannot_write)(&name)),
+        },
         other => other,
     })?;
     let json = serde_json::to_string(&nifti.summary())

@@ -24,6 +24,10 @@ pub(super) fn shows_free_text(name: &str) -> bool {
     )
 }
 
+/// Of the commands for images, the options that take no value, unless it is after
+/// a `=`.
+const FLAGS: [&str; 1] = ["force"];
+
 /// The value of an option that is on by just being there.
 pub(super) fn parse_flag(lang: Language, name: &str, value: Option<&str>) -> Result<bool, Error> {
     match value
@@ -76,7 +80,10 @@ impl Options {
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let (name, inline) = split_option(lang, &arg.to_string_lossy())?;
-            let value = option_value(lang, &name, inline, &mut args)?;
+            let value = match inline {
+                None if FLAGS.contains(&name.as_str()) => "true".into(),
+                inline => option_value(lang, &name, inline, &mut args)?,
+            };
             let option = format!("--{name}");
             if values.insert(name, value).is_some() {
                 return Err(said((lang.texts().cli.repeated)(&option)));
@@ -127,6 +134,15 @@ impl Options {
         numbers
             .and_then(|numbers| numbers.try_into().ok())
             .ok_or_else(|| said((self.texts().cli.bad_voxel)(&text)))
+    }
+
+    /// Whether an option without a value is there.
+    pub(super) fn flag(&mut self, name: &str) -> Result<bool, Error> {
+        if !self.values.contains_key(name) {
+            return Ok(false);
+        }
+        let value = self.text(name)?;
+        parse_flag(self.lang, name, Some(&value))
     }
 
     /// What one of these words stands for, if the option is there.

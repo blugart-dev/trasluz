@@ -157,6 +157,10 @@ The rest of the decisions of the viewer are in [decisions-viewer.md](decisions-v
   say how it was worked out.
 - The description says the program and nothing else. Not the date, the series nor the
   place, that a person would not look for there.
+- `nifti` does not replace a file without `--force`. It is looked at before reading the
+  series, not to waste minutes, and the file is opened as a new one, so another program that
+  makes it in between does not lose it either. `slice` and `mip` go on replacing theirs:
+  scripts count on it, and a PNG is made again in a second.
 - `.nii.gz` has a compressor of its own (`gzip/squeeze.rs`): the standard library has none,
   and that of `png` is not offered by it. Blocks without compression would also be a right
   file, but as large as the other one, and nobody asks for that name to get that.
