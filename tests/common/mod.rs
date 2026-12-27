@@ -22,6 +22,7 @@ pub mod cli;
 pub mod color;
 pub mod doctor;
 pub mod facts;
+pub mod gunzip;
 pub mod j2k;
 pub mod jpeg;
 pub mod jpeg_dct;

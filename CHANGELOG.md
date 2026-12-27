@@ -11,6 +11,8 @@ with `0.`, anything may change from one to the next.
   with its slices at even distances; if a slice is missing inside the ball, or the ball goes
   out of the images, there is no number. The README says how each one is worked out: there
   is more than one way, and other programs may give other numbers.
+- **`trasluz nifti` saves `.nii.gz`** if the name in `--out` ends so, with a compressor of
+  its own. Inside is the same file as in `.nii`.
 
 ## 0.1.0-beta.5
 

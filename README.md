@@ -188,7 +188,7 @@ medical device, and the images it shows are not enough for a diagnosis.**
     **What shines in the ball is counted, healthy or not**: a bladder too.
   - Only in a PET with SUV and with all its slices at the same distance. There is no number
     if the ball goes out of the images or a slice is missing inside, nor a SUVpeak if its
-    ball would.
+    ball would, or if there are so many voxels (some litres) that it would take too long.
 - Each image keeps all that was measured on it, with a list to delete one or all. It is
   still there after going to another image or to the report, and is lost when the tab
   is closed. Nothing is written in the copy.
@@ -307,7 +307,7 @@ trasluz series <dir>
 trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
-trasluz nifti <dir> --series UID --out f.nii [--tilt resample|matrix] [--scale philips]
+trasluz nifti <dir> --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale philips]
 trasluz tags <file> [--show-free-text]
 trasluz <folder, disc or ZIP>
 trasluz doctor <folder, disc or ZIP> [--out report.html] [--json-out report.json] [--show-free-text]
@@ -473,8 +473,8 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
 
 ### `trasluz nifti ...`
 
-Saves a grayscale series as one NIfTI-1 file (`.nii`, without compression) for the
-programs of neuroimaging, and writes to stdout what it has: `size`, `spacing_mm`,
+Saves a grayscale series as one NIfTI-1 file for the programs of neuroimaging (`.nii`, or
+`.nii.gz` to have it compressed: the name in `--out` says which), and writes to stdout what it has: `size`, `spacing_mm`,
 `datatype`, `scl_slope`, `scl_inter`, `values`, `affine`, `straight`, `gantry_tilt_deg` if
 it was tilted, `resampled`, `fill_value` if it was, `largest_error_mm` and `warnings`.
 
@@ -504,7 +504,10 @@ it was tilted, `resampled`, `fill_value` if it was, `largest_error_mm` and `warn
   from its place, the series is refused: nothing is made up to fill it.
   `largest_error_mm` is how far the worst one is from where the matrix puts it.
 - One volume for each file: each moment, echo or direction of diffusion is a series of
-  its own in `trasluz series`. There are no `.bval` and `.bvec`, nor `.nii.gz`.
+  its own in `trasluz series`. There are no `.bval` and `.bvec`.
+- `.nii.gz` has the same file inside, byte for byte, and takes about half of the room (from
+  a tenth to three quarters in public series), little more than with `gzip -6`. The same
+  images always give the same file: it says neither its name nor the date.
 - The file has nothing of the patient in its header. **But from a scan of a head the face
   can be rebuilt**, and a name written in the pixels stays there.
 - The places and values have been compared with a reader written apart, not with those of

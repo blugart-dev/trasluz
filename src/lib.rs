@@ -5,9 +5,11 @@
 
 mod base64;
 pub mod cli;
+mod crc;
 pub mod dicom;
 pub mod doctor;
 pub mod error;
+mod gzip;
 mod hash;
 pub mod i18n;
 mod identity;

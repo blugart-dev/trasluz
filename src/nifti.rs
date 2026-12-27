@@ -1,4 +1,4 @@
-//! A series as a NIfTI-1 file (`.nii`), for the programs of neuroimaging.
+//! A series as a NIfTI-1 file (`.nii` or `.nii.gz`), for the programs of neuroimaging.
 //!
 //! The voxels stay as they are and in their order: column, row and slice, as in
 //! `probe`. Where they are in the body goes in the matrix of the file. DICOM
@@ -17,6 +17,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::Error;
+use crate::gzip::Gzip;
 use crate::volume::{SliceData, Volume, philips::warnings_with_it};
 
 mod place;
@@ -60,6 +61,25 @@ pub(crate) enum Tilt {
     Resample,
     /// To leave them as they are, and say it only in the matrix.
     Matrix,
+}
+
+/// The two names that programs know these files by. One with another name would
+/// not be opened, or not as what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Packing {
+    Plain,
+    Gzip,
+}
+
+impl Packing {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+        match name {
+            name if name.ends_with(".nii") => Some(Self::Plain),
+            name if name.ends_with(".nii.gz") => Some(Self::Gzip),
+            _ => None,
+        }
+    }
 }
 
 /// Which values to save.
@@ -331,7 +351,7 @@ impl<'a> Nifti<'a> {
         self.summary().warnings
     }
 
-    fn write_to(&self, mut out: impl Write) -> io::Result<()> {
+    fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&header(self.size, &self.place, self.stored))?;
         out.write_all(&[0; VOXELS_AT - HEADER])?;
         for (at, (slice, scale)) in self.volume.data.iter().zip(&self.scales).enumerate() {
@@ -349,14 +369,22 @@ impl<'a> Nifti<'a> {
             };
             out.write_all(&bytes)?;
         }
-        out.flush()
+        Ok(())
     }
 
     /// Half a file is worse than none.
-    pub(crate) fn save(&self, path: &Path) -> Result<(), Error> {
+    pub(crate) fn save(&self, path: &Path, packing: Packing) -> Result<(), Error> {
         let lost = |error| Error::Io(error).with_path(path);
-        let file = File::create(path).map_err(lost)?;
-        self.write_to(BufWriter::new(file)).map_err(|error| {
+        let mut file = BufWriter::new(File::create(path).map_err(lost)?);
+        let saved = match packing {
+            Packing::Plain => self.write_to(&mut file).and_then(|()| file.flush()),
+            Packing::Gzip => Gzip::new(&mut file).and_then(|mut gzip| {
+                self.write_to(&mut gzip)?;
+                gzip.finish()
+            }),
+        };
+        drop(file);
+        saved.map_err(|error| {
             let _ = fs::remove_file(path);
             lost(error)
         })

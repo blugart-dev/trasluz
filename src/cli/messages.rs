@@ -112,7 +112,7 @@ pub(super) fn help(lang: Language) -> String {
         ),
         (
             format!(
-                "nifti {folder} --series UID --out f.nii [--tilt resample|matrix] [--scale standard|philips]"
+                "nifti {folder} --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale standard|philips]"
             ),
             texts.nifti,
         ),

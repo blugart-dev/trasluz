@@ -8,6 +8,7 @@ use std::process::Output;
 
 use common::cli::{dir_arg, trasluz};
 use common::color::{ColorSpec, picture};
+use common::gunzip::gunzip;
 use common::nifti::Nifti;
 use common::*;
 use serde_json::Value;
@@ -158,6 +159,54 @@ fn the_values_are_those_of_the_images() {
     assert_eq!([0, 1, 2].map(|at| values[at * each]), [2.5, 5.0, 7.5]);
 }
 
+/// The same file, only smaller, by a reader that shares nothing with what wrote it.
+#[test]
+fn compressed_it_is_the_same_file() {
+    // Large enough for several pieces, with noise, steps and nothing at all: each
+    // goes in its own way.
+    let (rows, cols) = (256, 300);
+    let mut state = 11u32;
+    let mut noise = |bits: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> (32 - bits)) as i32
+    };
+    let dir = TempDir::new("nifti-gzip");
+    for at in 0..12 {
+        let mut spec = straight(at);
+        (spec.rows, spec.cols) = (rows, cols);
+        spec.samples = (0..i32::from(rows) * i32::from(cols))
+            .map(|pixel| match at {
+                0..4 => noise(16),
+                4..7 => 1000 + noise(5),
+                7..9 => pixel / 300 * 7,
+                _ => 0,
+            })
+            .collect();
+        write(&dir, at, &spec);
+    }
+    let out = TempDir::new("nifti-gzip-out");
+    let kept = |name: &str| {
+        let path = out.path().join(name);
+        let output = save(dir.path(), &path, &[]);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{said}");
+        (std::fs::read(path).expect("the file"), output.stdout, said)
+    };
+    let plain = kept("one.nii");
+    let packed = kept("one.nii.gz");
+    assert!(gunzip(&packed.0) == plain.0);
+    assert_eq!((&packed.1, &packed.2), (&plain.1, &plain.2));
+    assert_eq!(
+        Nifti::of(gunzip(&packed.0)).size,
+        [usize::from(cols), usize::from(rows), 12]
+    );
+    // A third of it is noise, that nothing makes smaller.
+    let part = packed.0.len() as f64 / plain.0.len() as f64;
+    assert!((0.33..0.5).contains(&part), "{part}");
+    // Always the same, and with the name in any case. Nor does it say the name.
+    assert!(kept("OTHER.NII.GZ").0 == packed.0);
+}
+
 /// What does not fit is not saved, and nobody is left with half a file.
 #[test]
 fn what_the_file_could_not_tell_is_refused() {
@@ -179,8 +228,11 @@ fn what_the_file_could_not_tell_is_refused() {
         (&gap, "a.nii", "some slice is missing"),
         (&one, "a.nii", "two slices or more"),
         (&color, "a.nii", "in greyscale"),
-        (&good, "a.nii.gz", "must end in .nii"),
+        (&gap, "a.nii.gz", "some slice is missing"),
         (&good, "a", "must end in .nii"),
+        (&good, "a.gz", "in .nii.gz"),
+        (&good, "nii.gz", "in .nii.gz"),
+        (&good, "a.nii.zip", "in .nii.gz"),
     ] {
         let out = TempDir::new("nifti-refused");
         let path = out.path().join(name);

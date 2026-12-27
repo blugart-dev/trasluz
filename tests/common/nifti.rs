@@ -22,8 +22,12 @@ impl Nifti {
     }
 
     pub fn read(path: &Path) -> Self {
+        Self::of(std::fs::read(path).expect("the NIfTI file"))
+    }
+
+    pub fn of(bytes: Vec<u8>) -> Self {
         let mut file = Self {
-            bytes: std::fs::read(path).expect("the NIfTI file"),
+            bytes,
             size: [0; 3],
         };
         assert_eq!(file.bytes[..4], 348_i32.to_le_bytes());

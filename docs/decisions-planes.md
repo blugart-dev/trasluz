@@ -157,8 +157,20 @@ The rest of the decisions of the viewer are in [decisions-viewer.md](decisions-v
   say how it was worked out.
 - The description says the program and nothing else. Not the date, the series nor the
   place, that a person would not look for there.
-- Not done: `.nii.gz` (it would need to compress), several volumes in a file, the gradients
-  of diffusion, segmentations.
+- `.nii.gz` has a compressor of its own (`gzip/squeeze.rs`): the standard library has none,
+  and that of `png` is not offered by it. Blocks without compression would also be a right
+  file, but as large as the other one, and nobody asks for that name to get that.
+  - Each piece of 1 MiB is compressed alone, so that they can be done at the same time. It
+    only loses what the beginning of one repeats of the one before. The pieces are the same
+    with any number of threads, and so is the file.
+  - Each block is written in the smallest of three ways: with repetitions, only with codes
+    for each byte, or as it is. Images with noise have few repetitions, and a short one may
+    take more than its bytes. Those of three bytes are not looked for: the search is simpler,
+    and in nine public series the size is within two points in a hundred of that of `gzip -6`.
+  - No name and no date in its header: the name may be that of a person.
+  - The name of the file says which one it is. An option could be at odds with it, and then
+    the programs that go by the name would not open it.
+- Not done: several volumes in a file, the gradients of diffusion, segmentations.
 
 ## The elements of a file
 

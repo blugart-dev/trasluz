@@ -1,7 +1,7 @@
 //! Command-line argument parsing and command execution.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::doctor::{DoctorOptions, Status, diagnose_path};
 use crate::error::Error;
 use crate::i18n::Language;
-use crate::nifti::{Choices, Nifti, Tilt, Unfit, Values};
+use crate::nifti::{Choices, Nifti, Packing, Tilt, Unfit, Values};
 use crate::render::{
     RenderedImage, render_mip, render_slice, slice_required_native_slices, write_png,
 };
@@ -203,14 +203,7 @@ fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     };
     options.finish()?;
     let texts = &lang.texts().cli;
-    let is_nii = |name: &OsStr| {
-        name.to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".nii")
-    };
-    if !out.file_name().is_some_and(is_nii) {
-        return Err(said(texts.nifti_name.to_string()));
-    }
+    let packing = Packing::of(&out).ok_or_else(|| said(texts.nifti_name.to_string()))?;
     let unfit = |why: Unfit| {
         said(match why {
             Unfit::NoVolume => texts.nifti_no_volume.to_string(),
@@ -226,7 +219,7 @@ fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     selected.load_native_slices(&all_slices)?;
     let nifti = Nifti::new(&selected.volume, choices).map_err(unfit)?;
     write_warnings(lang, &nifti.warnings())?;
-    nifti.save(&out).map_err(|error| match error {
+    nifti.save(&out, packing).map_err(|error| match error {
         Error::Path { .. } => said((texts.cannot_write)(&out.display().to_string())),
         other => other,
     })?;
