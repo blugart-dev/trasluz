@@ -115,6 +115,15 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
     also be counted. Without it, a ball that is too small gives a small volume that looks right.
   - SUV and places have the same conditions as anywhere else in the page (`Unit::Suv`,
     `usable_grid`). If they are not met the button is off, and says why.
+  - **The ball is drawn wherever it goes through an image, whatever its numbers are**, and
+    also if there are none. A first version outlined only what was counted: in a real PET it
+    was in slices that were not on the screen, and there were numbers of nothing that could
+    be seen. The page works it out from the places of the images, without waiting for the
+    program. It is dashed and of another colour, as in a small ball both lines nearly touch.
+  - In three planes the cross goes to the highest value after drawing it, as that is where
+    something is counted. Not if a person does anything before the answer comes. With one
+    image there is no cross, and changing the slice that somebody has just drawn on would be
+    a surprise: there it is a button.
   - Only the middle, the radius and the rule are kept, in the `sessionStorage` of the tab.
 - The place of a slice is its distance to the origin along the line across it, with the
   letters of where that is: the same in slices that lean, where the `z` of the corner

@@ -53,11 +53,13 @@ window.planeMath = (function () {
   "use strict";
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const from = (a, b) => [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  // How far a point is from a plane, in mm, with its side.
+  const height = (plane, point) => dot(plane.normal, from(plane.corner, point));
   const spot = (plane, u, v) => plane.corner.map((one, i) => one + u * plane.across[i] + v * plane.down[i]);
   // Between two planes, from 0 to 90 degrees, whichever side they are seen from.
   const angle = (a, b) => Math.acos(Math.min(1, Math.abs(dot(a.normal, b.normal)))) * 180 / Math.PI;
   // How far the middle of an image is from a plane, with its side.
-  const away = (plane, other) => dot(plane.normal, from(plane.corner, spot(other, 0.5, 0.5)));
+  const away = (plane, other) => height(plane, spot(other, 0.5, 0.5));
 
   // Of several distances, the smallest, and of the same ones the nearest to `now`.
   // There may be many images in one place: of other moments, or of other kinds.
@@ -73,6 +75,7 @@ window.planeMath = (function () {
 
   return {
     angle,
+    height,
     // A point of an image, from parts of its width and its height.
     spot,
     // And the other way: the parts of an image at which a point is.
@@ -81,7 +84,7 @@ window.planeMath = (function () {
       return [plane.across, plane.down].map((side) => dot(way, side) / dot(side, side));
     },
     // Which one of a stack goes nearest to a point.
-    through: (planes, point, now) => smallest(planes.map((plane) => dot(plane.normal, from(plane.corner, point))), now).index,
+    through: (planes, point, now) => smallest(planes.map((plane) => height(plane, point)), now).index,
     // Which of `others` goes nearest to the middle of an image.
     nearest: (plane, others, now) => smallest(others.map((other) => away(other, plane)), now),
     // How far the slices of a stack are from one of them.

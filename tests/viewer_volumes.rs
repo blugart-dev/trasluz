@@ -193,6 +193,18 @@ fn a_ball_has_what_is_inside_of_it() {
             &what,
         );
         near(&said["max"], most(&counted), 1e-6, &what);
+        // Where that one is, in the slices and in the cuts.
+        let top = |view: &str| -> [usize; 3] {
+            std::array::from_fn(|i| said["top"][view][i].as_u64().unwrap() as usize)
+        };
+        let highest = counted
+            .iter()
+            .max_by(|a, b| pet.suv(**a).total_cmp(&pet.suv(**b)))
+            .unwrap();
+        let &[slice, y, x] = highest;
+        assert_eq!(top(""), [pet.image(slice), y, x], "{what}");
+        assert_eq!(top("-cor"), [y, SLICES - 1 - slice, x], "{what}");
+        assert_eq!(top("-sag"), [x, SLICES - 1 - slice, y], "{what}");
         let sum: f64 = counted.iter().map(|one| pet.suv(*one)).sum();
         near(&said["mean"], sum / count, 1e-6, &what);
         match from {
@@ -388,6 +400,22 @@ fn the_page_measures_them() {
         spec.ipp[2] = 100.0 + (slice * slice) as f64;
     });
     run_page(Open::new(dir.path(), Language::Es), "viewer_volumes.mjs");
+}
+
+/// In a small one both lines are nearly in the same place.
+#[test]
+fn a_ball_is_not_taken_for_what_is_counted() {
+    let css = include_str!("../src/viewer/viewer.css");
+    let [ball, counted] = ["#balls path {", "#outlines path {"].map(|of| {
+        let (rule, _) = css.split_once(of).unwrap().1.split_once('}').unwrap();
+        let colour = rule.split_once("stroke: ").unwrap().1;
+        (
+            colour.split_once(';').unwrap().0,
+            rule.contains("dasharray"),
+        )
+    });
+    assert_ne!(ball.0, counted.0);
+    assert_eq!((ball.1, counted.1), (true, false));
 }
 
 /// In every language, with the definition of what is told.

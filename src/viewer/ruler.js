@@ -4,8 +4,9 @@
 // `$` finds an element of the panel by its name; `shown` gives the image on the
 // screen, if any, and `name` its name if it is the one that is wanted;
 // `measures` has those of each image; `point`, where a pointer is, in pixels of
-// the image; `changed` is told when another tool is chosen; and `over` gives the
-// value of the PET that is over a pixel, if there is one.
+// the image; `changed` is told when another tool is chosen; `over` gives the value
+// of the PET that is over a pixel, if there is one; and `volumes` has what those
+// of a PET need besides.
 window.imageRuler = function (viewer) {
   "use strict";
   const { $, shown, name, measures, point, changed, over: petAt } = viewer;
@@ -17,7 +18,7 @@ window.imageRuler = function (viewer) {
     measure: "how-to-measure", angle: "how-to-angle", ellipse: "how-to-area", rectangle: "how-to-area",
     volume: "how-to-volume",
   };
-  const volumes = window.petVolumes({ $, shown, name, store: measures.volumes });
+  const volumes = window.petVolumes({ $, shown, name, store: measures.volumes, ...viewer.volumes });
   let tool = null;
   let drawing = null;       // what the hand is drawing
   let first = null;         // the first line of an angle that has no second one
@@ -120,7 +121,10 @@ window.imageRuler = function (viewer) {
     const size = [reading.offsetWidth, reading.offsetHeight];
     const room = [stage.clientWidth - size[0], stage.clientHeight - size[1]];
     const inside = (value, i) => Math.max(0, Math.min(room[i], value));
-    const places = (isArea(one.kind) ? besideArea : besideLine)(ends, size, inside);
+    const [x, y] = ends, far = Math.hypot(ends[2] - x, ends[3] - y);
+    // Outside of a ball, and not next to its radius.
+    const places = one.kind === "volume" ? besideArea([x - far, y - far, x + far, y + far], size, inside)
+      : (isArea(one.kind) ? besideArea : besideLine)(ends, size, inside);
     const box = ([left, top]) => [left, top, left + size[0], top + size[1]];
     const free = (place) => taken.every(([left, top, right, bottom]) => {
       const mine = box(place);
@@ -137,13 +141,13 @@ window.imageRuler = function (viewer) {
 
   function outline(kind, [x1, y1, x2, y2]) {
     if (kind === "volume") {
-      const far = Math.hypot(x2 - x1, y2 - y1), half = `A${far} ${far} 0 1 0 `;
-      return `M${x1 - far} ${y1}${half}${x1 + far} ${y1}${half}${x1 - far} ${y1}Z`;
+      // With its radius, which is what the hand draws.
+      const far = Math.hypot(x2 - x1, y2 - y1);
+      return `${window.ovalOf(x1, y1, far, far)}M${x1} ${y1}L${x2} ${y2}`;
     }
     if (kind === "rectangle") return `M${x1} ${y1}H${x2}V${y2}H${x1}Z`;
     if (kind !== "ellipse") return `M${x1} ${y1}L${x2} ${y2}`;
-    const half = `A${Math.abs(x2 - x1) / 2} ${Math.abs(y2 - y1) / 2} 0 1 0 `, y = (y1 + y2) / 2;
-    return `M${x1} ${y}${half}${x2} ${y}${half}${x1} ${y}Z`;
+    return window.ovalOf((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2);
   }
 
   // The children of `parent`, as many as `count`: those that there were stay.

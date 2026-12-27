@@ -111,7 +111,7 @@ window.measureReader = function (texts) {
       const [x1, y1, x2, y2] = one.ends;
       const mm = Math.hypot((x2 - x1) * scale[1], (y2 - y1) * scale[0]);
       // Of a ball, from its middle to its side.
-      text = one.kind === "volume" ? "⌀ " + number(2 * mm, 1, 1) + " mm" : "≈ " + number(mm, 1, 1) + " mm";
+      text = one.kind === "volume" ? `r ${number(mm, 1, 1)} mm\n⌀ ${number(2 * mm, 1, 1)} mm` : "≈ " + number(mm, 1, 1) + " mm";
     }
     return { short: text, long: text };
   }

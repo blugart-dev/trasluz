@@ -6,8 +6,8 @@
 // of the rest: it is told when another series is `chosen`, when the panel is `used`
 // or has `moved` by hand, when another image is `seen`, and when its `settings` have
 // `changed`; `bars` says why this series must not be shown here, if so; `crossings`,
-// where the other images go through this one; and `crosses`, if dragging takes
-// them to a point, which `take` is told. With another image next to it, `scale` is
+// where the other images go through this one; `crosses`, if dragging takes them to
+// a point, which `take` is told; and `volumes`, what those of a PET need. With another image next to it, `scale` is
 // how large both are, `most` how much they can be enlarged, and `framed` is told
 // when this one is enlarged or moved.
 window.imagePanel = function (given) {
@@ -400,6 +400,7 @@ window.imagePanel = function (given) {
   });
   const ruler = window.imageRuler({
     $, shown: () => shown, name: () => current, measures, point, changed, over: (pixel) => fusion.at(pixel),
+    volumes: { ...page.volumes, visit: (top) => page.volumes.visit(self, top) },
   });
   const saver = window.viewSaver({
     $, shown: () => shown, name: () => current, whole: () => !fusion.late, without: () => fusion.without,
@@ -735,6 +736,20 @@ window.imagePanel = function (given) {
       if (!count) return;
       player.stop();
       see(to);
+    },
+    // To a pixel of this series, in the middle if it is enlarged: `top` has its
+    // image, its row and its column in the slices and in each cut.
+    visit(top) {
+      const [number, inside] = series.value.split("-");
+      // The whole body at once has no slices.
+      if (inside === "all") {
+        series.value = number;
+        choose(top[""][0]);
+        return;
+      }
+      const [index, y, x] = top[series.value.slice(number.length)];
+      self.follow(index);
+      if (shown && zoom > 1) self.frame(zoom, [(x + 0.5) / shown.width, (y + 0.5) / shown.height]);
     },
     // The other image is another one: whether this may be next to it.
     review() {

@@ -102,6 +102,8 @@ pub(crate) struct ViewerTexts {
     pub(crate) volume_nothing: Text,
     pub(crate) volume_waiting: Text,
     pub(crate) volume_lost: Text,
+    /// A button: to the voxel with the highest value.
+    pub(crate) volume_top: Text,
     /// What each number is.
     pub(crate) about_volume: Text,
     /// Two series side by side, and back to one.

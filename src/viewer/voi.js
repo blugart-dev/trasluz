@@ -3,8 +3,9 @@
 // here it is asked for, drawn in every image that it goes through, and told.
 //
 // A ball is only a drawing, as a measurement: `view`, the series or the cut where
-// it was drawn; `at`, its image; `spot`, its middle in pixels of it; and `radius`,
-// in mm. What is counted of them is one rule for all, to compare them.
+// it was drawn; `at`, its image; `spot`, its middle in pixels of it; `size`, how
+// many it has across and down; and `radius`, in mm. What is counted of them is one
+// rule for all, to compare them.
 
 // They are of the tab. `changed` is told of each change.
 window.volumeStore = function (changed) {
@@ -14,7 +15,8 @@ window.volumeStore = function (changed) {
   const USUAL = { kind: "part", part: 41, suv: 2.5 };
   const isNumber = (one) => Number.isFinite(one) && one >= 0;
   const goodBall = (one) => Boolean(one) && /^\d+(-(sag|cor|tra))?$/.test(one.view) && Number.isInteger(one.at) && one.at >= 0
-    && Array.isArray(one.spot) && one.spot.length === 2 && one.spot.every(isNumber) && isNumber(one.radius) && one.radius > 0;
+    && [one.spot, one.size].every((two) => Array.isArray(two) && two.length === 2 && two.every(isNumber))
+    && one.size.every((side) => side > 0) && isNumber(one.radius) && one.radius > 0;
   const goodRule = (one) => Boolean(one) && ["all", "part", "suv"].includes(one.kind)
     && one.part > 0 && one.part <= 100 && Number.isFinite(one.suv) && one.suv > 0;
 
@@ -85,6 +87,13 @@ window.volumeStore = function (changed) {
   };
 };
 
+// A circle, or an ellipse, as a path: its middle and how far its sides are.
+window.ovalOf = function (x, y, across, down) {
+  "use strict";
+  const half = `A${across} ${down} 0 1 0 `;
+  return `M${x - across} ${y}${half}${x + across} ${y}${half}${x - across} ${y}Z`;
+};
+
 // The outline of some pixels, as a path. `rows` has, for each one, its number and
 // from which pixel to before which one; `across` and `down` give the place on the
 // screen of a side of a pixel.
@@ -135,11 +144,12 @@ window.outlineOf = function (rows, across, down) {
 
 // The volumes of the series of a panel: `$` finds an element of it by its name,
 // `shown` gives the image on the screen, if any, and `name` its name if it is the
-// one that is wanted.
+// one that is wanted; `planes` has where the images are; `visit` goes to a pixel of
+// them; and `added` is told of a volume that is new.
 window.petVolumes = function (viewer) {
   "use strict";
-  const { $, shown, name, store } = viewer;
-  const stage = $("stage"), canvas = $("picture"), series = $("series"), lines = $("outlines"), tags = $("tags");
+  const { $, shown, name, store, planes, visit, added } = viewer;
+  const stage = $("stage"), canvas = $("picture"), series = $("series"), tags = $("tags");
   const list = $("volumes-list"), rule = $("rule"), from = $("from");
   const texts = list.dataset, lang = document.documentElement.lang;
   const number = (value, most, least = most) => (Number(value.toFixed(most)) || 0)
@@ -175,19 +185,27 @@ window.petVolumes = function (viewer) {
     $("volumes").hidden = !balls.length;
     const items = [...list.children].slice(0, balls.length);
     while (items.length < balls.length) {
-      const item = document.createElement("li"), forget = document.createElement("button");
-      forget.setAttribute("type", "button");
+      const item = document.createElement("li");
+      const [forget, go] = ["button", "button"].map((tag) => document.createElement(tag));
+      for (const button of [forget, go]) button.setAttribute("type", "button");
       forget.setAttribute("aria-label", texts.erase);
       forget.setAttribute("title", texts.erase);
       forget.textContent = "×";
-      forget.addEventListener("click", () => store.remove(has()[[...list.children].indexOf(item)]));
-      item.replaceChildren(document.createElement("span"), forget);
+      const its = () => has()[[...list.children].indexOf(item)];
+      forget.addEventListener("click", () => store.remove(its()));
+      go.textContent = texts.top;
+      go.addEventListener("click", () => {
+        const said = store.said(its());
+        if (said && said.top) visit(said.top);
+      });
+      item.replaceChildren(document.createElement("span"), forget, go);
       items.push(item);
     }
     if (items.length !== list.children.length) list.replaceChildren(...items);
     balls.forEach((ball, i) => {
-      const text = tell(ball), place = items[i].children[0];
+      const text = tell(ball), [place, , go] = items[i].children, said = store.said(ball);
       if (place.textContent !== text) place.textContent = text;
+      go.hidden = !(said && said.top);
     });
     const { kind, part, suv: least } = store.rule;
     rule.value = kind;
@@ -196,10 +214,33 @@ window.petVolumes = function (viewer) {
     if (document.activeElement !== from) from.value = kind === "part" ? part : least;
   }
 
-  // What is counted in the image on the screen, and the number of each ball.
+  // Where a ball has its side in the image on the screen, in pixels: its middle, and
+  // how far it is across and down. Null if it does not go through it, or while it
+  // is not known where the image is.
+  function sideOf(ball, image) {
+    const here = planes.at(name()), its = planes.at(ball.view + "/" + ball.at);
+    const oval = ([x, y], mm) => ({ x, y, across: mm / image.colMm, down: mm / image.rowMm });
+    if (name() === ball.view + "/" + ball.at) return oval(ball.spot, ball.radius);
+    if (!here || !its) return null;
+    const { spot, height, parts } = window.planeMath;
+    const middle = spot(its, ball.spot[0] / ball.size[0], ball.spot[1] / ball.size[1]);
+    const left = ball.radius ** 2 - height(here, middle) ** 2;
+    // What only touches it is lost in the sums.
+    if (left < -1e-6 * ball.radius ** 2) return null;
+    const [u, v] = parts(here, middle);
+    return oval([u * image.width, v * image.height], Math.sqrt(Math.max(0, left)));
+  }
+
+  function put(id, paths) {
+    $(id).classList.toggle("drawn", paths.length > 0);
+    for (const part of $(id).children) part.setAttribute("d", paths.join(""));
+  }
+
+  // The balls in the image on the screen, what is counted of them there, and the
+  // number of each one.
   function outline(balls) {
     const image = shown(), here = image && name();
-    const paths = [], marks = [];
+    const paths = [], sides = [], marks = [];
     const box = canvas.getBoundingClientRect(), around = stage.getBoundingClientRect();
     if (here) {
       const [view, at] = name().split("/");
@@ -207,15 +248,23 @@ window.petVolumes = function (viewer) {
       const down = (y) => box.top - around.top + y / image.height * box.height;
       balls.forEach((ball, i) => {
         const said = store.said(ball), drawn = said && said.drawn && said.drawn[view.slice(view.split("-")[0].length)];
-        const rows = drawn && drawn[at];
-        if (!rows) return;
-        paths.push(window.outlineOf(rows, across, down));
-        const right = Math.max(...rows.map(([, , to]) => to)), top = Math.min(...rows.map(([y]) => y));
-        marks.push({ text: "V" + (i + 1), left: across(right) + 4, top: down(top) - 12 });
+        const rows = drawn && drawn[at], side = sideOf(ball, image);
+        if (rows) paths.push(window.outlineOf(rows, across, down));
+        let corner = null;
+        if (side) {
+          const [x, y] = [across(side.x), down(side.y)];
+          const [wide, high] = [across(side.x + side.across) - x, down(side.y + side.down) - y];
+          sides.push(window.ovalOf(x, y, wide, high));
+          // Up and to the right of it.
+          corner = [x + wide * Math.SQRT1_2, y - high * Math.SQRT1_2];
+        } else if (rows) {
+          corner = [across(Math.max(...rows.map(([, , to]) => to))), down(Math.min(...rows.map(([y]) => y)))];
+        }
+        if (corner) marks.push({ text: "V" + (i + 1), left: corner[0] + 4, top: corner[1] - 12 });
       });
     }
-    lines.classList.toggle("drawn", paths.length > 0);
-    for (const part of lines.children) part.setAttribute("d", paths.join(""));
+    put("outlines", paths);
+    put("balls", sides);
     tags.replaceChildren(...marks.map(({ text, left, top }) => {
       const mark = document.createElement("p");
       mark.textContent = text;
@@ -249,9 +298,11 @@ window.petVolumes = function (viewer) {
       outline(balls);
     },
     // From its middle to a point of its side, in pixels of the image.
-    add([x1, y1, x2, y2], { rowMm, colMm }) {
-      const [view, at] = name().split("/");
-      store.add({ view, at: Number(at), spot: [x1, y1], radius: Math.hypot((x2 - x1) * colMm, (y2 - y1) * rowMm) });
+    add([x1, y1, x2, y2], { width, height, rowMm, colMm }) {
+      const [view, at] = name().split("/"), radius = Math.hypot((x2 - x1) * colMm, (y2 - y1) * rowMm);
+      const ball = { view, at: Number(at), spot: [x1, y1], size: [width, height], radius };
+      added(ball);
+      store.add(ball);
     },
   };
 };

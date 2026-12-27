@@ -18,7 +18,7 @@ window.viewSaver = function (viewer) {
   // The longest side of the picture, in pixels.
   const MOST = 4096;
   // Those of `viewer.css`.
-  const BACK = "#12161bd9", TEXT = "#e8edf1", MUTED = "#a9b4be", WARN = "#f0b64a", LINE = "#ffe14d", VOLUME = "#7dffa0";
+  const BACK = "#12161bd9", TEXT = "#e8edf1", MUTED = "#a9b4be", WARN = "#f0b64a", LINE = "#ffe14d", VOLUME = "#7dffa0", BALL = "#d9a6ff";
   const font = (size, weight = 600) => `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
 
   const ready = () => Boolean(shown() && name() && whole());
@@ -198,6 +198,7 @@ window.viewSaver = function (viewer) {
     stripes(pen, place, image.missing || [], "#57452a", 5, "#12161b");
     stripes(pen, place, without(), "#6fb1ffa6", 2);
     stroke(pen, "crossing", "#59d3ff", 4, [9, 7]);
+    stroke(pen, "balls", BALL, 4, [3, 5]);
     stroke(pen, "outlines", VOLUME, 4, []);
     marks(pen);
     stroke(pen, "ruler", LINE, 5, []);

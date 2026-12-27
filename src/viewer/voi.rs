@@ -185,6 +185,15 @@ fn highest(values: &[f64]) -> f64 {
     values.iter().copied().fold(f64::MIN, f64::max)
 }
 
+impl Region {
+    /// Where the highest value is: of several, the first one.
+    fn top(&self) -> [usize; 3] {
+        let highest = highest(&self.values);
+        let at = self.values.iter().position(|value| *value == highest);
+        self.points[at.unwrap_or_default()]
+    }
+}
+
 /// The points of a ball that a rule counts: all those that get to it, also if
 /// they do not touch each other. Others would have to be drawn in another ball,
 /// and leaving some out would not be seen in a number.
@@ -372,12 +381,33 @@ fn peak(uptake: &Uptake<'_>, points: &[[usize; 3]]) -> Option<f64> {
     Some(most)
 }
 
-/// The pixels that are counted in each image of the series and of its cuts: for
-/// each row, from which one to before which one.
+/// What some points are in the images of the series and in those of its cuts, by
+/// what the name of each one ends with. `tell` is given a way to get the image,
+/// the row and the column of a point.
+fn in_each_view(
+    solid: &Solid,
+    grid: &Grid,
+    tell: impl Fn(&dyn Fn([usize; 3]) -> Option<[usize; 3]>) -> Value,
+) -> Value {
+    let own = |[col, row, layer]: [usize; 3]| {
+        let image = solid.image_at(layer)?;
+        let [left, top] = grid.shifts[image];
+        Some([image, row.checked_sub(top)?, col.checked_sub(left)?])
+    };
+    let mut all = serde_json::Map::new();
+    all.insert(String::new(), tell(&own));
+    for cut in Cut::all(grid) {
+        let name = format!("-{}", cut.name());
+        all.insert(name, tell(&|point| Some(cut.pixel(grid, point))));
+    }
+    Value::from(all)
+}
+
+/// The pixels that are counted in each image: for each row, from which one to
+/// before which one.
 fn drawn(solid: &Solid, grid: &Grid, points: &[[usize; 3]]) -> Value {
     type Rows = BTreeMap<usize, Vec<[usize; 3]>>;
-    let rows = |place: &dyn Fn([usize; 3]) -> Option<[usize; 3]>| {
-        // The image, the row and the column.
+    in_each_view(solid, grid, |place| {
         let mut pixels: Vec<_> = points.iter().filter_map(|&point| place(point)).collect();
         pixels.sort_unstable();
         let mut images = Rows::new();
@@ -389,21 +419,7 @@ fn drawn(solid: &Solid, grid: &Grid, points: &[[usize; 3]]) -> Value {
             }
         }
         json!(images)
-    };
-    let mut all = serde_json::Map::new();
-    let own = |[col, row, layer]: [usize; 3]| {
-        let image = solid.image_at(layer)?;
-        let [left, top] = grid.shifts[image];
-        Some([image, row.checked_sub(top)?, col.checked_sub(left)?])
-    };
-    all.insert(String::new(), rows(&own));
-    for cut in Cut::all(grid) {
-        all.insert(
-            format!("-{}", cut.name()),
-            rows(&|point| Some(cut.pixel(grid, point))),
-        );
-    }
-    Value::from(all)
+    })
 }
 
 fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Value, Nothing> {
@@ -420,6 +436,7 @@ fn work(uptake: &Uptake<'_>, ball: Ball, rule: Rule) -> Result<Value, Nothing> {
         "count": count,
         "ml": ml,
         "max": highest(&region.values),
+        "top": in_each_view(uptake.solid, grid, |place| json!(place(region.top()))),
         "mean": region.values.iter().sum::<f64>() / count as f64,
         "peak": peak(uptake, &region.points),
         "from": region.from,

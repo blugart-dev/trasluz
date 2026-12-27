@@ -9,11 +9,20 @@
   const TURNED = 10;
 
   const loader = window.imageLoader();
-  const measures = window.measureStore(() => { for (const panel of panels) panel.measured(); });
-  const planes = window.planeStore(() => seen(true));
+  const tellMeasured = () => { for (const panel of panels) panel.measured(); };
+  const measures = window.measureStore(() => {
+    tellMeasured();
+    visitNew();
+  });
+  const planes = window.planeStore(() => {
+    seen(true);
+    // A volume is drawn in all the images that it goes through.
+    tellMeasured();
+  });
   // What a panel needs of the rest of the page.
   const page = {
     bars, chosen, used, moved, seen, crossings, changed, crosses, take,
+    volumes: { planes, visit, added: (ball) => { newest = ball; } },
     scale: () => (mode === "two" && match ? match.shared() : null),
     most: () => (mode === "two" && match ? match.most() : 0),
     framed(panel, before) { if (mode === "two" && match) match.framed(panel, before); },
@@ -27,6 +36,7 @@
   let match = null;       // and how large they are
   let three = null;       // and how three do
   let active = first;     // the one that has the tools and the keys
+  let newest = null;      // the volume that was just drawn, until its numbers come
 
   // An element of a panel.
   function part(id, { suffix }) { return $(id + suffix); }
@@ -101,6 +111,8 @@
 
   // The tools and the help are those of the image in use.
   function used(panel) {
+    // Who does something else does not want to be taken to it any more.
+    newest = null;
     active = panel;
     for (const one of made) {
       for (const id of ["tools", "more"]) $(id + one.suffix).hidden = one !== active;
@@ -138,6 +150,22 @@
 
   function crosses() { return mode === "planes"; }
   function take(panel, part) { three.take(panel, part); }
+
+  // To the highest value of a volume: all three, or the image that is asked.
+  function visit(panel, top) {
+    for (const one of mode === "planes" ? panels : [panel]) one.visit(top);
+    if (mode !== "planes") moved(panel);
+  }
+
+  // The cross goes there by itself after drawing one: what is counted may be in
+  // none of the images on the screen. With one image there is no cross, and it
+  // is not taken away from who looks at it.
+  function visitNew() {
+    const said = mode === "planes" && newest ? measures.volumes.said(newest) : undefined;
+    if (said === undefined) return;
+    newest = null;
+    if (said && said.top) visit(first, said.top);
+  }
 
   // The slices have the large place, unless another plane is wanted there.
   function enlarge(large) {

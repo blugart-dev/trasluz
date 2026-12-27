@@ -172,6 +172,7 @@ fn screen(lang: Language) -> String {
 <div id=\"missing\" aria-hidden=\"true\"></div>
 <div id=\"no-pet\" aria-hidden=\"true\"></div>
 <svg id=\"crossing\" aria-hidden=\"true\"><path class=\"under\"/><path id=\"crossing-line\"/></svg>
+<svg id=\"balls\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
 <svg id=\"outlines\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
 <div id=\"tags\" aria-hidden=\"true\"></div>
 <svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
@@ -334,6 +335,7 @@ fn volumes(lang: Language) -> String {
         ("nothing", texts.volume_nothing),
         ("waiting", texts.volume_waiting),
         ("lost", texts.volume_lost),
+        ("top", texts.volume_top),
         ("erase", texts.erase),
     ]
     .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))

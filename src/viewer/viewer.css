@@ -165,8 +165,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #picture.absent { visibility: hidden; }
 /* Another one is on its way; the usual wait is not seen. */
 #picture.late { opacity: .35; transition: opacity .1s .25s; }
-#ruler, #crossing, #outlines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
-#ruler.drawn, #crossing.drawn, #outlines.drawn { visibility: visible; }
+#ruler, #crossing, #balls, #outlines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
+#ruler.drawn, #crossing.drawn, #balls.drawn, #outlines.drawn { visibility: visible; }
 /* A slice that is missing: stripes, which nothing in a body has. */
 #missing { position: absolute; pointer-events: none; }
 #missing span { position: absolute; background: repeating-linear-gradient(45deg, #57452a 0 5px, #12161b 5px 12px); }
@@ -183,6 +183,9 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 /* What is counted of the volumes of a PET: neither a measurement nor a slice. */
 #outlines path { fill: none; stroke: #7dffa0; stroke-width: 2; }
 #outlines .under { stroke: #000; stroke-width: 4; }
+/* The ball itself: in a small one it is nearly where what is counted is. */
+#balls path { fill: none; stroke: #d9a6ff; stroke-width: 2; stroke-dasharray: 3 5; }
+#balls .under { stroke: #000; stroke-width: 4; stroke-dasharray: none; }
 #tags p { position: absolute; padding: 0 4px; border-radius: 6px; background: #12161bd9; color: #7dffa0; font-size: .9rem; font-weight: 600; pointer-events: none; }
 /* Next to what is measured: who measures looks there. With the number that it
    has in the list. */
@@ -263,6 +266,9 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 :is(#measures, #volumes) ol { list-style: none; margin: 0 0 6px; padding: 0; counter-reset: one; }
 :is(#measures, #volumes) li { display: flex; gap: 8px; align-items: center; margin: 2px 0; counter-increment: one; }
 :is(#measures, #volumes) li::before { content: counter(one); min-width: 1.2em; color: var(--muted); }
+/* What each one says takes some lines: its button goes below. */
+#volumes li { display: grid; grid-template-columns: auto 1fr auto; }
+#volumes li button:last-child { grid-area: 2 / 2; justify-self: start; }
 #volumes li::before { content: "V" counter(one); color: #7dffa0; }
 :is(#measures, #volumes) li span { flex: 1; }
 :is(#measures, #volumes) li button { min-height: 32px; padding: 0 10px; line-height: 1; }
