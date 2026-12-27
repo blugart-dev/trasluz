@@ -586,6 +586,8 @@ pub(crate) struct Cli {
     pub(crate) nifti_all_or_one: Text,
     /// How many were saved, and how many were not.
     pub(crate) nifti_all_done: With2,
+    /// How many files of other times are still in the folder.
+    pub(crate) nifti_earlier: With1,
     /// A file with that name, which is not replaced.
     pub(crate) nifti_there: With1,
     pub(crate) nifti_no_volume: Text,

@@ -264,13 +264,17 @@ those before it). `--as nii` saves them without compressing. `--tilt`, `--scale`
 The names have the number that the check, `trasluz series` and the viewer give to each
 series, and nothing of the patient, of the files or of their folders; `other-1`... is one
 that the check does not have. **The number is that of this folder as it is now**: with more
-studies in it, `series-3` may be another one. Files that were saved before stay, unless
-`--force` replaces those of the same name.
+studies in it, `series-3` may be another one.
+
+**Files that were saved before stay**, unless `--force` replaces those of the same name,
+**and may be of another person**: nothing in their names says it. `earlier_files` lists those
+with names like these that were in the folder and are not of this time, and stderr
+says how many there are. They are never deleted. Use an empty folder for each patient.
 
 ```json
 {"saved":[{"series_id":"series-1","file":"series-1.nii.gz","size":[512,512,90],"...":"..."}],
- "refused":[{"series_id":"series-2","code":"uneven","message":"..."}],
- "skipped_files":0}
+ "refused":[{"series_id":"series-2","code":"uneven","message":"...","earlier_file":true}],
+ "earlier_files":["series-2.nii.gz"],"skipped_files":0}
 ```
 
 - Each one of `saved` has the same as when it is saved alone, and the file is the same byte
@@ -280,7 +284,8 @@ studies in it, `series-3` may be another one. Files that were saved before stay,
   waits for `--tilt`), `no_philips_scale`, `already_there`, `cannot_write`, `several_people`,
   `changed` (its files are not the ones that were there at the beginning: there may be
   another disc) and `unusable` (its files do not make a series, or cannot be read).
-  `message` is in the language of `--lang`.
+  `message` is in the language of `--lang`. With `earlier_file` there is a file with that
+  number in the folder, `.nii` or `.nii.gz`: it is one of before, and may be of another series.
 - `skipped_files` counts the files that are of no image. `doctor` says which ones.
 - Neither UIDs nor what the files say are in the JSON or in stderr.
 

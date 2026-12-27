@@ -11,6 +11,10 @@ with `0.`, anything may change from one to the next.
   check that a file that is read again is the one of before. If it is not, nothing is
   done with it, the message says so, and in the JSON of `nifti --all` its code is
   `changed`, with exit code 1.
+- **`nifti --all` says which files of its folder are of another time.** With `--force` over the
+  series of another person, those that the new one does not have stayed there, and
+  nothing said it. Now `earlier_files` has them, each refusal says with `earlier_file` if
+  there is one with its name, and the console counts them. They are not deleted.
 
 ## 0.1.0-beta.7
 

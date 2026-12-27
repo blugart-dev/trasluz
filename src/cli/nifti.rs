@@ -163,6 +163,8 @@ struct Refused {
     series_id: String,
     code: &'static str,
     message: String,
+    /// Its file is in the folder, and it is one of before.
+    earlier_file: bool,
 }
 
 /// What was done with a folder. Nothing of what its files say is here, nor how they
@@ -171,11 +173,43 @@ struct Refused {
 struct Outcome {
     saved: Vec<Saved>,
     refused: Vec<Refused>,
+    /// Files with the names of this command that were in the folder: they may be of
+    /// somebody else, and their names do not say it.
+    earlier_files: Vec<String>,
     /// Files that are not of any series, or cannot be read.
     skipped_files: usize,
 }
 
+const ENDINGS: [&str; 2] = [".nii.gz", ".nii"];
+
+/// If it is how this command calls a file.
+fn is_our_name(name: &str) -> bool {
+    let series = ENDINGS.iter().find_map(|ending| name.strip_suffix(ending));
+    let number = series.and_then(|series| {
+        let starts = ["series-", "other-"];
+        starts.iter().find_map(|start| series.strip_prefix(start))
+    });
+    number.is_some_and(|text| !text.is_empty() && text.bytes().all(|one| one.is_ascii_digit()))
+}
+
 impl Outcome {
+    /// Looks for what was in the folder and is not of this time.
+    fn look_for_earlier(&mut self, folder: &Path) {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        self.earlier_files = entries
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| is_our_name(name) && is_there(&folder.join(name)))
+            .filter(|name| self.saved.iter().all(|one| one.file != *name))
+            .collect();
+        self.earlier_files.sort();
+        for one in &mut self.refused {
+            one.earlier_file = ENDINGS.iter().any(|ending| {
+                let file = format!("{}{ending}", one.series_id);
+                self.earlier_files.contains(&file)
+            });
+        }
+    }
+
     /// What could not be done goes before what the series are.
     fn exit_code(&self) -> u8 {
         let has = |codes: &[&str]| self.refused.iter().any(|one| codes.contains(&one.code));
@@ -265,6 +299,7 @@ fn save_all(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Err
         code: why.code(),
         message: why.message(lang, &series_id, file),
         series_id,
+        earlier_file: false,
     };
     for mut selected in all {
         let series_id = names.of(&selected.volume.series_uid);
@@ -292,9 +327,14 @@ fn save_all(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Err
             None => outcome.skipped_files += 1,
         }
     }
+    outcome.look_for_earlier(&folder);
     let [saved, refused] = [outcome.saved.len(), outcome.refused.len()];
     let done = (texts.nifti_all_done)(&lang.integer(saved), &lang.integer(refused));
     let _ = writeln!(io::stderr(), "{done}");
+    if !outcome.earlier_files.is_empty() {
+        let earlier = lang.integer(outcome.earlier_files.len());
+        let _ = writeln!(io::stderr(), "{}", (texts.nifti_earlier)(&earlier));
+    }
     write_json(&as_json(&outcome)?)?;
     Ok(outcome.exit_code())
 }
@@ -336,6 +376,7 @@ mod tests {
             series_id: "series-2".to_string(),
             code: why.code(),
             message: String::new(),
+            earlier_file: false,
         });
         assert_eq!(outcome.exit_code(), 1);
     }

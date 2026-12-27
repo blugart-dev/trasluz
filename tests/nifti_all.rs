@@ -267,6 +267,102 @@ fn what_is_there_is_not_replaced() {
     assert!(replaced[&first].len() > 100 && replaced[&second] == there[&second]);
 }
 
+fn earlier(told: &Value) -> Vec<&str> {
+    let all = told["earlier_files"].as_array().unwrap().iter();
+    all.map(|one| one.as_str().unwrap()).collect()
+}
+
+/// A folder where something was saved before: what is left of it has names that say
+/// nothing, and may be of another person.
+#[test]
+fn what_is_left_from_before_is_told() {
+    let [three, one] = ["nifti-all-three", "nifti-all-one"].map(TempDir::new);
+    for at in 0..4 {
+        for series in 1..=3 {
+            write(&three, series, at, &image_bytes(&slice(series, at)));
+        }
+        write(&one, 9, at, &image_bytes(&slice(9, at)));
+    }
+    let out = TempDir::new("nifti-all-before");
+    // With nothing before, nothing is told.
+    let output = save_all(three.path(), out.path(), &[]);
+    assert_eq!(earlier(&said(&output)), [""; 0]);
+    let quiet = String::from_utf8(output.stderr).unwrap();
+    assert!(!quiet.contains("earlier_files"), "{quiet}");
+    // Those of somebody else, the same ones with another ending, and what is not of
+    // this command.
+    let mine = [
+        "other-2.nii",
+        "series-1.nii",
+        "series-x.nii",
+        "GARCIA.nii.gz",
+    ];
+    for name in mine {
+        std::fs::write(out.path().join(name), "before").unwrap();
+    }
+    std::fs::create_dir(out.path().join("series-7.nii")).unwrap();
+    let output = save_all(one.path(), out.path(), &["--force"]);
+    assert_eq!(output.status.code(), Some(0));
+    let told = said(&output);
+    let left = [
+        "other-2.nii",
+        "series-1.nii",
+        "series-2.nii.gz",
+        "series-3.nii.gz",
+    ];
+    assert_eq!(earlier(&told), left);
+    let words = String::from_utf8(output.stderr).unwrap();
+    assert!(words.contains("earlier_files"), "{words}");
+    assert!(words.contains(": 4"), "{words}");
+    // They are told, and not touched.
+    for name in mine {
+        assert_eq!(std::fs::read(out.path().join(name)).unwrap(), b"before");
+    }
+    for name in ["series-2.nii.gz", "series-3.nii.gz"] {
+        assert!(std::fs::read(out.path().join(name)).unwrap().len() > 100);
+    }
+}
+
+/// A series that could be saved before and now cannot: with its name there is a file
+/// of before.
+#[test]
+fn a_refusal_says_if_there_is_a_file_of_before() {
+    let dir = TempDir::new("nifti-all-worse");
+    for at in 0..5 {
+        for series in 1..=2 {
+            write(&dir, series, at, &image_bytes(&slice(series, at)));
+        }
+    }
+    let out = TempDir::new("nifti-all-worse-out");
+    let output = save_all(dir.path(), out.path(), &[]);
+    assert!(output.status.success());
+    let lost = dir.path().join("GARCIA JUANA 1").join("GARCIA-1-2.dcm");
+    std::fs::remove_file(lost).unwrap();
+    // Its number may be another one now: what is told is of the name.
+    let first = numbers(dir.path())[&uid(1)].clone();
+    let old = |told: &Value| {
+        let all = told["refused"].as_array().unwrap().iter();
+        all.map(|one| (one["code"].clone(), one["earlier_file"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let told = said(&save_all(dir.path(), out.path(), &["--force"]));
+    assert_eq!(old(&told), [("uneven".into(), true.into())]);
+    assert_eq!(earlier(&told), [format!("{first}.nii.gz")]);
+    // The same with the other ending, and there is none in a new folder.
+    let args = ["--force", "--as", "nii"];
+    let told = said(&save_all(dir.path(), out.path(), &args));
+    assert_eq!(old(&told), [("uneven".into(), true.into())]);
+    let told = said(&save_all(dir.path(), &out.path().join("new"), &[]));
+    assert_eq!(old(&told), [("uneven".into(), false.into())]);
+    // One that is there because it was not replaced.
+    let told = said(&save_all(dir.path(), out.path(), &[]));
+    let old: std::collections::BTreeMap<_, _> = old(&told)
+        .into_iter()
+        .map(|(code, old)| (code.to_string(), old))
+        .collect();
+    assert_eq!(old["\"already_there\""], true);
+}
+
 #[test]
 fn the_choices_are_for_all_of_them() {
     let dir = everything();

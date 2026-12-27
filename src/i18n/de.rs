@@ -613,6 +613,7 @@ Fenster und drücken Sie die Eingabetaste. Zum Beenden drücken Sie sie noch ein
         no_color_mip: "Von einer Farbserie gibt es keine MIP: nur von Graustufenbildern.",
         nifti_all_or_one: "Geben Sie --series für eine einzelne oder --all für alle des Ordners an, aber nicht beides.",
         nifti_all_done: say!(saved, refused; "Gespeicherte Serien: {saved}. Nicht gespeichert: {refused}. Das JSON sagt, warum."),
+        nifti_earlier: say!(count; "Dateien, die schon vorher im Ordner waren und nicht von diesem Mal sind: {count}. Sie können von einer anderen Person sein. Das JSON führt sie unter earlier_files auf."),
         nifti_name: "Der Name in --out muss auf .nii enden oder, um komprimiert zu speichern, auf .nii.gz.",
         nifti_there: say!(path; "{path} gibt es schon, und die Datei wurde nicht verändert. Geben Sie in --out einen anderen Namen an oder fügen Sie --force hinzu, um sie zu ersetzen."),
         nifti_no_volume: "Es kann nicht als NIfTI gespeichert werden: Nötig sind mindestens zwei Schichten in Graustufen, die angeben, wo sie im Patienten liegen.",
