@@ -35,6 +35,15 @@ pub(crate) fn is_valid_uid(value: &str) -> bool {
             .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
 }
 
+/// A warning of a series, without what may be of a file: some end with the text that
+/// was not understood.
+pub(crate) fn safe_warning(warning: &str) -> String {
+    match warning.starts_with("ignoring malformed optional ") {
+        true => warning.split(": ").next().unwrap_or_default().to_string(),
+        false => warning.to_string(),
+    }
+}
+
 /// A part of the body that the standard names. Anything else may have been typed
 /// by hand, and may say whose it is.
 pub(crate) fn is_known_body_part(value: &str) -> bool {

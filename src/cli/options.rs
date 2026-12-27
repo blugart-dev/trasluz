@@ -26,7 +26,7 @@ pub(super) fn shows_free_text(name: &str) -> bool {
 
 /// Of the commands for images, the options that take no value, unless it is after
 /// a `=`.
-const FLAGS: [&str; 1] = ["force"];
+const FLAGS: [&str; 2] = ["all", "force"];
 
 /// The value of an option that is on by just being there.
 pub(super) fn parse_flag(lang: Language, name: &str, value: Option<&str>) -> Result<bool, Error> {
@@ -134,6 +134,10 @@ impl Options {
         numbers
             .and_then(|numbers| numbers.try_into().ok())
             .ok_or_else(|| said((self.texts().cli.bad_voxel)(&text)))
+    }
+
+    pub(super) fn has(&self, name: &str) -> bool {
+        self.values.contains_key(name)
     }
 
     /// Whether an option without a value is there.

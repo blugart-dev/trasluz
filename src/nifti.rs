@@ -138,7 +138,7 @@ pub(crate) struct Summary {
     fill_value: Option<f64>,
     /// How far the worst slice is from where the matrix puts it.
     largest_error_mm: f64,
-    warnings: Vec<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 impl Stored {

@@ -116,6 +116,12 @@ pub(super) fn help(lang: Language) -> String {
             ),
             texts.nifti,
         ),
+        (
+            format!(
+                "nifti {folder} --all --out {folder} [--as nii.gz|nii] [--tilt resample|matrix] [--scale standard|philips] [--force]"
+            ),
+            texts.nifti_all,
+        ),
         (format!("tags {one_file} [--show-free-text]"), texts.tags),
         (
             format!(

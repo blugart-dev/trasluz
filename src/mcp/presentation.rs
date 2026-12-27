@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::i18n::Language;
-use crate::privacy::is_known_body_part;
+use crate::privacy::{is_known_body_part, safe_warning};
 use crate::render::{CropRect, Plane, RenderMetadata, RenderedImage};
 use crate::volume::{Volume, tells_of_a_mixture};
 
@@ -528,17 +528,6 @@ pub(super) const MODALITY_TOKEN_POOL: &[&str] = &[
 
 pub(super) fn is_valid_modality_code(value: &str) -> bool {
     DICOM_MODALITIES.contains(&value)
-}
-
-pub(super) fn safe_warning(warning: &str) -> String {
-    if warning.starts_with("ignoring malformed optional ") {
-        warning
-            .split_once(": ")
-            .map(|(head, _)| head.to_string())
-            .unwrap_or_else(|| "ignoring malformed optional metadata".to_string())
-    } else {
-        warning.to_string()
-    }
 }
 
 pub(super) fn output_warnings(warnings: &[String], show_free_text: bool) -> Vec<String> {

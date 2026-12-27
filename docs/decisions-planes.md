@@ -161,6 +161,13 @@ The rest of the decisions of the viewer are in [decisions-viewer.md](decisions-v
   series, not to waste minutes, and the file is opened as a new one, so another program that
   makes it in between does not lose it either. `slice` and `mip` go on replacing theirs:
   scripts count on it, and a PNG is made again in a second.
+- `nifti --all` goes on when a series cannot be saved: who exports a folder wants the rest,
+  and the JSON says what is missing. A series of a single image or in colour is no failure
+  of anybody, and gives 0; one with a slice missing gives 6, so that a script notices. A
+  file that was already there gives 1, before all that: it is the same as with one series.
+  - The names are `series-N`, that are already in the report and the page. The description
+    of a series would be more useful and may have the name of the patient typed in it.
+  - It says neither UIDs nor paths: that JSON is what somebody pastes to ask for help.
 - `.nii.gz` has a compressor of its own (`gzip/squeeze.rs`): the standard library has none,
   and that of `png` is not offered by it. Blocks without compression would also be a right
   file, but as large as the other one, and nobody asks for that name to get that.

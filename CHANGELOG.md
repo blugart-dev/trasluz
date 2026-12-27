@@ -5,6 +5,9 @@ with `0.`, anything may change from one to the next.
 
 ## 0.1.0-beta.7
 
+- **`trasluz nifti <dir> --all --out <folder>`** saves all the series of a folder at once, with
+  the numbers of the check as their names and nothing of the patient. The JSON says which
+  ones were saved, and why the others were not. It does not replace files without `--force`.
 - **A very large ball in a PET does not use up the memory.** In a series of 400 x 400 x 400
   voxels one of 40 cm took 2 GB, which could end the program, and the planes waited
   for it some 18 seconds. Now a ball may have up to some two million voxels, the page

@@ -33,6 +33,11 @@ pub(crate) struct SelectedSeries {
 }
 
 impl SelectedSeries {
+    pub(crate) fn load_all_slices(&mut self) -> Result<(), Error> {
+        let all: Vec<usize> = (0..self.volume.slices).collect();
+        self.load_native_slices(&all)
+    }
+
     pub(crate) fn load_native_slices(&mut self, indices: &[usize]) -> Result<(), Error> {
         if self.slice_sources.len() != self.volume.slices
             || self.volume.data.len() != self.volume.slices
@@ -319,7 +324,8 @@ pub(super) fn load_selected_series_metadata_impl(
             paths.push((path, name));
         }
     }
-    paths.sort();
+    // As when the whole folder is read: of two copies of a slice, the same one is kept.
+    paths.sort_by(|a, b| a.1.cmp(&b.1));
     let kept = KeptTally::new();
     let outcomes = parallel_map(&paths, |(path, name)| {
         scan_selected_file(path, name.clone(), &original_series_uid, &kept)

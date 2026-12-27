@@ -31,13 +31,14 @@ pub use directory::{
     group_by_series, load_images_from_dir, load_volume, load_volumes, scan_directory,
 };
 pub(crate) use directory::{
-    scan_series_everywhere, scan_series_metadata, scan_series_metadata_recursive,
+    scan_selected_everywhere, scan_series_everywhere, scan_series_metadata,
+    scan_series_metadata_recursive,
 };
 pub(crate) use folders::{is_link, is_system_folder};
 pub(crate) use geometry::{assign_axes, unit_patient_axis};
 pub(crate) use mixed::{is_of_several_people, references_of, tells_of_a_mixture};
 pub(crate) use selected::{
-    load_selected_series_everywhere, load_selected_series_metadata,
+    SelectedSeries, load_selected_series_everywhere, load_selected_series_metadata,
     load_selected_series_metadata_private, series_uid_appears_in_other_directory,
 };
 

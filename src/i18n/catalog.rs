@@ -567,6 +567,9 @@ pub(crate) struct Cli {
     pub(crate) one_of: With3,
     pub(crate) no_color_mip: Text,
     pub(crate) nifti_name: Text,
+    pub(crate) nifti_all_or_one: Text,
+    /// How many were saved, and how many were not.
+    pub(crate) nifti_all_done: With2,
     /// A file with that name, which is not replaced.
     pub(crate) nifti_there: With1,
     pub(crate) nifti_no_volume: Text,
@@ -614,6 +617,7 @@ pub(crate) struct Help {
     /// Stands for one DICOM file.
     pub(crate) file: Text,
     pub(crate) nifti: Text,
+    pub(crate) nifti_all: Text,
     pub(crate) tags: Text,
     pub(crate) mcp: Text,
     pub(crate) lang: Text,

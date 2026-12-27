@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -11,7 +10,6 @@ use serde::Serialize;
 use crate::doctor::{DoctorOptions, Status, diagnose_path};
 use crate::error::Error;
 use crate::i18n::Language;
-use crate::nifti::{Choices, Nifti, Packing, Tilt, Unfit, Values};
 use crate::render::{
     RenderedImage, render_mip, render_slice, slice_required_native_slices, write_png,
 };
@@ -23,6 +21,7 @@ use crate::volume::{
 mod batch;
 mod doctor;
 mod messages;
+mod nifti;
 mod options;
 mod tags;
 mod tone;
@@ -126,7 +125,7 @@ fn command_series(dir: &Path) -> Result<u8, Error> {
     write_json(&json).map(|()| code)
 }
 
-fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Error> {
     let series_uid = options.text("series")?;
     let plane = options.plane()?;
     let index = options.index()?;
@@ -139,10 +138,10 @@ fn command_slice(dir: &Path, lang: Language, options: &mut Options) -> Result<()
     selected.load_native_slices(&required)?;
     let image = render_slice(&selected.volume, plane, index, window)?;
     write_warnings(lang, &selected.volume.warnings)?;
-    save_image(lang, &image, Path::new(&out))
+    save_image(lang, &image, Path::new(&out)).map(|()| 0)
 }
 
-fn command_mip(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+fn command_mip(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Error> {
     let series_uid = options.text("series")?;
     let plane = options.plane()?;
     let window = options.window()?;
@@ -153,14 +152,13 @@ fn command_mip(dir: &Path, lang: Language, options: &mut Options) -> Result<(), 
     if selected.volume.color {
         return Err(said(lang.texts().cli.no_color_mip.to_string()));
     }
-    let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
-    selected.load_native_slices(&all_slices)?;
+    selected.load_all_slices()?;
     let image = render_mip(&selected.volume, plane, window)?;
     write_warnings(lang, &selected.volume.warnings)?;
-    save_image(lang, &image, Path::new(&out))
+    save_image(lang, &image, Path::new(&out)).map(|()| 0)
 }
 
-fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
+fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<u8, Error> {
     let series_uid = options.text("series")?;
     let [x, y, z] = options.voxel()?;
     options.finish()?;
@@ -184,62 +182,7 @@ fn command_probe(dir: &Path, lang: Language, options: &mut Options) -> Result<()
         None => serde_json::to_string(&result),
     };
     let json = json.map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
-    write_json(&json)
-}
-
-fn command_nifti(dir: &Path, lang: Language, options: &mut Options) -> Result<(), Error> {
-    let series_uid = options.text("series")?;
-    let out = PathBuf::from(options.required("out")?);
-    let choices = Choices {
-        tilt: options.one_of(
-            "tilt",
-            &[("resample", Tilt::Resample), ("matrix", Tilt::Matrix)],
-        )?,
-        values: options
-            .one_of(
-                "scale",
-                &[("standard", Values::Standard), ("philips", Values::Philips)],
-            )?
-            .unwrap_or_default(),
-    };
-    let replaces = options.flag("force")?;
-    options.finish()?;
-    let texts = &lang.texts().cli;
-    let packing = Packing::of(&out).ok_or_else(|| said(texts.nifti_name.to_string()))?;
-    let name = out.display().to_string();
-    // A folder is not replaced either way: that is another mistake.
-    let is_there = || fs::symlink_metadata(&out).is_ok_and(|there| !there.is_dir());
-    let there = || said((texts.nifti_there)(&name));
-    // Before the work of reading the series, and again when it is written.
-    if !replaces && is_there() {
-        return Err(there());
-    }
-    let unfit = |why: Unfit| {
-        said(match why {
-            Unfit::NoVolume => texts.nifti_no_volume.to_string(),
-            Unfit::Uneven => texts.nifti_uneven.to_string(),
-            Unfit::TooLarge => texts.nifti_too_large.to_string(),
-            Unfit::Tilted(degrees) => (texts.nifti_tilted)(&lang.decimal(degrees, 1)),
-            Unfit::NoPhilipsScale => texts.nifti_no_philips_scale.to_string(),
-        })
-    };
-    let mut selected = load_selected_series_everywhere(dir, &series_uid)?;
-    Nifti::check(&selected.volume, choices).map_err(unfit)?;
-    let all_slices: Vec<usize> = (0..selected.volume.slices).collect();
-    selected.load_native_slices(&all_slices)?;
-    let nifti = Nifti::new(&selected.volume, choices).map_err(unfit)?;
-    write_warnings(lang, &nifti.warnings())?;
-    let written = nifti.save(&out, packing, replaces);
-    written.map_err(|error| match error {
-        Error::Path { source, .. } => match *source {
-            Error::Io(error) if error.kind() == ErrorKind::AlreadyExists && is_there() => there(),
-            _ => said((texts.cannot_write)(&name)),
-        },
-        other => other,
-    })?;
-    let json = serde_json::to_string(&nifti.summary())
-        .map_err(|err| Error::Render(format!("JSON serialization failed: {err}")))?;
-    write_json(&json)
+    write_json(&json).map(|()| 0)
 }
 
 /// The largest side of an image that the server accepts.
@@ -326,10 +269,10 @@ fn run_command(args: &[OsString], lang: Language) -> Result<u8, Error> {
         return doctor::by_hand(args, lang).map(|()| 0);
     };
     let command = command.to_string_lossy();
-    let with_folder = |run: fn(&Path, Language, &mut Options) -> Result<(), Error>| {
+    let with_folder = |run: fn(&Path, Language, &mut Options) -> Result<u8, Error>| {
         let folder = folder_argument(args, lang)?;
         let mut options = Options::parse(lang, &args[2..])?;
-        run(Path::new(folder), lang, &mut options).map(|()| 0)
+        run(Path::new(folder), lang, &mut options)
     };
     match command.as_ref() {
         "series" if args.len() == 2 => command_series(Path::new(folder_argument(args, lang)?)),
@@ -337,7 +280,7 @@ fn run_command(args: &[OsString], lang: Language) -> Result<u8, Error> {
         "slice" => with_folder(command_slice),
         "mip" => with_folder(command_mip),
         "probe" => with_folder(command_probe),
-        "nifti" => with_folder(command_nifti),
+        "nifti" => with_folder(nifti::command),
         "tags" => tags::command(&args[1..], lang).map(|()| 0),
         "doctor" => doctor::command(&args[1..], lang),
         "help" | "--help" | "-h" => write_stdout_line(&help(lang)).map(|()| 0),

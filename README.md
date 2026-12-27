@@ -315,6 +315,7 @@ trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --wind
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
 trasluz nifti <dir> --series UID --out f.nii[.gz] [--tilt resample|matrix] [--scale philips] [--force]
+trasluz nifti <dir> --all --out <folder> [--as nii.gz|nii] [--tilt ...] [--scale ...] [--force]
 trasluz tags <file> [--show-free-text]
 trasluz <folder, disc or ZIP>
 trasluz doctor <folder, disc or ZIP> [--out report.html] [--json-out report.json] [--show-free-text]
@@ -333,15 +334,15 @@ NIfTI. `slice`, `mip` and `nifti` do not create missing parent directories for `
 | Exit code | |
 | --- | --- |
 | `0` | done; for `doctor`, the verdict is `ok` or `notice` |
-| `1` | it could not be done: wrong options, or something that cannot be read |
+| `1` | it could not be done: wrong options, or something that cannot be read; `nifti --all`: some file was already there or could not be written |
 | `2` | `doctor`: `problem` |
 | `3` | `doctor`: `unusable` |
 | `4` | `doctor`: `unchecked` |
-| `5` | `doctor`: `no_studies`; `series`: no series can be listed |
-| `6` | `doctor`: `ok` or `notice`, but some series has slices that do not make a whole volume |
+| `5` | `doctor`: `no_studies`; `series`: no series can be listed; `nifti --all`: none was saved |
+| `6` | `doctor`: `ok` or `notice`, but some series has slices that do not make a whole volume; `nifti --all`: some series was not saved, other than those that are no volume by their nature |
 
 With several copies it is the worst one (see `doctor`). With 2 to 6 the JSON and the
-report are written as always. Dropping a copy on the
+report are written as always, and so is that of `nifti --all` when it is 1 for a file. Dropping a copy on the
 program ends with 0 whatever it has: it is for people.
 
 `series`, `slice`, `mip`, `probe` and `nifti` read folders. A ZIP has to be unpacked first,
@@ -521,6 +522,35 @@ it was tilted, `resampled`, `fill_value` if it was, `largest_error_mm` and `warn
   can be rebuilt**, and a name written in the pixels stays there.
 - The places and values have been compared with a reader written apart, not with those of
   dcm2niix, which turns the rows the other way: the same point has another index there.
+
+#### `trasluz nifti <dir> --all --out <folder>`
+
+Saves every series of the folder that can be a NIfTI file, one after another, as
+`series-1.nii.gz`, `series-2.nii.gz`... in `<folder>`, which is made if it is not there (not
+those before it). `--as nii` saves them without compressing. `--tilt`, `--scale` and
+`--force` are for all of them. `--series` cannot be given too.
+
+The names have the number that the check, `trasluz series` and the viewer give to each
+series, and nothing of the patient, of the files or of their folders; `other-1`... is one
+that the check does not have. **The number is that of this folder as it is now**: with more
+studies in it, `series-3` may be another one. Files that were saved before stay, unless
+`--force` replaces those of the same name.
+
+```json
+{"saved":[{"series_id":"series-1","file":"series-1.nii.gz","size":[512,512,90],"...":"..."}],
+ "refused":[{"series_id":"series-2","code":"uneven","message":"..."}],
+ "skipped_files":0}
+```
+
+- Each one of `saved` has the same as when it is saved alone, and the file is the same byte
+  for byte. While it goes on, the names of those that are done go to stderr.
+- `code` of `refused` is the same in every language: `no_volume` (a single image, colour,
+  ultrasound...), `uneven` (a slice is missing or out of place), `too_large`, `tilted` (it
+  waits for `--tilt`), `no_philips_scale`, `already_there`, `cannot_write`, `several_people`
+  and `unusable` (its files do not make a series, or cannot be read). `message` is in the
+  language of `--lang`.
+- `skipped_files` counts the files that are of no image. `doctor` says which ones.
+- Neither UIDs nor what the files say are in the JSON or in stderr.
 
 ### `trasluz tags <file>`
 

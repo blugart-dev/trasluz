@@ -424,6 +424,22 @@ pub(super) fn scan_directory_with_mode_options(
     metadata_only: bool,
     scope: Scope,
 ) -> Result<DirectoryScan, Error> {
+    let found = scan_selected(dir, metadata_only, scope)?;
+    Ok(DirectoryScan {
+        volumes: found.series.into_iter().map(|one| one.volume).collect(),
+        skipped: found.skipped,
+        skipped_reasons: found.skipped_reasons,
+    })
+}
+
+/// What a folder has: as `DirectoryScan`, with where the slices of each series are.
+struct Found {
+    series: Vec<SelectedSeries>,
+    skipped: Vec<SkippedEntry>,
+    skipped_reasons: BTreeMap<String, Vec<String>>,
+}
+
+fn scan_selected(dir: &Path, metadata_only: bool, scope: Scope) -> Result<Found, Error> {
     let parsed = collect_directory_files_mode(dir, true, scope)?;
     let mut grouped: BTreeMap<(String, PathBuf), Vec<ScannedFile>> = BTreeMap::new();
     for file in parsed.files {
@@ -439,7 +455,7 @@ pub(super) fn scan_directory_with_mode_options(
     }
     let image_uids: BTreeSet<String> = grouped.keys().map(|(uid, _)| uid.clone()).collect();
     let non_image_reasons = parsed.non_image_reasons_by_key;
-    let mut volumes = Vec::new();
+    let mut series = Vec::new();
     let mut series_skips = Vec::new();
     let skipped_reasons_by_key = parsed.skip_reasons_by_key;
     let mut output_skipped_reasons: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -492,51 +508,38 @@ pub(super) fn scan_directory_with_mode_options(
                         warn_missing_files(&mut group.volume, file_problems.len());
                     }
                 }
-                if metadata_only {
-                    for group in assembled {
-                        let source_directory =
-                            series_source_directory(&paths, &group.slice_sources);
-                        let mut volume = group.volume;
-                        volume.source_directory = source_directory;
-                        volumes.push(volume);
-                        assembled_uids.insert(uid.clone());
+                let mut loaded = Vec::with_capacity(assembled.len());
+                let mut load_error = None;
+                for group in assembled {
+                    let source_directory = series_source_directory(&paths, &group.slice_sources);
+                    let slice_sources = group
+                        .slice_sources
+                        .into_iter()
+                        .map(|(image_index, frame_index)| SliceSource {
+                            path: paths[image_index].clone(),
+                            frame_index,
+                        })
+                        .collect();
+                    let mut selected = SelectedSeries {
+                        volume: group.volume,
+                        slice_sources,
+                    };
+                    selected.volume.source_directory = source_directory;
+                    if !metadata_only && let Err(err) = selected.load_all_slices() {
+                        load_error = Some(err.to_string());
+                        break;
                     }
+                    loaded.push(selected);
+                }
+                if let Some(reason) = load_error {
+                    series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
+                    output_skipped_reasons
+                        .entry(uid.clone())
+                        .or_default()
+                        .push(reason);
                 } else {
-                    let mut loaded_volumes = Vec::with_capacity(assembled.len());
-                    let mut load_error = None;
-                    for group in assembled {
-                        let source_directory =
-                            series_source_directory(&paths, &group.slice_sources);
-                        let slice_sources = group
-                            .slice_sources
-                            .into_iter()
-                            .map(|(image_index, frame_index)| SliceSource {
-                                path: paths[image_index].clone(),
-                                frame_index,
-                            })
-                            .collect();
-                        let mut selected = SelectedSeries {
-                            volume: group.volume,
-                            slice_sources,
-                        };
-                        let all: Vec<usize> = (0..selected.volume.slices).collect();
-                        if let Err(err) = selected.load_native_slices(&all) {
-                            load_error = Some(err.to_string());
-                            break;
-                        }
-                        selected.volume.source_directory = source_directory;
-                        loaded_volumes.push(selected.volume);
-                    }
-                    if let Some(reason) = load_error {
-                        series_skips.push(SkippedEntry::series(uid.clone(), reason.clone()));
-                        output_skipped_reasons
-                            .entry(uid.clone())
-                            .or_default()
-                            .push(reason);
-                    } else {
-                        volumes.extend(loaded_volumes);
-                        assembled_uids.insert(uid.clone());
-                    }
+                    series.extend(loaded);
+                    assembled_uids.insert(uid.clone());
                 }
             }
             Err(err) => {
@@ -562,8 +565,8 @@ pub(super) fn scan_directory_with_mode_options(
     }
     let mut skipped = parsed.file_skips;
     skipped.extend(series_skips);
-    Ok(DirectoryScan {
-        volumes,
+    Ok(Found {
+        series,
         skipped,
         skipped_reasons: output_skipped_reasons,
     })
@@ -591,6 +594,14 @@ pub(crate) fn scan_series_metadata_recursive(dir: &Path) -> Result<DirectoryScan
 /// several folders as one.
 pub(crate) fn scan_series_everywhere(dir: &Path) -> Result<DirectoryScan, Error> {
     scan_directory_with_mode_options(dir, true, Scope::Everywhere)
+}
+
+/// The same, ready to load the slices of each one, and what was skipped.
+pub(crate) fn scan_selected_everywhere(
+    dir: &Path,
+) -> Result<(Vec<SelectedSeries>, Vec<SkippedEntry>), Error> {
+    let found = scan_selected(dir, true, Scope::Everywhere)?;
+    Ok((found.series, found.skipped))
 }
 
 /// Load and assemble every usable series in `dir`, sorted by UID, ignoring

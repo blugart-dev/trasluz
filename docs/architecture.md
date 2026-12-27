@@ -148,6 +148,7 @@ What depends on what goes one way: `dicom` knows nothing of the rest; `volume` u
   has the choice of language, the help and errors in words.
 - `src/cli/batch.rs` checks several copies, and writes a line of JSON and a row of a table
   for each one.
+- `src/cli/nifti.rs` saves one series as NIfTI, or all those of a folder.
 - `src/cli/tags.rs` lists the elements of a file, and covers what may say who the patient
   is. `src/cli/tags/names.rs` has the names of the elements, and which may be seen.
 - `src/cli/doctor.rs` runs the study check from a terminal or by hand (dropped
