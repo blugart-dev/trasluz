@@ -32,9 +32,9 @@ window.petOver = function (viewer) {
     scale.hidden = !on || pet === undefined;
     if (!on || pet === undefined) return;
     scale.classList.toggle("lost", pet === null);
-    const upTo = pet && top(pet).toLocaleString(lang, { maximumFractionDigits: 2 });
+    const write = (value) => value.toLocaleString(lang, { maximumFractionDigits: window.decimalsOf(value) });
     $("scale-text").textContent = pet
-      ? `${pet.low.toLocaleString(lang)} – ${upTo} ${pet.unit}`.trim() : scale.dataset.lost;
+      ? `${write(pet.low)} – ${write(top(pet))} ${pet.unit}`.trim() : scale.dataset.lost;
     if (!pet) return;
     if (document.activeElement !== most) most.value = Number(top(pet).toPrecision(3));
     $("most-unit").textContent = pet.unit;

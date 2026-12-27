@@ -27,7 +27,7 @@ window.viewSaver = function (viewer) {
   function sayings() {
     const all = [[save.dataset.caveat, WARN]], image = shown();
     if (!image.color) {
-      const number = (id) => Number($(id).value).toLocaleString(lang, { maximumFractionDigits: 9 });
+      const number = (id) => Number($(id).value).toLocaleString(lang, { maximumFractionDigits: window.MOST_DECIMALS });
       const text = `${save.dataset.width} ${number("width")} · ${save.dataset.level} ${number("level")} ${image.unit}`.trim();
       const inverted = $("invert").getAttribute("aria-pressed") === "true";
       all.push([inverted ? `${text} · ${save.dataset.inverted}` : text, TEXT]);

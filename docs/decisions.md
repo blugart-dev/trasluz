@@ -1016,6 +1016,11 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
   public GE study was all white.
 - The value under the pointer is that of the file, not the one of the screen. Of a
   reduced image it is a mean, and has a `≈`.
+- A value has two decimals at most, or none if the file only has whole ones, and one more
+  for a mean. Under 0.1, without a known unit, it has as many as its first three figures
+  need: with two, all of a map of diffusion in mm²/s was "0 ± 0", also in the saved
+  picture. It is never finer than a hundredth of a step of the file, or what is lost in a
+  sum of values around zero would look like a mean.
 - Pixels are drawn with their proportion in every image, also in the previews of
   the report: from `PixelSpacing`, `ImagerPixelSpacing` or `PixelAspectRatio`,
   in that order. Without a position it is only a proportion, and nothing can be

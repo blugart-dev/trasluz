@@ -42,6 +42,17 @@ window.measureStore = function (changed) {
   };
 };
 
+// The most decimals that any browser writes.
+window.MOST_DECIMALS = 20;
+
+// How many decimals a value needs: two, and more if it is so small that they say
+// nothing of it. Then, its first three figures.
+window.decimalsOf = function (value) {
+  "use strict";
+  const size = Math.abs(value);
+  return size > 0 && size < 0.1 ? Math.min(window.MOST_DECIMALS, 2 - Math.floor(Math.log10(size))) : 2;
+};
+
 // What a measurement says: next to it, and in the list with everything. `texts`
 // are those of the page, and `scale` the height and width of a pixel in mm, if
 // they are known. Null if there is nothing to say.
@@ -55,8 +66,10 @@ window.measureReader = function (texts) {
 
   // As many decimals as mean something: for one pixel, and one more for a mean.
   function digits(image, value) {
-    const small = Math.abs(value) < 100 && !Number.isInteger(image.slope);
-    return image.unit === "HU" ? 0 : image.unit === "SUVbw" || small ? 2 : 0;
+    if (image.unit === "SUVbw") return 2;
+    if (image.unit === "HU" || Math.abs(value) >= 100 || Number.isInteger(image.slope)) return 0;
+    // Much smaller than a step of the file, it is only what was lost in a sum.
+    return Math.min(window.decimalsOf(value), window.decimalsOf(image.slope));
   }
   const ofMean = (image, value) => Math.max(1, digits(image, value));
   const withUnit = (text, image) => (image.unit ? text + " " + image.unit : text);
@@ -67,7 +80,8 @@ window.measureReader = function (texts) {
     const { count, values } = inside, short = [], long = [];
     if (values) {
       const { mean, deviation, min, max } = values;
-      const [middle, around] = [number(mean, ofMean(image, mean)), number(deviation, ofMean(image, mean))];
+      const most = ofMean(image, mean), middle = number(mean, most);
+      const around = number(deviation, deviation < 0.1 ? Math.max(most, digits(image, deviation)) : most);
       short.push(withUnit(middle + " ± " + around, image));
       long.push(texts.values.replace("[mean]", withUnit(middle, image)).replace("[deviation]", around)
         .replace("[min]", number(min, digits(image, min))).replace("[max]", number(max, digits(image, max)))

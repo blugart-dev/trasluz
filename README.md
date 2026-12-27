@@ -138,7 +138,9 @@ medical device, and the images it shows are not enough for a diagnosis.**
   button of the mouse changes them too: to the sides the width, up and down the
   level. There is a button to see white as black.
 - In a corner, the value under the pointer: `HU` in a CT that says its scale,
-  `SUVbw` or `Bq/ml` in a PET, and in the others the value of the file, without unit.
+  `SUVbw` or `Bq/ml` in a PET, and in the others the value of the file, without unit. One
+  under 0.1, as in a map of diffusion in mm²/s, has its first three figures: 0.000888. In
+  HU and SUV the decimals are always the same.
 - PET opens from 0 to 7 SUV. **SUV** (by body weight) is only computed if the files
   leave no doubt: in Bq/ml, corrected for attenuation and decay to the start of the
   series or to the injection, with one dose, its hour, its half-life and the weight,

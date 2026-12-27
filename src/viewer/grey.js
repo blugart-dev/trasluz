@@ -33,11 +33,11 @@ window.greyWindow = function (viewer) {
     shade.textContent = "";
     if (!image || image.color) return;
     const now = look();
-    const digits = Math.max(0, Math.min(9, 2 - Math.floor(Math.log10(now.width))));
+    const digits = Math.max(0, Math.min(window.MOST_DECIMALS, 2 - Math.floor(Math.log10(now.width))));
     width.value = Number(now.width.toFixed(digits));
     level.value = Number(now.center.toFixed(digits));
     $("unit").textContent = image.unit;
-    const [wide, middle] = [width, level].map((one) => Number(one.value).toLocaleString(lang, { maximumFractionDigits: 9 }));
+    const [wide, middle] = [width, level].map((one) => Number(one.value).toLocaleString(lang, { maximumFractionDigits: window.MOST_DECIMALS }));
     shade.textContent = `${shade.dataset.width} ${wide} · ${shade.dataset.level} ${middle} ${image.unit}`.trim();
   }
 
