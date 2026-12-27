@@ -1,12 +1,9 @@
 use super::geometry::{BandGeometry, ComponentGeometry, ResolutionGeometry, band_precinct_bounds};
 use super::j2k_error;
 use super::markers::{Tile, TileCoding};
-use crate::error::Error;
-
-const MAX_PACKETS: usize = 4_000_000;
-const MAX_CODEBLOCKS_PER_TILE: usize = 1_000_000;
-
+use super::order::{check_counts, each_packet, places};
 use super::packet_bits::{PacketBitReader, TagTree};
+use crate::error::Error;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CodeblockPacketState {
@@ -201,9 +198,13 @@ fn segment_pass_counts(start_pass: usize, passes: usize, style: u8) -> Vec<usize
     counts
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What the packet of a layer says of the code-blocks of a band.
+///
+/// It looks only at those it can change. A stream can have 65,535 layers of one
+/// byte each, and to look at a million code-blocks in all of them would never
+/// end. Those left out read no bit, as they rest under a node of the tag tree
+/// that is already past this layer.
 fn parse_packet_band(
-    resolution: &ResolutionGeometry,
     band_index: usize,
     band: &BandGeometry,
     coding: &super::markers::ComponentCoding,
@@ -212,96 +213,127 @@ fn parse_packet_band(
     layer: usize,
     pending: &mut Vec<PendingContribution>,
 ) -> Result<(), Error> {
-    let _ = resolution;
-    let _ = band_index;
     if band.is_empty() || state.codeblocks.is_empty() {
         return Ok(());
     }
-    let cb_style = coding.cb_style;
-    let _ = band;
-    for index in 0..state.codeblocks.len() {
-        let cb_x = index % state.cols.max(1);
-        let cb_y = index / state.cols.max(1);
-        let first_inclusion = !state.codeblocks[index].included;
-        let included = if first_inclusion {
-            let included_value =
-                state
-                    .inclusion
-                    .decode(cb_x, cb_y, (layer as u32).saturating_add(1), reader)?;
-            included_value <= layer as u32
-        } else {
-            reader.bit()? != 0
-        };
-        if !included {
-            continue;
-        }
-        let cb = &mut state.codeblocks[index];
-        if first_inclusion {
-            cb.included = true;
-            let numbps = band.numbps;
-            if numbps == 0 {
-                return Err(j2k_error("included code-block has zero bitplanes"));
+    let cols = state.cols;
+    let rows = state.codeblocks.len() / cols;
+    let mut cb_y = 0;
+    while cb_y < rows {
+        // The next row where not all rest under the same nodes as in this one.
+        let mut least = usize::MAX;
+        let mut cb_x = 0;
+        while cb_x < cols {
+            let included = state.codeblocks[cb_y * cols + cb_x].included;
+            let resting = match included {
+                true => None,
+                false => state.inclusion.rests(cb_x, cb_y, layer as u32 + 1),
+            };
+            if let Some(level) = resting {
+                cb_x = ((cb_x >> level) + 1) << level;
+                least = least.min(level);
+                continue;
             }
-            let threshold = numbps;
-            let zbp = state.zero_bitplanes.decode(cb_x, cb_y, threshold, reader)?;
-            if zbp >= numbps {
-                return Err(j2k_error(
-                    "code-block zero-bitplane count is not smaller than its bitplane count",
-                ));
-            }
-            cb.zero_bitplanes = zbp;
-            let bitplanes = numbps - zbp;
-            cb.total_passes = (3 * bitplanes).saturating_sub(2) as usize;
-            cb.lblock = 3;
+            let at = (band_index, cb_x, cb_y);
+            parse_codeblock(at, band, coding, state, reader, layer, pending)?;
+            cb_x += 1;
+            least = 0;
         }
-        if cb.passes_received >= cb.total_passes {
-            return Err(j2k_error(
-                "packet includes a code-block with no remaining coding passes",
-            ));
-        }
-        let numpasses = read_num_passes(reader)?;
-        if numpasses == 0
-            || cb
-                .passes_received
-                .checked_add(numpasses)
-                .is_none_or(|total| total > cb.total_passes)
-        {
-            return Err(j2k_error(
-                "packet header coding pass count exceeds code-block bitplanes",
-            ));
-        }
-        let mut increment = 0u32;
-        while reader.bit()? == 1 {
-            increment += 1;
-            if increment > 31 {
-                return Err(j2k_error("code-block length increment is too large"));
-            }
-        }
-        cb.lblock = cb
-            .lblock
-            .checked_add(increment)
-            .filter(|&value| value <= 32)
-            .ok_or_else(|| j2k_error("code-block length indicator is too large"))?;
-        let segment_passes = segment_pass_counts(cb.passes_received, numpasses, cb_style);
-        let mut lengths = Vec::with_capacity(segment_passes.len());
-        for &passes in &segment_passes {
-            let length_bits = cb.lblock + floor_log2(passes);
-            if length_bits == 0 || length_bits > 32 {
-                return Err(j2k_error("code-block length field width is invalid"));
-            }
-            let length = reader.bits(length_bits)? as usize;
-            cb.segment_lengths.push(length);
-            cb.segment_passes.push(passes);
-            lengths.push(length);
-        }
-        cb.passes_received += numpasses;
-        pending.push(PendingContribution {
-            band_index,
-            codeblock_index: index,
-            lengths,
-            passes: numpasses,
-        });
+        cb_y = ((cb_y >> least) + 1) << least;
     }
+    Ok(())
+}
+
+fn parse_codeblock(
+    (band_index, cb_x, cb_y): (usize, usize, usize),
+    band: &BandGeometry,
+    coding: &super::markers::ComponentCoding,
+    state: &mut BandPrecinctState,
+    reader: &mut PacketBitReader<'_>,
+    layer: usize,
+    pending: &mut Vec<PendingContribution>,
+) -> Result<(), Error> {
+    let cb_style = coding.cb_style;
+    let index = cb_y * state.cols + cb_x;
+    let first_inclusion = !state.codeblocks[index].included;
+    let included = if first_inclusion {
+        let included_value =
+            state
+                .inclusion
+                .decode(cb_x, cb_y, (layer as u32).saturating_add(1), reader)?;
+        included_value <= layer as u32
+    } else {
+        reader.bit()? != 0
+    };
+    if !included {
+        return Ok(());
+    }
+    let cb = &mut state.codeblocks[index];
+    if first_inclusion {
+        cb.included = true;
+        let numbps = band.numbps;
+        if numbps == 0 {
+            return Err(j2k_error("included code-block has zero bitplanes"));
+        }
+        let threshold = numbps;
+        let zbp = state.zero_bitplanes.decode(cb_x, cb_y, threshold, reader)?;
+        if zbp >= numbps {
+            return Err(j2k_error(
+                "code-block zero-bitplane count is not smaller than its bitplane count",
+            ));
+        }
+        cb.zero_bitplanes = zbp;
+        let bitplanes = numbps - zbp;
+        cb.total_passes = (3 * bitplanes).saturating_sub(2) as usize;
+        cb.lblock = 3;
+    }
+    if cb.passes_received >= cb.total_passes {
+        return Err(j2k_error(
+            "packet includes a code-block with no remaining coding passes",
+        ));
+    }
+    let numpasses = read_num_passes(reader)?;
+    if numpasses == 0
+        || cb
+            .passes_received
+            .checked_add(numpasses)
+            .is_none_or(|total| total > cb.total_passes)
+    {
+        return Err(j2k_error(
+            "packet header coding pass count exceeds code-block bitplanes",
+        ));
+    }
+    let mut increment = 0u32;
+    while reader.bit()? == 1 {
+        increment += 1;
+        if increment > 31 {
+            return Err(j2k_error("code-block length increment is too large"));
+        }
+    }
+    cb.lblock = cb
+        .lblock
+        .checked_add(increment)
+        .filter(|&value| value <= 32)
+        .ok_or_else(|| j2k_error("code-block length indicator is too large"))?;
+    let segment_passes = segment_pass_counts(cb.passes_received, numpasses, cb_style);
+    let mut lengths = Vec::with_capacity(segment_passes.len());
+    for &passes in &segment_passes {
+        let length_bits = cb.lblock + floor_log2(passes);
+        if length_bits == 0 || length_bits > 32 {
+            return Err(j2k_error("code-block length field width is invalid"));
+        }
+        let length = reader.bits(length_bits)? as usize;
+        cb.segment_lengths.push(length);
+        cb.segment_passes.push(passes);
+        lengths.push(length);
+    }
+    cb.passes_received += numpasses;
+    pending.push(PendingContribution {
+        band_index,
+        codeblock_index: index,
+        lengths,
+        passes: numpasses,
+    });
     Ok(())
 }
 
@@ -376,7 +408,6 @@ fn parse_one_packet(
             .get_mut(band_index)
             .ok_or_else(|| j2k_error("internal packet band state mismatch"))?;
         parse_packet_band(
-            resolution,
             band_index,
             band,
             coding,
@@ -437,158 +468,16 @@ fn parse_one_packet(
     Ok(())
 }
 
-struct PacketEntry {
-    layer: usize,
-    resolution: usize,
-    component: usize,
-    precinct: usize,
-    key: PacketKey,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct PacketKey {
-    a: u64,
-    b: u64,
-    c: u64,
-    d: u64,
-    e: u64,
-}
-
-/// Position at which the position-based progressions (B.12.1.3 to B.12.1.5)
-/// visit a precinct. One that starts before the tile is visited at the tile
-/// edge, together with those of other resolutions that do the same.
-fn precinct_reference_origin(
-    component: &ComponentGeometry,
-    resolution: &ResolutionGeometry,
-    px: i32,
-    py: i32,
-) -> (u64, u64) {
-    let scale = (component.resolutions.len() - 1 - resolution.level).min(32) as u32;
-    let x = (i64::from(px) * i64::from(resolution.precinct.pw)).max(0) as u64;
-    let y = (i64::from(py) * i64::from(resolution.precinct.ph)).max(0) as u64;
-    (
-        (x << scale).max(component.x0.max(0) as u64),
-        (y << scale).max(component.y0.max(0) as u64),
-    )
-}
-
-fn build_packet_order(
-    geometry: &[ComponentGeometry],
-    coding: &TileCoding,
-    tile_index: usize,
-) -> Result<Vec<PacketEntry>, Error> {
-    let layers = coding.layers;
-    let mut packets = Vec::new();
-    for (component_index, component) in geometry.iter().enumerate() {
-        for resolution in &component.resolutions {
-            for precinct in 0..resolution.num_precincts() {
-                let (px, py) = resolution
-                    .precinct_xy(precinct)
-                    .ok_or_else(|| j2k_error("precinct index out of range"))?;
-                let (ref_x, ref_y) = precinct_reference_origin(component, resolution, px, py);
-                for layer in 0..layers {
-                    let (a, b, c, d, e) = match coding.progression {
-                        0 => (
-                            layer as u64,
-                            resolution.level as u64,
-                            component_index as u64,
-                            precinct as u64,
-                            0,
-                        ),
-                        1 => (
-                            resolution.level as u64,
-                            layer as u64,
-                            component_index as u64,
-                            precinct as u64,
-                            0,
-                        ),
-                        2 => (
-                            resolution.level as u64,
-                            ref_y,
-                            ref_x,
-                            component_index as u64,
-                            layer as u64,
-                        ),
-                        3 => (
-                            ref_y,
-                            ref_x,
-                            component_index as u64,
-                            resolution.level as u64,
-                            layer as u64,
-                        ),
-                        4 => (
-                            component_index as u64,
-                            ref_y,
-                            ref_x,
-                            resolution.level as u64,
-                            layer as u64,
-                        ),
-                        _ => {
-                            return Err(j2k_error(format!(
-                                "unsupported progression order {}",
-                                coding.progression
-                            )));
-                        }
-                    };
-                    packets.push(PacketEntry {
-                        layer,
-                        resolution: resolution.level,
-                        component: component_index,
-                        precinct,
-                        key: PacketKey { a, b, c, d, e },
-                    });
-                    if packets.len() > MAX_PACKETS {
-                        return Err(Error::over_limit(format!(
-                            "JPEG 2000: tile {tile_index} packet count exceeds the limit of {MAX_PACKETS}"
-                        )));
-                    }
-                }
-            }
-        }
-    }
-    packets.sort_by_key(|entry| entry.key);
-    Ok(packets)
-}
-
-fn validate_codeblock_count(geometry: &[ComponentGeometry]) -> Result<(), Error> {
-    let mut total = 0usize;
-    for (component_index, component) in geometry.iter().enumerate() {
-        for resolution in &component.resolutions {
-            for precinct in 0..resolution.num_precincts() {
-                let (px, py) = resolution
-                    .precinct_xy(precinct)
-                    .ok_or_else(|| j2k_error("precinct index out of range"))?;
-                for band in &resolution.bands {
-                    let (bx0, by0, bx1, by1) = band_precinct_bounds(resolution, band, px, py);
-                    if bx0 >= bx1 || by0 >= by1 {
-                        continue;
-                    }
-                    let cols = (ceil_div(bx1, band.cbw) - bx0.div_euclid(band.cbw)).max(0) as usize;
-                    let rows = (ceil_div(by1, band.cbh) - by0.div_euclid(band.cbh)).max(0) as usize;
-                    total = total.saturating_add(cols.saturating_mul(rows));
-                    if total > MAX_CODEBLOCKS_PER_TILE {
-                        return Err(Error::over_limit(format!(
-                            "JPEG 2000: tile code-block count exceeds the limit of {MAX_CODEBLOCKS_PER_TILE} (component {component_index})"
-                        )));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn parse_tile_packets(
     geometry: &[ComponentGeometry],
     tile: &Tile,
     tile_data: &[u8],
 ) -> Result<Vec<CodeblockRef>, Error> {
-    validate_codeblock_count(geometry)?;
-    let entries = build_packet_order(geometry, &tile.coding, tile.index)?;
+    check_counts(geometry, tile, tile_data.len())?;
+    let places = places(geometry, &tile.coding)?;
     let mut state = TileDecodeState::new(geometry);
     let mut cursor = 0usize;
-    let mut explicit_packet_count = 0usize;
-    for entry in entries {
+    each_packet(&places, &tile.coding, |entry, layer| {
         let component_geom = geometry
             .get(entry.component)
             .ok_or_else(|| j2k_error("packet component out of range"))?;
@@ -624,13 +513,11 @@ pub(crate) fn parse_tile_packets(
             precinct_state,
             tile_data,
             &mut cursor,
-            entry.layer,
+            layer,
             px,
             py,
-        )?;
-        explicit_packet_count += 1;
-    }
-    let _ = explicit_packet_count;
+        )
+    })?;
     if cursor != tile_data.len() {
         return Err(j2k_error(format!(
             "tile {} has {} trailing byte(s) after its last packet",
@@ -639,27 +526,16 @@ pub(crate) fn parse_tile_packets(
         )));
     }
     let mut refs = Vec::new();
-    for (component_index, component_state) in state.components.iter().enumerate() {
-        let component_geom = &geometry[component_index];
-        for (resolution_index, slots) in component_state.precincts.iter().enumerate() {
-            let resolution_geom = &component_geom.resolutions[resolution_index];
-            for (precinct_index, slot) in slots.iter().enumerate() {
-                let Some(precinct_state) = slot else {
-                    continue;
-                };
-                let (px, py) = resolution_geom
-                    .precinct_xy(precinct_index)
-                    .ok_or_else(|| j2k_error("precinct coordinates out of range"))?;
-                let _ = (px, py);
-                for band_state in &precinct_state.bands {
-                    for cb in &band_state.codeblocks {
-                        refs.push(CodeblockRef {
-                            component: component_index,
-                            resolution: resolution_index,
-                            band: cb.band_index,
-                            codeblock: cb.clone(),
-                        });
-                    }
+    for (component, component_state) in state.components.into_iter().enumerate() {
+        for (resolution, slots) in component_state.precincts.into_iter().enumerate() {
+            for band_state in slots.into_iter().flatten().flat_map(|slot| slot.bands) {
+                for codeblock in band_state.codeblocks {
+                    refs.push(CodeblockRef {
+                        component,
+                        resolution,
+                        band: codeblock.band_index,
+                        codeblock,
+                    });
                 }
             }
         }

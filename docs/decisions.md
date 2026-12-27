@@ -246,7 +246,11 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   Code-blocks are decoded in parallel with `std::thread::scope` bounded by
   available parallelism; malformed marker/packet/bitplane counts,
   unsupported ROI/POC/packed-packet/subsampling/Part 2 markers, and excessive
-  coordinate/tile/code-block counts fail with clear errors. A tile QCD or COD
+  coordinate/tile/code-block counts fail with clear errors. A packet takes a
+  byte at least, so a tile with more packets than bytes is refused before any
+  is looked for; past 65,536, there may be one precinct for each 64 samples and
+  one code-block for each 8. A packet looks only at the code-blocks that it can
+  change, or thousands of empty layers would never end. A tile QCD or COD
   overrides the main QCC or COC, whatever the order of the markers. Lossy 9/7
   coefficients are reconstructed at the midpoint; `.91` streams and
   `LossyImageCompression=01` add a volume warning.

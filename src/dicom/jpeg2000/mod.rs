@@ -7,6 +7,7 @@ mod geometry;
 mod jp2;
 mod markers;
 mod mq;
+mod order;
 mod packet;
 mod packet_bits;
 mod tier1;

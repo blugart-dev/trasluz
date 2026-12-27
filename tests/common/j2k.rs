@@ -89,6 +89,43 @@ pub fn jp2_wrap(
 /// coefficient) code-block. After level shift an 8-bit unsigned constant 128
 /// image decodes to all 128.
 pub fn zero_coefficient_codestream(width: u16, height: u16, bits: u8) -> Vec<u8> {
+    let coding = Coding {
+        block: 2,
+        ..Coding::default()
+    };
+    // One packet, with an empty header.
+    one_tile_codestream(width, height, bits, &coding, &[0x00])
+}
+
+/// How a codestream of one tile and no DWT levels is divided.
+pub struct Coding {
+    pub progression: u8,
+    pub layers: u16,
+    /// Exponent of the side of a code-block, less two.
+    pub block: u8,
+    /// Exponents of the size of a precinct, if it is not the largest.
+    pub precinct: Option<u8>,
+}
+
+impl Default for Coding {
+    fn default() -> Self {
+        Self {
+            progression: 0,
+            layers: 1,
+            block: 0,
+            precinct: None,
+        }
+    }
+}
+
+/// Lossless codestream of one component and one tile with these packets.
+pub fn one_tile_codestream(
+    width: u16,
+    height: u16,
+    bits: u8,
+    coding: &Coding,
+    packets: &[u8],
+) -> Vec<u8> {
     assert!(width > 0 && height > 0);
     let mut out = J2kBytes::new();
     out.marker(0x4F); // SOC
@@ -107,9 +144,14 @@ pub fn zero_coefficient_codestream(width: u16, height: u16, bits: u8) -> Vec<u8>
     siz.push(1);
     siz.push(1);
     out.segment(0x51, &siz);
-    out.segment(0x52, &[0, 0, 0, 1, 0, 0, 2, 2, 0, 1]);
+    let [high, low] = coding.layers.to_be_bytes();
+    let precincts = u8::from(coding.precinct.is_some());
+    let mut cod = vec![precincts, coding.progression, high, low, 0];
+    cod.extend([0, coding.block, coding.block, 0, 1]);
+    cod.extend(coding.precinct);
+    out.segment(0x52, &cod);
     out.segment(0x5C, &[0x20, bits << 3]);
-    let psot = 12u32 + 2 + 1;
+    let psot = 12 + 2 + packets.len() as u32;
     let mut sot = Vec::new();
     sot.extend_from_slice(&0u16.to_be_bytes());
     sot.extend_from_slice(&psot.to_be_bytes());
@@ -117,7 +159,7 @@ pub fn zero_coefficient_codestream(width: u16, height: u16, bits: u8) -> Vec<u8>
     sot.push(1);
     out.segment(0x90, &sot);
     out.marker(0x93); // SOD
-    out.byte(0x00); // empty packet header
+    out.bytes(packets);
     out.marker(0xD9); // EOC
     out.data
 }

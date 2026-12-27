@@ -130,6 +130,19 @@ impl TagTree {
         }
     }
 
+    /// The highest level at which a node over this leaf is already known to
+    /// reach the threshold: `decode` would read nothing for any leaf under it.
+    pub(super) fn rests(&self, leaf_x: usize, leaf_y: usize, threshold: u32) -> Option<usize> {
+        self.levels
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(level, info)| {
+                let node = &info.nodes[(leaf_y >> level) * info.width + (leaf_x >> level)];
+                (node.low.max(node.value) >= threshold).then_some(level)
+            })
+    }
+
     pub(super) fn decode(
         &mut self,
         leaf_x: usize,

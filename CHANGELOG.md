@@ -25,6 +25,9 @@ with `0.`, anything may change from one to the next.
   written there too, and now it is not.
 - **The box of a threshold does not keep a value that is not used.** With one that cannot be,
   as 150 %, it stayed there next to the numbers of the one before.
+- **A JPEG 2000 image of a few KB could take up to 750 MB, or hours**, if it said that it had
+  millions of layers, precincts or code-blocks. What it says is now held against its bytes
+  and its pixels before anything is done.
 
 ## 0.1.0-beta.7
 
