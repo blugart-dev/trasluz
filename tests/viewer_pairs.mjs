@@ -202,9 +202,12 @@ const checks = {
       const [page, second] = await open("Axial", "Coronal");
       page.$("slice").value = 12;
       page.$("slice").fire("input");
-      assert.deepEqual([crossing(page), crossing(second)], [null, null]);
+      // An image kept from before is shown at once, with its own line: whether it
+      // is kept depends on how fast the machine is.
+      const soon = [crossing(page), crossing(second)];
       await page.settle();
       near(crossing(second), [0.08, 0.23125, 1, 0.23125]);
+      [crossing(page), crossing(second)].forEach((settled, i) => soon[i] && near(soon[i], settled));
     }
     // Neither with slices side by side, nor with another point of reference.
     for (const [name, other] of [["Axial", "Fino"], ["Coronal", "Otro"], ["Coronal", "Sin referencia"], ["Coronal", "Eco"]]) {
