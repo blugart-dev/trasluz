@@ -155,6 +155,20 @@ struct Page<'a, W> {
 }
 
 impl<W: Write> Page<'_, W> {
+    /// Of a value that is too long to be held, how much there is, if so much may
+    /// be said of one that is not.
+    fn long(&mut self, element: &Element<'_>, length: usize) -> String {
+        let is_seen = match vr_of(element) {
+            Some(vr) => !is_text(vr) || number_size(vr).is_some() && is_open(element, vr),
+            None => false,
+        };
+        if self.show_all || is_seen {
+            return format!("<{length} bytes>");
+        }
+        *self.covered += 1;
+        COVERED.to_string()
+    }
+
     fn value(&mut self, element: &Element<'_>, value: &[u8]) -> String {
         let bytes = || format!("<{} bytes>", value.len());
         if value.is_empty() {
@@ -220,6 +234,7 @@ impl<W: Write> Page<'_, W> {
                 }
                 self.value(element, value)
             }
+            Content::Long(length) => self.long(element, length),
             Content::Sequence => String::new(),
             Content::Pieces { count, bytes } => format!("<{bytes} bytes in {count} pieces>"),
         };

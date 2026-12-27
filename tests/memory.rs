@@ -191,6 +191,22 @@ fn a_deflated_file_takes_what_its_image_needs() {
     }
 }
 
+/// To list the elements, a value that is only counted is not held.
+#[test]
+fn the_elements_of_a_deflated_file_are_read_in_pieces() {
+    let _alone = alone();
+    for (name, shape) in [
+        ("private element", private as Shape),
+        ("inside a sequence", in_a_sequence),
+        ("needed text", needed_text),
+    ] {
+        let dir = TempDir::new("memory-tags");
+        let path = dir.write("IM0", &deflated(hostile(0, shape)));
+        let args = ["tags".into(), path.into_os_string()];
+        within(ENOUGH, name, || trasluz::cli::run(&args)).expect(name);
+    }
+}
+
 #[test]
 fn several_at_once_take_little_more_than_one() {
     let _alone = alone();

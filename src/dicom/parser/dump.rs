@@ -1,23 +1,27 @@
 //! Goes through all the elements of a file, one after another, without knowing
 //! what they are for.
 
-use std::borrow::Cow;
-
-use crate::dicom::deflate::inflate_raw;
+use crate::dicom::deflate::Inflater;
 use crate::error::Error;
 
-use super::primitives::{configured_decode_memory_budget, parse_error, read_bytes, read_header};
+use super::primitives::{configured_decode_memory_budget, parse_error, read_header};
 use super::sequences::{checked_item_len, peek_tag, read_u32};
 use super::tags::{
     ByteOrder, MAX_SEQUENCE_DEPTH, TAG_ITEM, TAG_ITEM_DELIM, TAG_META_TS_UID, TAG_PIXEL_DATA,
     TAG_SEQ_DELIM, Tag, UNDEFINED_LENGTH,
 };
-use super::types::TransferSyntax;
+use super::types::{Header, TransferSyntax};
+
+/// The largest value of a deflated file that is held. 3 MB of one can be 3 GB,
+/// and the texts and numbers that somebody reads are far smaller.
+const MOST_HELD: usize = 1 << 20;
 
 /// What there is in an element.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Content<'a> {
     Value(&'a [u8]),
+    /// One of so many bytes that it is only counted.
+    Long(usize),
     /// Its items come next, one level deeper.
     Sequence,
     /// This item of the last sequence, from 1. Its elements come next.
@@ -40,9 +44,75 @@ pub(crate) struct Element<'a> {
     pub(crate) is_big_endian: bool,
 }
 
+/// Where the elements are read from.
+enum Source<'a> {
+    Whole { data: &'a [u8], pos: usize },
+    Deflated(Box<Inflater<'a>>),
+}
+
+impl Source<'_> {
+    fn position(&self) -> usize {
+        match self {
+            Self::Whole { pos, .. } => *pos,
+            Self::Deflated(inflater) => inflater.position(),
+        }
+    }
+
+    /// The next bytes, without reading them: `want` or more, or all that are left.
+    fn ahead(&mut self, want: usize) -> Result<&[u8], Error> {
+        match self {
+            Self::Whole { data, pos } => Ok(&data[*pos..]),
+            Self::Deflated(inflater) => inflater.ahead(want),
+        }
+    }
+
+    /// Reads bytes that `ahead` has given.
+    fn advance(&mut self, count: usize) {
+        match self {
+            Self::Whole { pos, .. } => *pos += count,
+            Self::Deflated(inflater) => inflater.advance(count),
+        }
+    }
+
+    /// Whether there are so many bytes, which are read and not looked at.
+    fn skip(&mut self, count: usize) -> Result<bool, Error> {
+        match self {
+            Self::Whole { data, pos } => {
+                let is_there = count <= data.len() - *pos;
+                if is_there {
+                    *pos += count;
+                }
+                Ok(is_there)
+            }
+            Self::Deflated(inflater) => Ok(inflater.skip(count)? == count),
+        }
+    }
+
+    /// Whether there are no more elements. Some copies fill files with zeros up
+    /// to whole sectors.
+    fn is_at_the_end(&mut self) -> Result<bool, Error> {
+        let is_zero = |bytes: &[u8]| bytes.iter().all(|byte| *byte == 0);
+        match self {
+            Self::Whole { data, pos } => Ok(is_zero(&data[*pos..])),
+            Self::Deflated(inflater) => {
+                let ahead = inflater.ahead(8)?;
+                if !is_zero(&ahead[..ahead.len().min(8)]) {
+                    return Ok(false);
+                }
+                // No element begins like this, so there is no way back to need.
+                let mut all = true;
+                inflater.read(usize::MAX, |piece| all &= is_zero(piece))?;
+                match all {
+                    true => Ok(true),
+                    false => Err(parse_error("there are zeros where an element should be")),
+                }
+            }
+        }
+    }
+}
+
 struct Walker<'w> {
-    data: &'w [u8],
-    pos: usize,
+    source: Source<'w>,
     order: ByteOrder,
     is_sequence: &'w dyn Fn(Tag) -> bool,
     visit: &'w mut dyn FnMut(&Element<'_>) -> Result<(), Error>,
@@ -71,8 +141,10 @@ pub(crate) fn walk(
     }
     let mut syntax = Vec::new();
     let mut meta = Walker {
-        data: file,
-        pos: 132,
+        source: Source::Whole {
+            data: file,
+            pos: 132,
+        },
         order: ByteOrder::Little,
         is_sequence,
         visit: &mut |element| {
@@ -82,48 +154,120 @@ pub(crate) fn walk(
             visit(element)
         },
     };
-    while meta.data[meta.pos..].starts_with(&[0x02, 0x00]) {
+    while meta.source.ahead(2)?.starts_with(&[0x02, 0x00]) {
         meta.element(Inside {
             end: file.len(),
             explicit: true,
             depth: 0,
         })?;
     }
-    let start = meta.pos;
+    let start = meta.source.position();
+    drop(meta);
     let uid = String::from_utf8_lossy(&syntax);
     let uid = uid.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace());
     // Any other one is of compressed images, written as the usual one.
     let syntax = TransferSyntax::from_uid(uid).unwrap_or(TransferSyntax::ExplicitVrLittleEndian);
-    let data = match syntax.is_deflated() {
-        true => Cow::Owned(inflate_raw(
-            &file[start..],
-            configured_decode_memory_budget()?,
-        )?),
-        false => Cow::Borrowed(&file[start..]),
+    let data = &file[start..];
+    let (source, end) = match syntax.is_deflated() {
+        // How long it is, is only known at its end.
+        true => {
+            let inflater = Inflater::new(data, configured_decode_memory_budget()?);
+            (Source::Deflated(Box::new(inflater)), usize::MAX)
+        }
+        false => (Source::Whole { data, pos: 0 }, data.len()),
     };
     let mut body = Walker {
-        data: &data,
-        pos: 0,
+        source,
         order: syntax.byte_order(),
         is_sequence,
         visit,
     };
     let whole = Inside {
-        end: data.len(),
+        end,
         explicit: syntax != TransferSyntax::ImplicitVrLittleEndian,
         depth: 0,
     };
-    while body.pos < data.len() {
-        // Some copies fill files up to whole sectors.
-        if data[body.pos..].iter().all(|byte| *byte == 0) {
-            break;
-        }
+    while !body.source.is_at_the_end()? {
         body.element(whole)?;
     }
     Ok(())
 }
 
+fn truncated() -> Error {
+    parse_error("unexpected end of DICOM data (truncated element)")
+}
+
 impl Walker<'_> {
+    /// The next bytes before `end`: `want` or more, or all that are left.
+    fn ahead(&mut self, want: usize, end: usize) -> Result<&[u8], Error> {
+        let room = end.saturating_sub(self.source.position());
+        let ahead = self.source.ahead(want.min(room))?;
+        Ok(&ahead[..ahead.len().min(room)])
+    }
+
+    fn header(&mut self, end: usize, explicit: bool) -> Result<Header, Error> {
+        let order = self.order;
+        // The longest one has twelve bytes.
+        let ahead = self.ahead(12, end)?;
+        let mut size = 0;
+        let header = read_header(ahead, &mut size, ahead.len(), explicit, order)?;
+        self.source.advance(size);
+        Ok(header)
+    }
+
+    fn next_tag(&mut self, end: usize) -> Result<Tag, Error> {
+        let order = self.order;
+        let ahead = self.ahead(4, end)?;
+        peek_tag(ahead, 0, ahead.len(), order)
+    }
+
+    /// The length after a tag that has been looked at, which is read too.
+    fn item_length(&mut self, end: usize) -> Result<u32, Error> {
+        let order = self.order;
+        let ahead = self.ahead(8, end)?;
+        let mut size = 4;
+        let length = read_u32(ahead, &mut size, ahead.len(), order)?;
+        self.source.advance(size);
+        Ok(length)
+    }
+
+    /// Reads so many bytes, which are not looked at.
+    fn skip(&mut self, length: usize, end: usize) -> Result<(), Error> {
+        let fits = length <= end.saturating_sub(self.source.position());
+        match fits && self.source.skip(length)? {
+            true => Ok(()),
+            false => Err(truncated()),
+        }
+    }
+
+    /// Tells the value of an element, which is read.
+    fn value(
+        &mut self,
+        tag: Tag,
+        vr: Option<[u8; 2]>,
+        length: usize,
+        inside: Inside,
+    ) -> Result<(), Error> {
+        let Inside { end, depth, .. } = inside;
+        if matches!(self.source, Source::Deflated(_)) && length > MOST_HELD {
+            self.skip(length, end)?;
+            return self.tell(tag, vr, depth, Content::Long(length));
+        }
+        if length > end.saturating_sub(self.source.position()) {
+            return Err(truncated());
+        }
+        let ahead = self.source.ahead(length)?;
+        (self.visit)(&Element {
+            tag,
+            vr,
+            depth,
+            content: Content::Value(ahead.get(..length).ok_or_else(truncated)?),
+            is_big_endian: self.order == ByteOrder::Big,
+        })?;
+        self.source.advance(length);
+        Ok(())
+    }
+
     fn tell(
         &mut self,
         tag: Tag,
@@ -146,7 +290,7 @@ impl Walker<'_> {
             explicit,
             depth,
         } = inside;
-        let header = read_header(self.data, &mut self.pos, end, explicit, self.order)?;
+        let header = self.header(end, explicit)?;
         let (tag, vr) = (header.tag, header.vr);
         if tag.0 == 0xFFFE {
             return Err(parse_error(format!(
@@ -171,9 +315,7 @@ impl Walker<'_> {
                 )));
             }
             let length = checked_item_len(header.length, "element value")?;
-            let data = self.data;
-            let value = read_bytes(data, &mut self.pos, length, end)?;
-            return self.tell(tag, vr, depth, Content::Value(value));
+            return self.value(tag, vr, length, inside);
         }
         self.tell(tag, vr, depth, Content::Sequence)?;
         let end = self.end_of(header.length, end)?;
@@ -194,7 +336,8 @@ impl Walker<'_> {
             return Ok(end);
         }
         let length = checked_item_len(length, "sequence")?;
-        self.pos
+        self.source
+            .position()
             .checked_add(length)
             .filter(|mine| *mine <= end)
             .ok_or_else(|| parse_error("sequence length exceeds enclosing bounds"))
@@ -202,11 +345,10 @@ impl Walker<'_> {
 
     /// Whether there is a delimiter here, which is read.
     fn delimiter(&mut self, wanted: Tag, end: usize) -> Result<bool, Error> {
-        if peek_tag(self.data, self.pos, end, self.order)? != wanted {
+        if self.next_tag(end)? != wanted {
             return Ok(false);
         }
-        self.pos += 4;
-        read_u32(self.data, &mut self.pos, end, self.order)?;
+        self.item_length(end)?;
         Ok(true)
     }
 
@@ -217,19 +359,18 @@ impl Walker<'_> {
             )));
         }
         let mut number = 0;
-        while is_open || self.pos < inside.end {
+        while is_open || self.source.position() < inside.end {
             if is_open && self.delimiter(TAG_SEQ_DELIM, inside.end)? {
                 break;
             }
-            let found = peek_tag(self.data, self.pos, inside.end, self.order)?;
+            let found = self.next_tag(inside.end)?;
             if found != TAG_ITEM {
                 return Err(parse_error(format!(
                     "expected sequence item tag (FFFE,E000), found ({:04X},{:04X})",
                     found.0, found.1
                 )));
             }
-            self.pos += 4;
-            let length = read_u32(self.data, &mut self.pos, inside.end, self.order)?;
+            let length = self.item_length(inside.end)?;
             let item = Inside {
                 end: self.end_of(length, inside.end)?,
                 ..inside
@@ -241,7 +382,7 @@ impl Walker<'_> {
                     self.element(item)?;
                 }
             } else {
-                while self.pos < item.end {
+                while self.source.position() < item.end {
                     self.element(item)?;
                 }
             }
@@ -254,13 +395,13 @@ impl Walker<'_> {
     fn pieces(&mut self, end: usize) -> Result<Content<'static>, Error> {
         let (mut count, mut bytes) = (0, 0);
         while !self.delimiter(TAG_SEQ_DELIM, end)? {
-            if peek_tag(self.data, self.pos, end, self.order)? != TAG_ITEM {
+            if self.next_tag(end)? != TAG_ITEM {
                 return Err(parse_error("expected an item of the compressed pixel data"));
             }
-            self.pos += 4;
-            let length = read_u32(self.data, &mut self.pos, end, self.order)?;
+            let length = self.item_length(end)?;
             let length = checked_item_len(length, "pixel data fragment")?;
-            read_bytes(self.data, &mut self.pos, length, end)?;
+            self.skip(length, end)?;
+
             count += 1;
             bytes += length;
         }

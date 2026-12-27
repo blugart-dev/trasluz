@@ -178,6 +178,8 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
   report has no use for it; who looks at the elements of a file may be looking for that.
 - It reads by itself (`dump.rs`) and not through the parser, which stops at what it does not
   need: what a damaged file has before the damage is what one wants to see.
+- A deflated file is read in pieces, as 3 MB of one may be 3 GB. A value over 1 MB is only
+  counted, which is all that is said of those that are not a text.
 - A value may have orders for the terminal in it: they are taken out, as in `doctor`.
 - Not done: to say whether a file follows the standard, and to take the patient out of it.
   Both need to be complete to be of use, and there are tools for that.

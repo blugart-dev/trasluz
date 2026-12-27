@@ -8,6 +8,7 @@ use std::process::Output;
 
 use common::cli::{dir_arg, trasluz};
 use common::doctor::deflate_stored;
+use common::pack::Packer;
 use common::*;
 
 const NAME: &[u8] = b"GARCIA^JUANA";
@@ -164,6 +165,68 @@ fn a_broken_file_tells_what_is_before() {
     assert_eq!(output.status.code(), Some(1));
     let all = lines(&output);
     assert!(all.last().unwrap().starts_with("(0028,0030)"), "{all:?}");
+    assert!(!output.stderr.is_empty());
+}
+
+/// A deflated file is read in pieces: what is large is counted, what comes after
+/// it is there, and so is what comes before any damage.
+#[test]
+fn a_deflated_file_is_read_to_its_end_or_to_where_it_is_broken() {
+    const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
+    const SIZE: usize = 5 << 20;
+    let dir = TempDir::new("tags-deflated");
+    let large = |tag: Tag, vr: &str| {
+        let mut out = tag_bytes(tag).to_vec();
+        out.extend(vr.as_bytes());
+        out.extend([0, 0]);
+        out.extend((SIZE as u32).to_le_bytes());
+        out
+    };
+    let whole = |after: &[u8]| {
+        let mut data = Packer::new();
+        data.bytes(&explicit_elem((0x0008, 0x0060), "CS", b"CT"));
+        data.bytes(&large((0x0009, 0x1001), "OB")).fill(&[0], SIZE);
+        data.bytes(&large((0x0020, 0x4000), "UT")).fill(b"A", SIZE);
+        data.bytes(&explicit_elem((0x0028, 0x0010), "US", &[2, 0]));
+        data.bytes(after);
+        file(DEFLATED, &data.finish())
+    };
+    let expected = [
+        "(0008,0060) CS Modality: CT",
+        "(0009,1001) OB Private: <5242880 bytes>",
+        "(0020,4000) UT ImageComments: <covered>",
+        "(0028,0010) US Rows: 2",
+    ];
+    // After the two elements of the header.
+    let told = |output: &Output| lines(output).split_off(2);
+
+    // Some copies end with zeros.
+    for after in [&[][..], &[0; 6], &[0; 9000]] {
+        let output = tags(&dir.write("whole.dcm", &whole(after)), &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(told(&output), expected);
+    }
+    let output = tags(&dir.write("a.dcm", &whole(&[])), &["--show-free-text"]);
+    assert_eq!(
+        told(&output)[2],
+        "(0020,4000) UT ImageComments: <5242880 bytes>"
+    );
+
+    let mut zeros_and_more = [0; 9000];
+    zeros_and_more[8999] = 1;
+    let half = [&tag_bytes((0x0028, 0x0011))[..], b"US"].concat();
+    for after in [&zeros_and_more[..], &half] {
+        let output = tags(&dir.write("odd.dcm", &whole(after)), &[]);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(told(&output), expected);
+        assert!(!output.stderr.is_empty());
+    }
+    // In the middle of the text.
+    let mut cut = whole(&[]);
+    cut.truncate(cut.len() * 3 / 4);
+    let output = tags(&dir.write("cut.dcm", &cut), &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(told(&output), expected[..2]);
     assert!(!output.stderr.is_empty());
 }
 
