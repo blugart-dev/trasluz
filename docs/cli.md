@@ -189,6 +189,8 @@ Measures a ball of a PET through all its slices, and writes JSON (here in severa
  "parts":1,"goes_on_outside":true,"warnings":[]}
 ```
 
+- A series with several moments is several ones in `trasluz series`, and each is measured
+  apart, as in the viewer.
 - **They are the numbers of the viewer** for the same ball: one part of the program works
   them out for both, and [the viewer](viewer.md#the-images) says how. They are written without rounding.
 - The middle is a voxel, as those of `probe` (`--voxel`), or a place of the patient in LPS mm

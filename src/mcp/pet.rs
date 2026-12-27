@@ -6,8 +6,8 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::doctor::Language;
-use crate::viewer::{Asked, MOST_RADIUS, Meter, Rule};
-use crate::volume::safe_skip_reason;
+use crate::viewer::{Asked, MOST_RADIUS, Meter, Rule, Unmeasured};
+use crate::volume::{safe_skip_reason, series_uid_appears_in_other_directory};
 
 use super::args::{
     check_allowed_keys, has_non_null, integer_arg, number_arg, parse_common_directory,
@@ -123,7 +123,17 @@ impl McpServer {
         let meter = self.meter_of(&dir)?;
         let measured = meter.measure(volume, &asked);
         meter.rest();
-        let measured = measured.map_err(|why| why.message(Language::En))?;
+        let measured = measured.map_err(|why| {
+            // The check looks further in than this tool: there the same slices may
+            // have other values, and then it has no block of them.
+            let is_told = !matches!(why, Unmeasured::NotFit) || volume.modality != "PT";
+            let uid = &volume.series_uid;
+            let why = match is_told || !series_uid_appears_in_other_directory(&dir, &dir, uid) {
+                true => why,
+                false => Unmeasured::OtherSlices,
+            };
+            why.message(Language::En)
+        })?;
         // The check has read them again, or did before.
         let same = selected.check_unchanged();
         same.map_err(|error| safe_skip_reason(&error.to_string()))?;

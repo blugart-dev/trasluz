@@ -5,7 +5,7 @@ mod common;
 
 use std::process::Output;
 
-use common::cli::{dir_arg, trasluz};
+use common::cli::{dir_arg, series_json, trasluz};
 use common::doctor::*;
 use common::facts::*;
 use common::mcp::*;
@@ -138,6 +138,60 @@ fn the_three_say_the_same() {
         assert!((tlg - ml * mean).abs() < 1e-9 * tlg, "{what}: {tlg}");
     }
     session.finish();
+}
+
+/// Two moments in one series are two series for all of them, each with its own numbers.
+#[test]
+fn each_moment_is_measured_apart() {
+    let dir = pet(|_, _| {});
+    let later = pet(|spec, slice| {
+        spec.instance_number += 100;
+        extra_text(spec, (0x0020, 0x0100), "IS", "2");
+        for sample in &mut spec.samples {
+            *sample /= if slice < 9 { 2 } else { 3 };
+        }
+    });
+    for slice in 0..SLICES {
+        let bytes = std::fs::read(later.path().join(format!("S1-{slice:02}"))).unwrap();
+        dir.write(&format!("T1-{slice:02}"), &bytes);
+    }
+    let open = Open::new(dir.path(), Language::En);
+    let listed = series_json(dir.path());
+    let moments = listed["series"].as_array().unwrap();
+    assert_eq!(moments.len(), 2, "{listed}");
+    let [x, y, z] = place([7.0, 9.31, 10.77]).map(|mm| format!("{mm:.4}"));
+    let point = format!("{x},{y},{z}");
+    let mm: Vec<f64> = [&x, &y, &z].map(|mm| mm.parse().unwrap()).to_vec();
+    let mut highest = served(&dir, &[], |session| {
+        let one = |moment: &Value| {
+            let uid = moment["uid"].as_str().unwrap();
+            let number = moment["series_id"].as_str().unwrap();
+            let number = number.strip_prefix("series-").unwrap();
+            let route = format!("v/{number}/{x}/{y}/{z}/17/41p");
+            let page: Value = serde_json::from_slice(&open.get(&route).body).unwrap();
+            let options = ["--point", &point, "--radius", "17", "--percent", "41"];
+            let output = run(&dir, uid, &options);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{said}");
+            let command: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let arguments = json!({"center_mm": mm, "radius_mm": 17, "threshold_percent": 41});
+            let tool = asked(session, uid, arguments);
+            assert_ok(&tool, uid);
+            assert_eq!(content_json(&tool), command);
+            for (name, of_the_page) in NAMES {
+                assert_eq!(command[name], page[of_the_page], "{uid}: {name}");
+            }
+            command["suv_max"].as_f64().unwrap()
+        };
+        moments.iter().map(one).collect::<Vec<_>>()
+    });
+    highest.sort_by(f64::total_cmp);
+    let times = highest[1] / highest[0];
+    // What is stored is whole.
+    assert!((times - 2.0).abs() < 1e-3, "{highest:?}");
+    // Without saying which one, there is not one to measure.
+    let ball = ["--point", &point, "--radius", "17"];
+    refused(&dir, &uid(1), &ball);
 }
 
 /// The middle may be a voxel, and the highest one is told as a voxel: those of
@@ -391,6 +445,31 @@ fn the_server_sees_what_changes() {
         let mixed = ask(&arguments);
         assert_tool_error_with(&mixed, "pet_volume");
         assert!(content_text(&mixed).contains("not the same"), "{mixed}");
+    });
+}
+
+/// The same slices with other values in a folder further in: what is to be done is to
+/// take them apart, and it is a PET with SUV.
+#[test]
+fn the_server_says_that_there_is_another_one_further_in() {
+    let dir = pet(|_, _| {});
+    let other = pet(|spec, _| {
+        for sample in &mut spec.samples {
+            *sample += 7;
+        }
+    });
+    for slice in 0..SLICES {
+        let name = format!("S1-{slice:02}");
+        let bytes = std::fs::read(other.path().join(&name)).unwrap();
+        dir.write(&format!("more/{name}"), &bytes);
+    }
+    served(&dir, &[], |session| {
+        let arguments = json!({"x": 10, "y": 9, "z": 7, "radius_mm": 9.5});
+        let said = asked(session, &uid(1), arguments);
+        assert_tool_error_with(&said, "pet_volume");
+        let said = content_text(&said);
+        assert!(said.contains("folder of its own"), "{said}");
+        assert!(!said.contains("PET with SUV"), "{said}");
     });
 }
 

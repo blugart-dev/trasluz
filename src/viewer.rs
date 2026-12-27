@@ -36,7 +36,7 @@ mod voi;
 use crowd::{Crowd, Guest};
 use http::{Answer, Refusal};
 use images::Images;
-pub(crate) use measure::{Asked, Measured, Meter};
+pub(crate) use measure::{Asked, Measured, Meter, Refusal as Unmeasured};
 use parts::Parts;
 use places::Places;
 pub(crate) use voi::{MOST_RADIUS, Rule};

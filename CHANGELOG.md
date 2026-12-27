@@ -15,6 +15,10 @@ with `0.`, anything may change from one to the next.
   series of another person, those that the new one does not have stayed there, and
   nothing said it. Now `earlier_files` has them, each refusal says with `earlier_file` if
   there is one with its name, and the console counts them. They are not deleted.
+- **`pet-volume` and `pet_volume` measure a PET with several moments**, each one apart, with the
+  numbers of the viewer. They refused it with a reason that was not true.
+- `pet_volume` says that the series is to be put in a folder of its own when a folder further
+  in has the same slices with other values. It asked for a PET with SUV, which it was.
 
 ## 0.1.0-beta.7
 

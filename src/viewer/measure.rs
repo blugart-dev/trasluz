@@ -146,9 +146,8 @@ impl Meter {
 
     /// Of the series of a volume, which need not have its pixels.
     pub(crate) fn measure(&self, volume: &Volume, asked: &Asked) -> Result<Measured, Refusal> {
-        // A part of a series is not a series for the check.
-        let base = volume.series_uid.split('#').next();
-        let mut same = (0..self.uids.len()).filter(|&at| Some(self.uids[at].as_str()) == base);
+        // Each part of a series is one more for the check, called in the same way.
+        let mut same = (0..self.uids.len()).filter(|&at| self.uids[at] == volume.series_uid);
         let (Some(series), None) = (same.next(), same.next()) else {
             return Err(Refusal::OtherSlices);
         };
