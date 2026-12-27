@@ -472,8 +472,10 @@ sequences further in:
 
 - What may say who, when or where is `<covered>`, and so is **all that is not known not to**:
   private elements, those that the program has no name for, free text, dates, UIDs that
-  are not of the standard, and a value that does not look as its kind should. How many
-  there are goes to stderr.
+  are not of the standard, and any other text with a word that is not of a list of those
+  of the standard and of the scanners (so the model of an unknown one is covered too).
+  How many there are goes to stderr.
+- A number is seen as it is where a number goes, such as in `SeriesNumber`.
 - `--show-free-text` shows all of it, **with the name of the patient**, unlike in `doctor`.
 - Of binary values, only their size. Long texts and lists are cut, with their length.
 - Of a damaged file, what is before the damage, and exit code 1.

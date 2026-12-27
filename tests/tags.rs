@@ -66,7 +66,7 @@ fn data_set(written: Written) -> Vec<u8> {
     }
     [
         one((0x0008, 0x0060), "CS", b"CT"),
-        one((0x0008, 0x0070), "LO", b"ACME"),
+        one((0x0008, 0x0070), "LO", b"SIEMENS"),
         one((0x0008, 0x1032), "SQ", &item),
         one((0x0010, 0x0010), "PN", NAME),
         one((0x0010, 0x0020), "LO", b""),
@@ -93,7 +93,7 @@ fn usual() -> Vec<u8> {
 fn all_is_listed_and_what_says_who_is_covered() {
     let expected = [
         "(0008,0060) CS Modality: CT",
-        "(0008,0070) LO Manufacturer: ACME",
+        "(0008,0070) LO Manufacturer: SIEMENS",
         "(0008,1032) SQ ProcedureCodeSequence:",
         "  1.",
         "    (0008,0100) SH CodeValue: CHEST",
@@ -140,7 +140,13 @@ fn all_is_listed_and_what_says_who_is_covered() {
         for private in ["GARCIA", "1.2.826.0.1.7"] {
             assert!(!all.contains(private), "{what}: {all}");
         }
-        for open in [expected[0], expected[9], expected[10], expected[11]] {
+        for open in [
+            expected[0],
+            expected[1],
+            expected[9],
+            expected[10],
+            expected[11],
+        ] {
             assert!(covered.iter().any(|line| line == open), "{what}: {open}");
         }
         let said = String::from_utf8_lossy(&output.stderr);

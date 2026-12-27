@@ -10,14 +10,17 @@ use std::path::Path;
 use crate::dicom::{CharacterSet, Content, Element, walk, with_file_header};
 use crate::doctor::Language;
 use crate::error::Error;
+use crate::mcp::privacy_body_part_allowed;
 
 use super::messages::{said, with_help};
 use super::options::{parse_flag, shows_free_text, split_option};
 use super::tone::harmless;
 
 mod names;
+mod words;
 
-use names::{BODY_PARTS, MAKERS, See, known};
+use names::{MAKERS, See, known};
+use words::are_known;
 
 const CHARACTER_SET: (u16, u16) = (0x0008, 0x0005);
 const BODY_PART: (u16, u16) = (0x0018, 0x0015);
@@ -26,6 +29,7 @@ const MOST_CHARACTERS: usize = 200;
 const MOST_NUMBERS: usize = 16;
 /// The largest file that is read whole.
 const MOST_BYTES: u64 = 2 << 30;
+const COVERED: &str = "<covered>";
 /// UIDs of the standard and of nobody: what kind of file and of image it is.
 const OF_THE_STANDARD: &str = "1.2.840.10008.";
 
@@ -114,39 +118,32 @@ fn shortened(text: &str) -> String {
     format!("{start}… <{count} characters>")
 }
 
-/// Whether a text has the form of its VR. If not, nobody knows what somebody
-/// may have written there.
-fn has_its_form(vr: [u8; 2], text: &str) -> bool {
-    let all = |fits: fn(char) -> bool| text.chars().all(|ch| fits(ch) || ch == '\\');
-    match &vr {
-        b"CS" => all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || " _".contains(ch)),
-        b"DS" | b"IS" => all(|ch| ch.is_ascii_digit() || " +-.eE".contains(ch)),
-        _ => true,
-    }
+/// Whether the values of an element may be seen without asking for them.
+fn is_open(element: &Element<'_>, vr: [u8; 2]) -> bool {
+    matches!(known(element.tag), Some((_, theirs, _, See::Yes)) if **theirs == vr || number_size(vr).is_some())
 }
 
-/// What may be seen without asking for it.
-fn is_open(element: &Element<'_>, vr: [u8; 2], text: Option<&str>) -> bool {
+/// Whether one value of a text may be. That it is of an element for codes is not
+/// enough, as nobody knows what somebody has written there.
+fn may_be_seen(element: &Element<'_>, vr: [u8; 2], value: &str) -> bool {
     let tag = element.tag;
+    let all = |fits: fn(char) -> bool| value.chars().all(fits);
     if vr == *b"UI" {
-        return text
-            .is_some_and(|text| text.split('\\').all(|uid| uid.starts_with(OF_THE_STANDARD)));
+        return value.starts_with(OF_THE_STANDARD) && all(|ch| ch.is_ascii_digit() || ch == '.');
     }
     // Whose the private elements of a block are.
     if tag.0 % 2 == 1 && matches!(tag.1, 0x0010..=0x00FF) {
-        return text.is_some_and(|text| {
-            let text = text.to_ascii_uppercase();
-            let is_whole = |rest: &str| !rest.starts_with(char::is_alphabetic);
-            MAKERS
-                .iter()
-                .any(|maker| text.strip_prefix(maker).is_some_and(is_whole))
-        });
+        let value = value.to_ascii_uppercase();
+        return are_known(&value) && MAKERS.iter().any(|maker| value.starts_with(maker));
     }
-    if tag == BODY_PART {
-        return text.is_some_and(|text| BODY_PARTS.contains(&text));
+    if !is_open(element, vr) {
+        return false;
     }
-    matches!(known(tag), Some((_, theirs, _, See::Yes)) if **theirs == vr || number_size(vr).is_some())
-        && text.is_none_or(|text| has_its_form(vr, text))
+    match &vr {
+        b"DS" | b"IS" => all(|ch| ch.is_ascii_digit() || " +-.eE".contains(ch)),
+        _ if tag == BODY_PART => privacy_body_part_allowed(value),
+        _ => are_known(value),
+    }
 }
 
 struct Page<'a, W> {
@@ -165,14 +162,14 @@ impl<W: Write> Page<'_, W> {
         }
         let mut cover = || {
             *self.covered += 1;
-            "<covered>".to_string()
+            COVERED.to_string()
         };
         let Some(vr) = vr_of(element) else {
             // Neither the file nor the standard say what it is.
             return if self.show_all { bytes() } else { cover() };
         };
         if let Some(size) = number_size(vr) {
-            return match self.show_all || is_open(element, vr, None) {
+            return match self.show_all || is_open(element, vr) {
                 true => numbers(vr, size, value, element.is_big_endian),
                 false => cover(),
             };
@@ -183,10 +180,22 @@ impl<W: Write> Page<'_, W> {
         }
         let set = self.sets.last().copied().unwrap_or_default();
         let text = set.decode_readable(value);
-        match self.show_all || is_open(element, vr, Some(&text)) {
-            true => shortened(&text),
-            false => cover(),
+        if self.show_all {
+            return shortened(&text);
         }
+        // Each one of a list apart, as many have only one that is not known.
+        let one = |value: &str| match may_be_seen(element, vr, value.trim()) {
+            true => value.to_string(),
+            false => COVERED.to_string(),
+        };
+        let seen: Vec<String> = text.split('\\').map(one).collect();
+        if seen.iter().all(|value| value == COVERED) {
+            return cover();
+        }
+        if seen.iter().any(|value| value == COVERED) {
+            cover();
+        }
+        shortened(&seen.join("\\"))
     }
 
     fn line(&mut self, element: &Element<'_>) -> Result<(), Error> {
@@ -319,38 +328,44 @@ mod tests {
     /// known to be of the machine.
     #[test]
     fn a_name_is_never_seen_without_asking() {
-        const NAME: &str = "GARCIA JUANA";
         let vrs = [
             b"PN", b"LO", b"SH", b"CS", b"LT", b"ST", b"UT", b"UC", b"UR", b"AE", b"UN", b"DS",
             b"IS", b"DA", b"TM", b"DT", b"AS", b"UI", b"OB",
         ];
-        let tags = [
-            (0x0010, 0x0010),
-            (0x0010, 0x0099),
-            (0x0008, 0x103E),
-            (0x0018, 0x0015),
-            (0x0018, 0x0050),
-            (0x0020, 0x000E),
-            (0x0009, 0x0010),
-            (0x0009, 0x1001),
-            (0x0008, 0x0016),
-            (0x0077, 0x0077),
-            (0x5000, 0x0022),
-        ];
+        let others = [(0x0009, 0x0010), (0x0009, 0x1001), (0x0077, 0x0077)];
+        let tags: Vec<(u16, u16)> = (names::KNOWN.iter())
+            .map(|(number, ..)| ((number >> 16) as u16, *number as u16))
+            // Those of the header are read before.
+            .filter(|tag| tag.0 > 2)
+            .chain(others)
+            .collect();
         for vr in vrs {
-            for tag in tags {
-                let plain = element(tag, vr, NAME.as_bytes());
-                let mut item = b"\xFE\xFF\x00\xE0".to_vec();
-                item.extend((plain.len() as u32).to_le_bytes());
-                item.extend(&plain);
-                let nested = element((0x0008, 0x1115), b"SQ", &item);
-                let (_, all) = lines(&file(&[plain, nested]), false);
-                assert!(
-                    !all.iter().any(|line| line.contains("GARCIA")),
-                    "{tag:04x?} {vr:?}: {all:?}"
-                );
+            for tag in &tags {
+                for text in ["GARCIA JUANA", "GARCIA", "CT\\GARCIA "] {
+                    let plain = element(*tag, vr, text.as_bytes());
+                    let mut item = b"\xFE\xFF\x00\xE0".to_vec();
+                    item.extend((plain.len() as u32).to_le_bytes());
+                    item.extend(&plain);
+                    let nested = element((0x0008, 0x1115), b"SQ", &item);
+                    let (_, all) = lines(&file(&[plain, nested]), false);
+                    assert!(
+                        !all.iter().any(|line| line.contains("GARCIA")),
+                        "{tag:04x?} {vr:?}: {all:?}"
+                    );
+                }
             }
         }
+    }
+
+    /// The rest of a list is still of use.
+    #[test]
+    fn only_what_is_not_known_of_a_list_is_covered() {
+        let (covered, all) = lines(
+            &file(&[element((8, 8), b"CS", b"ORIGINAL\\GARCIA\\M")]),
+            false,
+        );
+        assert_eq!(all[1], "(0008,0008) CS ImageType: ORIGINAL\\<covered>\\M");
+        assert_eq!(covered, 1);
     }
 
     #[test]
@@ -381,18 +396,18 @@ mod tests {
     #[test]
     fn what_is_long_is_counted() {
         let many = [7, 0].repeat(300);
-        let long = "a".repeat(500);
+        let long = "CT ".repeat(166) + "CT";
         let (_, all) = lines(
             &file(&[
                 element((0x0018, 0x1310), b"US", &many),
-                element((0x0028, 0x1054), b"LO", long.as_bytes()),
+                element((0x0008, 0x0070), b"LO", long.as_bytes()),
                 element((0x0028, 0x1055), b"LO", b""),
                 element((0x7FE0, 0x0010), b"OW", &[0; 64]),
             ]),
             false,
         );
         assert!(all[1].ends_with("7\\… <300 values>"), "{}", all[1]);
-        assert!(all[2].ends_with("a… <500 characters>"), "{}", all[2]);
+        assert!(all[2].ends_with("CT… <500 characters>"), "{}", all[2]);
         assert_eq!(
             all[3..],
             [

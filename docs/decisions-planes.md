@@ -139,9 +139,13 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
 - **What is not known is covered.** `names.rs` says of each element whether it may be seen;
   one that is not there may not. A list of what to hide would let through the first element
   that nobody thought of.
-- That an element may be seen is not enough: its value has to be as its kind says. Somebody
-  may write a name in a field that is for a code. Of the body parts and the makers of the
-  machine, only those of a list.
+- That an element may be seen is not enough: somebody may write a name in a field that is
+  for a code, and `GARCIA` looks as a code does. A text is seen if all its words are of a
+  list (`words.rs`), that has no usual names of people, and it has few digits and none that
+  look like a date. Of a list of values, each one apart. What it costs is that a good text
+  that is not in the list is covered: a new model of a scanner, for one.
+- Numbers are only seen to be numbers. One of a patient, typed as the number of a series,
+  would be seen.
 - UIDs may have a number of the patient or the time inside, so only those of the standard
   (`1.2.840.10008`) are seen.
 - `--show-free-text` shows all, with the name. In `doctor` the same option does not, as a

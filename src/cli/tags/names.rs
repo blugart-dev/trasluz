@@ -399,47 +399,6 @@ pub(super) const MAKERS: &[&str] = &[
     "ACUSON", "AGFA", "CANON", "ELSCINT", "GEMS", "HITACHI", "PHILIPS", "SIEMENS", "SPI", "TOSHIBA",
 ];
 
-/// Names that are written in `BodyPartExamined` by a machine.
-pub(super) const BODY_PARTS: &[&str] = &[
-    "ABDOMEN",
-    "ABDOMENPELVIS",
-    "ANKLE",
-    "ARM",
-    "BRAIN",
-    "BREAST",
-    "CAROTID",
-    "CHEST",
-    "CHESTABDOMEN",
-    "CHESTABDPELVIS",
-    "CSPINE",
-    "ELBOW",
-    "EXTREMITY",
-    "FOOT",
-    "HAND",
-    "HEAD",
-    "HEADNECK",
-    "HEART",
-    "HIP",
-    "KIDNEY",
-    "KNEE",
-    "LEG",
-    "LIVER",
-    "LSPINE",
-    "LUNG",
-    "NECK",
-    "ORBIT",
-    "PANCREAS",
-    "PELVIS",
-    "PROSTATE",
-    "SHOULDER",
-    "SKULL",
-    "SPINE",
-    "THORAX",
-    "TSPINE",
-    "WHOLEBODY",
-    "WRIST",
-];
-
 /// What is known of an element.
 pub(super) fn known(tag: (u16, u16)) -> Option<&'static Known> {
     let number = u32::from(tag.0) << 16 | u32::from(tag.1);
