@@ -206,13 +206,33 @@ const checks = {
     assert.equal(page.reading, "≈ 10,0 mm");
     page.drag(spot(20, 30), spot(20, 60));
     assert.equal(page.reading, "≈ 6,0 mm");
-    // Not beyond where that scale is.
-    page.drag(spot(60, 50), spot(119, 50));
-    assert.equal(page.reading, "≈ 5,0 mm");
+    // Beyond where that scale is there is no number: the line goes where the hand
+    // does, it is said, and nothing stays. However fast the hand goes.
+    const kept = page.readings;
+    for (const by of [59, 20, 1]) {
+      page.stage.fire("pointerdown", spot(60, 50));
+      for (let x = 60 + by; x < 119; x += by) page.stage.fire("pointermove", spot(x, 50));
+      page.stage.fire("pointermove", spot(119, 50));
+      const [, end] = page.line;
+      close(end.clientX, spot(119, 50).clientX, 1e-6);
+      assert.deepEqual(page.readings, kept, "a number of another line");
+      assert(hint("outside-scale"), "it does not say why");
+      page.stage.fire("pointerup", spot(119, 50));
+      assert.deepEqual([page.readings, page.listed], [kept, kept]);
+      assert(hint("outside-scale"), "it is gone before it is read");
+    }
+    // Back inside, it is measured again.
+    page.stage.fire("pointerdown", spot(60, 50));
+    page.stage.fire("pointermove", spot(119, 50));
+    page.stage.fire("pointermove", spot(100, 50));
+    assert.equal(page.reading, "≈ 4,0 mm");
+    assert(!hint("outside-scale"));
+    page.stage.fire("pointerup", spot(100, 50));
+    assert.equal(page.reading, "≈ 4,0 mm");
     // A trace has no millimetres.
     for (const from of [spot(50, 90), spot(3, 3)]) {
       page.drag(from, spot(50, 50));
-      assert.equal(page.reading, "≈ 5,0 mm", "what there was is still there");
+      assert.equal(page.reading, "≈ 4,0 mm", "what there was is still there");
       assert(hint("outside-scale"));
     }
     page.drag(spot(20, 30), spot(20, 60));
@@ -222,6 +242,11 @@ const checks = {
     const edge = page.reading;
     page.drag(spot(40, 25), spot(25, 25));
     assert.equal(page.reading, edge);
+    assert(hint("outside-scale"));
+    // Nor through it, with both ends where they can be.
+    page.drag(spot(40, 25), spot(12, 25));
+    assert.equal(page.reading, edge);
+    assert(hint("outside-scale"));
     page.drag(spot(25, 25), spot(50, 50));
     assert.equal(page.reading, edge);
     assert(hint("outside-scale"));

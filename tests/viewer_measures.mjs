@@ -256,12 +256,21 @@ const checks = {
     drag(page, "rectangle", [50, 90, 60, 95]);
     assert.deepEqual(hinted(page), ["outside-scale"]);
     assert.equal(page.readings.length, 1);
-    // It ends where its part does.
-    drag(page, "rectangle", [90, 60, 119, 99]);
-    assert.equal(page.readings[1], `≈ ${said(20 * 20 * 0.02, 1)} mm²`);
-    // Nor around another part with another scale.
-    drag(page, "rectangle", [70, 70, 12, 20.5]);
-    assert(!page.readings[2]?.includes(said(58 * 49 * 0.02, 1)), page.readings[2]);
+    // Nor to where there is another, or none; and it is said.
+    for (const ends of [[90, 60, 119, 99], [70, 70, 12, 20.5]]) {
+      drag(page, "rectangle", [40, 40, 80, 60]);
+      assert.deepEqual(hinted(page), []);
+      drag(page, "rectangle", ends);
+      assert.deepEqual(hinted(page), ["outside-scale"]);
+      assert(page.readings.every((one) => one === "≈ 16 mm²"), page.readings.join());
+    }
+    // An angle keeps its first line.
+    page.click("erase");
+    drag(page, "angle", [40, 40, 80, 60]);
+    drag(page, "angle", [40, 40, 119, 99]);
+    assert.deepEqual([page.readings, hinted(page)], [[], ["outside-scale"]]);
+    drag(page, "angle", [40, 40, 40, 60]);
+    assert.equal(page.readings.length, 1);
     // The corners are outside of it, and the area is not.
     page.click("erase");
     drag(page, "ellipse", [13, 32, 60, 20.5]);

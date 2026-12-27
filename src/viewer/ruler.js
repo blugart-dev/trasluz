@@ -19,7 +19,7 @@ window.imageRuler = function (viewer) {
   let tool = null;
   let drawing = null;       // what the hand is drawing
   let first = null;         // the first line of an angle that has no second one
-  let outside = false;      // whether the last try began where there is no scale
+  let outside = false;      // whether the last try began or went where there is no scale
   let fingertip = false;    // whether a finger covers what it points at
 
   const isArea = (kind) => kind === "ellipse" || kind === "rectangle";
@@ -62,8 +62,25 @@ window.imageRuler = function (viewer) {
       || region[1] >= Math.max(y1, y2) || region[3] <= Math.min(y1, y2));
   }
 
-  // What a measurement says, if it does in this image.
+  // Whether all of it is where the scale of its beginning is, and not only its
+  // ends: with a part of another one in between, nobody knows how long it is.
+  function within(ends, { mm, box }) {
+    const [x1, y1, x2, y2] = ends;
+    if (x2 < box[0] || x2 > box[2] || y2 < box[1] || y2 > box[3]) return false;
+    if (isArea(tool)) return !mm || whole(ends, mm);
+    if (!shown().regions.length) return true;
+    const steps = Math.ceil(Math.hypot(x2 - x1, y2 - y1));
+    for (let i = 1; i <= steps; i++) {
+      const there = scaleAt([x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps], tool);
+      if (!there || !alike(there.mm, mm)) return false;
+    }
+    return true;
+  }
+
+  // What a measurement says, if it does in this image. Nothing while the hand is
+  // where it cannot be.
   function read(one) {
+    if (one.lost) return null;
     const scale = whyNot(one.kind) ? null : scaleAt(one.ends, one.kind);
     return scale && reader.read(one, shown(), scale.mm);
   }
@@ -270,23 +287,19 @@ window.imageRuler = function (viewer) {
       // A click measures nothing.
       from.moved = from.moved || Math.hypot(event.clientX - from.x, event.clientY - from.y) >= 3;
       if (!from.moved) return;
-      const { mm, box } = from.scale;
-      const end = point(event).map((one, i) => Math.max(box[i], Math.min(box[i + 2], one)));
-      const ends = [...from.start, ...end];
-      if (isArea(tool)) {
-        if (mm && !whole(ends, mm)) return;
-      } else {
-        const there = scaleAt(end, tool);
-        if (!there || !alike(there.mm, mm)) return;
-      }
+      // It goes where the hand does. A shorter one would have a number that nobody
+      // asked for.
+      const ends = [...from.start, ...point(event)];
+      const lost = outside = !within(ends, from.scale);
       drawing = first ? { kind: tool, ends: first.ends, other: ends } : { kind: tool, ends };
+      if (lost) drawing.lost = true;
       draw();
     },
-    // The hand is lifted: it stays.
+    // The hand is lifted: it stays, if it can be.
     drop() {
       const one = drawing;
       drawing = null;
-      if (!one) return;
+      if (!one || one.lost) return;
       if (tool === "angle" && !one.other) {
         first = one;
       } else {
@@ -295,6 +308,9 @@ window.imageRuler = function (viewer) {
       }
     },
     // It was not wanted.
-    undo() { drawing = null; },
+    undo() {
+      drawing = null;
+      outside = false;
+    },
   };
 };
