@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use crate::dicom::{DicomImage, is_unknown_character};
-use crate::doctor::Language;
+use crate::i18n::Language;
 
 /// Identity of one image, normalised so that spelling differences between
 /// machines ("García^Ana", "GARCIA ANA") do not look like two people.
@@ -30,7 +30,7 @@ pub(crate) enum Match {
 
 /// More distinct identities than this are not even kept: by then the answer
 /// is already known.
-pub(super) const MAX_COMPARED: usize = 200;
+pub(crate) const MAX_COMPARED: usize = 200;
 
 fn fold(upper: char) -> char {
     match upper {
@@ -203,7 +203,7 @@ fn differ(a: &Option<String>, b: &Option<String>) -> Option<bool> {
 }
 
 impl Person {
-    pub(super) fn new(name: Option<&str>, id: Option<&str>, birth_date: Option<&str>) -> Self {
+    pub(crate) fn new(name: Option<&str>, id: Option<&str>, birth_date: Option<&str>) -> Self {
         let (mut name, mut characters) = name.map(normal_names).unwrap_or_default();
         let filled = name.as_deref().is_some_and(is_filling);
         if filled {
@@ -219,7 +219,7 @@ impl Person {
     }
 
     /// How many things are known of them.
-    pub(super) fn known(&self) -> usize {
+    pub(crate) fn known(&self) -> usize {
         [&self.name, &self.id, &self.birth_date]
             .into_iter()
             .flatten()
@@ -228,12 +228,12 @@ impl Person {
 
     /// Whether there is something that few others have: many people were born
     /// on the same day.
-    pub(super) fn is_someone(&self) -> bool {
+    pub(crate) fn is_someone(&self) -> bool {
         self.name.is_some() || self.id.is_some()
     }
 
     /// Whether the name or the number is said of both, and is the same.
-    pub(super) fn shares(&self, other: &Self) -> bool {
+    pub(crate) fn shares(&self, other: &Self) -> bool {
         self.names(other) == Some(Likeness::Same) || differ(&self.id, &other.id) == Some(false)
     }
 
@@ -257,7 +257,7 @@ impl Person {
         })
     }
 
-    pub(super) fn compare(&self, other: &Self) -> Match {
+    pub(crate) fn compare(&self, other: &Self) -> Match {
         let names = self.names(other);
         let id = differ(&self.id, &other.id);
         let birth = differ(&self.birth_date, &other.birth_date);
@@ -322,7 +322,7 @@ impl Identities {
     }
 
     /// Adds the people of another study.
-    pub(super) fn add_people(&mut self, other: &Self) {
+    pub(crate) fn add_people(&mut self, other: &Self) {
         for person in &other.people {
             self.add(person.clone(), None);
         }

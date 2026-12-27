@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::identity::{MAX_COMPARED, Match, Person};
 use crate::doctor::{Language, PatientReport};
+use crate::identity::{MAX_COMPARED, Match, Person};
 
 /// A doubt about more people than this does not name them.
 const MAX_NAMED: usize = 3;

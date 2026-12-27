@@ -6,6 +6,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::error::Error;
+use crate::privacy::fresh_salt;
 
 use super::args::parse_list_args;
 use super::args_line::parse_line_profile_args;
@@ -17,7 +18,6 @@ use super::protocol::{
     LineRead, error_response, negotiate_protocol_version, read_message_line, success_response,
     tool_error, tool_text, write_json_line,
 };
-use super::session::generate_salt;
 use super::{
     DEFAULT_MAX_CACHE_MB, DEFAULT_MAX_VOLUME_MB, DOCTOR_TOOL, LINE_PROFILE_TOOL, LIST_SERIES_TOOL,
     LIST_STUDIES_TOOL, MAX_IMAGE_SIZE, MAX_MESSAGE_BYTES, McpError, McpServer, PROBE_VOXEL_TOOL,
@@ -278,7 +278,7 @@ pub fn serve_stdio_with_limits_and_privacy(
         root: canonical_root,
         default_max_size,
         show_free_text,
-        salt: generate_salt(),
+        salt: fresh_salt(),
         directory_ids: HashMap::new(),
         uid_to_token: HashMap::new(),
         token_to_uid: HashMap::new(),

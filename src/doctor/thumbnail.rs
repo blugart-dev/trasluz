@@ -3,29 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::dicom::{DicomImage, Reading, read_frames};
+use crate::base64;
+use crate::dicom::{DicomImage, Reading, Scale, read_frames};
 use crate::render::{RenderedImage, encode_png};
 
 /// A preview needs at least this difference between its dark and light
 /// parts, in grey levels, to show anything.
 const MIN_CONTRAST: u8 = 12;
-
-fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let bytes = [0, 1, 2].map(|at| u32::from(chunk.get(at).copied().unwrap_or(0)));
-        let bits = bytes[0] << 16 | bytes[1] << 8 | bytes[2];
-        for position in 0..4 {
-            if position <= chunk.len() {
-                out.push(TABLE[(bits >> (18 - 6 * position) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
 
 /// Slices worth trying, best first: the middle, then further and further out.
 pub(crate) fn slices_to_try(count: usize) -> Vec<usize> {
@@ -53,29 +37,16 @@ fn shrink(image: &DicomImage, frame: usize, samples: &[u16], max_side: usize) ->
     if rows == 0 || cols == 0 || samples.len() != rows * cols * channels {
         return None;
     }
-    let metadata = image.frame_metadata.get(frame);
-    let (slope, intercept) = metadata.map_or((1.0, 0.0), |frame| {
-        (frame.rescale_slope, frame.rescale_intercept)
-    });
+    let real = Scale::of(image, frame)?;
     let [row_mm, col_mm] = image.pixel_shape(frame);
     let (width_mm, height_mm) = (cols as f64 * col_mm, rows as f64 * row_mm);
     // Never enlarge, and keep absurd spacings from giving empty previews.
     let scale = (max_side as f64 / width_mm.max(height_mm)).min(1.0 / col_mm.min(row_mm));
     let side = |mm: f64| ((mm * scale).round() as usize).clamp(1, max_side);
     let (width, height) = (side(width_mm), side(height_mm));
-    let signed = image.pixel_representation == 1 && channels == 1;
-    let value = |index: usize| {
-        let raw = samples[index];
-        let raw = if signed {
-            f64::from(raw as i16)
-        } else {
-            f64::from(raw)
-        };
-        if channels == 1 {
-            raw * slope + intercept
-        } else {
-            f64::from(image.color_byte(raw as i32))
-        }
+    let value = |index: usize| match channels {
+        1 => real.value(samples[index]),
+        _ => f64::from(image.color_byte(i32::from(samples[index]))),
     };
     let span = |at: usize, out: usize, source: usize| {
         let start = at * source / out;
@@ -205,7 +176,7 @@ pub(crate) fn previews_of(
                 .ok()
                 .and_then(|samples| render(image, frame, &samples, max_side));
             if let Some(png) = png {
-                let uri = format!("data:image/png;base64,{}", base64_encode(&png));
+                let uri = format!("data:image/png;base64,{}", base64::encode(&png));
                 found.insert(frame, uri);
             }
             Ok(())
@@ -220,19 +191,6 @@ pub(crate) fn previews_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_the_standard_examples() {
-        for (input, expected) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(base64_encode(input.as_bytes()), expected);
-        }
-    }
 
     #[test]
     fn the_middle_slice_comes_first() {

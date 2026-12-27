@@ -235,15 +235,13 @@ window.imageRuler = function (viewer) {
       value.textContent = "";
       return;
     }
-    const row = Math.floor(part[1] * image.height), col = Math.floor(part[0] * image.width);
-    if (image.empty && image.empty[row * image.width + col]) {
+    const pixel = Math.floor(part[1] * image.height) * image.width + Math.floor(part[0] * image.width);
+    if (image.empty && image.empty[pixel]) {
       value.textContent = "";
       return;
     }
-    const raw = image.samples[row * image.width + col];
-    const stored = image.signed && raw > 32767 ? raw - 65536 : raw;
-    const pet = petAt(row * image.width + col);
-    const lines = [reader.value(image, stored * image.slope + image.intercept)];
+    const pet = petAt(pixel);
+    const lines = [reader.value(image, window.realValue(image, image.samples[pixel]))];
     if (pet) lines.push(value.dataset.pet + " " + reader.value(pet.image, pet.value));
     value.textContent = lines.join("\n");
   }

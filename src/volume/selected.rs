@@ -14,7 +14,7 @@ use super::directory::{
     BoundedFileRead, Scope, compare_copies, parallel_map, read_dicom_file_bounded,
     series_source_directory,
 };
-use super::folders::{Tree, is_link_like_metadata};
+use super::folders::{Tree, is_link};
 use super::geometry::geometry_error;
 use super::mixed::is_of_several_people;
 use super::{MAX_DICOM_FILE_BYTES, Volume, safe_skip_reason};
@@ -238,7 +238,7 @@ pub(crate) fn series_uid_appears_in_other_directory(
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_link_like_metadata(&metadata) {
+            if is_link(&metadata) {
                 continue;
             }
             if metadata.is_dir() {

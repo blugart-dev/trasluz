@@ -25,6 +25,7 @@ mod overall;
 mod page;
 mod parts;
 mod places;
+mod scripts;
 mod sides;
 mod solid;
 mod token;
@@ -187,21 +188,6 @@ impl Viewer {
         let answer = match route {
             "" => Answer::page(self.page.as_bytes()),
             "report" => Answer::report(self.report.as_bytes()),
-            "viewer.js" => Answer::script(include_bytes!("viewer/viewer.js")),
-            "loader.js" => Answer::script(include_bytes!("viewer/loader.js")),
-            "panel.js" => Answer::script(include_bytes!("viewer/panel.js")),
-            "grey.js" => Answer::script(include_bytes!("viewer/grey.js")),
-            "ruler.js" => Answer::script(include_bytes!("viewer/ruler.js")),
-            "planes.js" => Answer::script(include_bytes!("viewer/planes.js")),
-            "link.js" => Answer::script(include_bytes!("viewer/link.js")),
-            "match.js" => Answer::script(include_bytes!("viewer/match.js")),
-            "cross.js" => Answer::script(include_bytes!("viewer/cross.js")),
-            "fusion.js" => Answer::script(include_bytes!("viewer/fusion.js")),
-            "saver.js" => Answer::script(include_bytes!("viewer/saver.js")),
-            "measures.js" => Answer::script(include_bytes!("viewer/measures.js")),
-            "roi.js" => Answer::script(include_bytes!("viewer/roi.js")),
-            "cine.js" => Answer::script(include_bytes!("viewer/cine.js")),
-            "alive.js" => Answer::script(include_bytes!("viewer/alive.js")),
             "viewer.css" => Answer::style(self.style.as_bytes()),
             "alive" => Answer::nothing(),
             "rest" => {
@@ -213,6 +199,9 @@ impl Viewer {
                 Answer::nothing()
             }
             _ => {
+                if let Some(script) = scripts::named(route) {
+                    return Ok(Answer::script(script.as_bytes()).send(stream));
+                }
                 if let Some(planes) = self.images.planes(route) {
                     return Ok(Answer::data(&planes).send(stream));
                 }

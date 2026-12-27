@@ -72,11 +72,6 @@ window.pairMatch = function (given) {
     for (const panel of panels) panel.paint(state);
   }
 
-  function write(id, text) {
-    $(id).hidden = !text;
-    if ($(id).textContent !== text) $(id).textContent = text;
-  }
-
   // Which one is larger, and how much.
   function difference() {
     const [a, b] = panels.map((panel) => panel.fits() * panel.zoom);
@@ -91,7 +86,7 @@ window.pairMatch = function (given) {
     const how = barred ? "never" : sizes(), greys = barred ? null : comparable();
     if (how) {
       const apart = how === "own" ? difference() : "";
-      write("sizes", barred ? "" : how === "never" ? said.nosize : apart || said.samesize);
+      window.say($("sizes"), barred ? "" : how === "never" ? said.nosize : apart || said.samesize);
       $("sizes").classList.toggle("apart", Boolean(apart));
       size.hidden = how === "never";
     }
@@ -99,7 +94,7 @@ window.pairMatch = function (given) {
     // While an image is on its way, what was said stays.
     if (barred || images().every(Boolean)) {
       const units = greys === false ? images().map((image) => image.unit || said.nounit) : [];
-      write("greys", units.length ? said.greys.replace("[a]", units[0]).replace("[b]", units[1]) : "");
+      window.say($("greys"), units.length ? said.greys.replace("[a]", units[0]).replace("[b]", units[1]) : "");
       grey.hidden = !greys;
     }
     grey.setAttribute("aria-pressed", String(alike));

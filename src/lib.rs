@@ -3,14 +3,18 @@
 //!
 //! Not a medical device; see the README for scope and limitations.
 
+mod base64;
 pub mod cli;
 pub mod dicom;
 pub mod doctor;
 pub mod error;
+mod hash;
 pub mod i18n;
+mod identity;
 mod limits;
 pub mod mcp;
 mod nifti;
+mod privacy;
 pub mod render;
 pub mod viewer;
 pub mod volume;

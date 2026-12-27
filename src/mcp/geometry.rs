@@ -292,7 +292,6 @@ pub(super) fn nearest_voxel_index(value: f64, count: usize, name: &str) -> Resul
 
 pub(super) fn map_region_from_image(
     volume: &Volume,
-    render: &RenderRefArgs,
     metadata: &RenderMetadata,
     shape: &RegionShape,
 ) -> Result<(usize, RegionShape, Value), String> {
@@ -391,7 +390,6 @@ pub(super) fn map_region_from_image(
             let (native, voxel) = map_image_circle(
                 volume,
                 metadata,
-                render,
                 *center_x,
                 *center_y,
                 *radius * metadata.mm_per_pixel,
@@ -409,8 +407,7 @@ pub(super) fn map_region_from_image(
         } => {
             let radius_px = radius_mm / metadata.mm_per_pixel;
             let (native, voxel) = map_image_circle(
-                volume, metadata, render, *center_x, *center_y, *radius_mm, radius_px, width,
-                height, slice,
+                volume, metadata, *center_x, *center_y, *radius_mm, radius_px, width, height, slice,
             )?;
             Ok((slice, native, voxel))
         }
@@ -421,7 +418,6 @@ pub(super) fn map_region_from_image(
 pub(super) fn map_image_circle(
     volume: &Volume,
     metadata: &RenderMetadata,
-    _render: &RenderRefArgs,
     center_x: f64,
     center_y: f64,
     radius_mm: f64,

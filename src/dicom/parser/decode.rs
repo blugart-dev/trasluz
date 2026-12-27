@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::dicom::jpeg_frames::{JpegInfo, JpegProcess};
+use crate::dicom::jpeg::{JpegInfo, JpegProcess};
 use crate::dicom::jpeg2000::{Jpeg2000Info, decode_jpeg2000_frames};
 use crate::dicom::rle::{EncapsulatedFragment, RleInfo, decode_rle_frames, decode_sample};
 use crate::dicom::uncompressed_encap::decode_uncompressed_encapsulated_frames;

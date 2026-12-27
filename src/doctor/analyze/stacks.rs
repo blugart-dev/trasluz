@@ -1,13 +1,11 @@
 //! The readable images of a series, as the sets that the report shows apart.
 
-use std::collections::BTreeSet;
-
 use crate::dicom::DicomImage;
 use crate::doctor::{Issue, Language, Severity};
 use crate::error::Error;
 use crate::volume::{
     EVEN_SPACING_TOLERANCE, Volume, assemble_volumes_from_images, is_of_several_people,
-    on_another_scale,
+    on_another_scale, references_of,
 };
 
 use super::series::{FEW_SLICES, Role, SeriesDraft, counted};
@@ -161,15 +159,6 @@ fn rescale_issues<'a, I: Iterator<Item = &'a DicomImage>>(
 /// Whether the values of the image are one, whatever is stored.
 fn has_no_scale(image: &DicomImage) -> bool {
     !image.is_color() && image.details.has_rescale && image.rescale_slope == 0.0
-}
-
-/// From how many points of reference the images are told. Positions are only
-/// comparable from one.
-pub(crate) fn references_of<'a>(images: impl Iterator<Item = &'a DicomImage>) -> usize {
-    images
-        .filter_map(|image| image.details.frame_of_reference_uid.as_deref())
-        .collect::<BTreeSet<_>>()
-        .len()
 }
 
 fn reference_issue<'a>(

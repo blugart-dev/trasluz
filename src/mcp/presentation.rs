@@ -1,6 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::i18n::Language;
+use crate::privacy::is_known_body_part;
 use crate::render::{CropRect, Plane, RenderMetadata, RenderedImage};
 use crate::volume::{Volume, tells_of_a_mixture};
 
@@ -509,91 +510,6 @@ pub(super) fn insert_diffusion_json(map: &mut Map<String, Value>, volume: &Volum
     }
 }
 
-pub(super) fn is_allow_listed_body_part(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_uppercase().as_str(),
-        "ABDOMEN"
-            | "ABDOMENPELVIS"
-            | "ADRENAL"
-            | "ANKLE"
-            | "AORTA"
-            | "ARM"
-            | "AXILLA"
-            | "BLADDER"
-            | "BRAIN"
-            | "BREAST"
-            | "CALF"
-            | "CAROTID"
-            | "CHEST"
-            | "CLAVICLE"
-            | "COCHLEA"
-            | "COLON"
-            | "CORNEA"
-            | "CSPINE"
-            | "ELBOW"
-            | "EXTREMITY"
-            | "EYE"
-            | "FACE"
-            | "FEMUR"
-            | "FINGER"
-            | "FOOT"
-            | "FOREARM"
-            | "GALLBLADDER"
-            | "HAND"
-            | "HEAD"
-            | "HEADNECK"
-            | "HEART"
-            | "HIP"
-            | "ILIAC"
-            | "JAW"
-            | "KNEE"
-            | "KIDNEY"
-            | "LARYNX"
-            | "LEG"
-            | "LIVER"
-            | "LSPINE"
-            | "LUNG"
-            | "MANDIBLE"
-            | "MASTOID"
-            | "MAXILLA"
-            | "NECK"
-            | "NOSE"
-            | "ORBIT"
-            | "OVARY"
-            | "PANCREAS"
-            | "PAROTID"
-            | "PELVIS"
-            | "PENIS"
-            | "PITUITARY"
-            | "PROSTATE"
-            | "RADIUS"
-            | "RECTUM"
-            | "RIB"
-            | "SACRUM"
-            | "SCAPULA"
-            | "SHOULDER"
-            | "SKULL"
-            | "SPINE"
-            | "SPINE LUMBAR"
-            | "SPINE THORACIC"
-            | "SPLEEN"
-            | "STERNUM"
-            | "THIGH"
-            | "THORAX"
-            | "THYROID"
-            | "TIBIA"
-            | "TOE"
-            | "TSPINE"
-            | "ULNA"
-            | "URETER"
-            | "URETHRA"
-            | "UTERUS"
-            | "VAGINA"
-            | "WHOLEBODY"
-            | "WRIST"
-    )
-}
-
 pub(super) const DICOM_MODALITIES: &[&str] = &[
     "AR", "AS", "AU", "BDUS", "BI", "BMD", "CR", "CT", "DG", "DOC", "DX", "ECG", "EPS", "ES",
     "FID", "FL", "FS", "GM", "HC", "HD", "IO", "IVOCT", "IVUS", "KO", "KOS", "LEN", "LS", "MG",
@@ -609,16 +525,6 @@ pub(super) const MODALITY_TOKEN_POOL: &[&str] = &[
     "PX", "REG", "RESP", "RF", "RG", "RTDOSE", "RTIMAGE", "RTPLAN", "RTRECORD", "RTSTRUCT", "SC",
     "SEG", "SM", "SMR", "SR", "SRF", "US", "VA", "XA", "XC",
 ];
-
-pub(super) fn is_valid_dicom_uid(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && !value.starts_with('.')
-        && !value.ends_with('.')
-        && value
-            .split('.')
-            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
-}
 
 pub(super) fn is_valid_modality_code(value: &str) -> bool {
     DICOM_MODALITIES.contains(&value)
@@ -645,7 +551,6 @@ pub(super) fn output_warnings(warnings: &[String], show_free_text: bool) -> Vec<
 
 pub(super) fn volume_series_json(
     volume: &Volume,
-    _detail: bool,
     show_free_text: bool,
     directory: Option<&str>,
     uid: &str,
@@ -667,11 +572,7 @@ pub(super) fn volume_series_json(
         volume.spacing_mm
     };
     map.insert("spacing_mm".to_string(), json!(spacing));
-    let warnings: Vec<String> = if show_free_text {
-        volume.warnings.clone()
-    } else {
-        volume.warnings.iter().map(|w| safe_warning(w)).collect()
-    };
+    let warnings = output_warnings(&volume.warnings, show_free_text);
     map.insert("warnings".to_string(), json!(warnings));
     if volume.color {
         map.insert("color".to_string(), json!(true));
@@ -693,7 +594,7 @@ pub(super) fn volume_series_json(
         }
     }
     if let Some(body_part) = &volume.body_part
-        && (show_free_text || is_allow_listed_body_part(body_part))
+        && (show_free_text || is_known_body_part(body_part))
     {
         let value = if show_free_text {
             body_part.clone()
@@ -735,7 +636,7 @@ pub(super) fn study_series_json(
         }
     }
     if let Some(body_part) = &volume.body_part
-        && (show_free_text || is_allow_listed_body_part(body_part))
+        && (show_free_text || is_known_body_part(body_part))
     {
         let value = if show_free_text {
             body_part.clone()

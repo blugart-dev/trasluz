@@ -29,7 +29,8 @@ pub(crate) fn is_system_folder(name: &str) -> bool {
     NAMES.contains(&name.as_str()) || name.starts_with(".trash-")
 }
 
-pub(super) fn is_link_like_metadata(metadata: &fs::Metadata) -> bool {
+/// A symbolic link, or what Windows has like it. They are not followed.
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     let reparse_point = {
         use std::os::windows::fs::MetadataExt;
@@ -88,7 +89,7 @@ impl Tree {
                     continue;
                 }
             };
-            let reason = if is_link_like_metadata(&metadata) {
+            let reason = if is_link(&metadata) {
                 "symbolic link or reparse point was not traversed".to_string()
             } else if metadata.is_file() {
                 self.files.push((path, relative));

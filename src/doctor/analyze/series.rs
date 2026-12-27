@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 use crate::dicom::{DicomImage, Irregularity};
 use crate::doctor::media::MediaInput;
 use crate::doctor::thumbnail::slices_to_try;
-use crate::doctor::{Album, Issue, Language, Privacy, SeriesReport, Severity, Status, VolumeCode};
+use crate::doctor::{Album, Issue, Language, SeriesReport, Severity, Status, VolumeCode};
 use crate::i18n::Plural;
+use crate::identity::Person;
+use crate::privacy::Privacy;
 
 use super::failures::{FailKind, FailedRecord, failure_issues, file_issue};
 use super::gaps::find_gaps;
 use super::grid::grid;
-use super::identity::Person;
 use super::lost::{Zeros, lost_frames};
 use super::names::{body_part_label, modality_name, open_images_phrase, plain_series_name};
 use super::numbers::{Numbering, SeriesNumbers, check_numbers, numbering_issue};

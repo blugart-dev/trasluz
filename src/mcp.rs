@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
 
 use crate::render::Window;
 use crate::volume::Volume;
@@ -23,14 +22,6 @@ mod windows;
 
 pub use server::{serve_stdio, serve_stdio_with_limits, serve_stdio_with_limits_and_privacy};
 
-pub(crate) fn privacy_body_part_allowed(value: &str) -> bool {
-    presentation::is_allow_listed_body_part(value)
-}
-
-pub(crate) fn privacy_valid_uid(value: &str) -> bool {
-    presentation::is_valid_dicom_uid(value)
-}
-
 const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
     ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -39,8 +30,6 @@ const MAX_IMAGE_SIZE: usize = 16_384;
 pub(crate) const DEFAULT_MAX_VOLUME_MB: usize = 512;
 pub(crate) const DEFAULT_MAX_CACHE_MB: usize = 1024;
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
-static SERVER_SALT_COUNTER: AtomicU64 = AtomicU64::new(1);
-
 const LIST_SERIES_TOOL: &str = "list_series";
 const LIST_STUDIES_TOOL: &str = "list_studies";
 const RENDER_SLICE_TOOL: &str = "render_slice";

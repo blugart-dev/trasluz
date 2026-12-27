@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::dicom::DicomImage;
+use crate::dicom::{DicomImage, Scale};
 use crate::doctor::{Album, Grid};
 
 use super::images::{Images, Last};
@@ -11,24 +11,6 @@ use super::images::{Images, Last};
 /// Files that are read at once. They go one after another, or nearly: a disc
 /// has only one head.
 const MOST_THREADS: usize = 4;
-
-/// How the stored values of a slice become the real ones.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Scale {
-    signed: bool,
-    slope: f64,
-    intercept: f64,
-}
-
-impl Scale {
-    fn value(self, sample: u16) -> f64 {
-        let stored = match self.signed {
-            true => f64::from(sample as i16),
-            false => f64::from(sample),
-        };
-        stored * self.slope + self.intercept
-    }
-}
 
 pub(super) struct Solid {
     /// As they are in the files, one image after another.
@@ -65,7 +47,7 @@ impl Solid {
         // Better no picture than no program.
         samples.try_reserve_exact(size * count).ok()?;
         samples.resize(size * count, 0u16);
-        let mut scales = vec![Scale::default(); count];
+        let mut scales = vec![None; count];
         let inverted = AtomicBool::new(false);
         let slots: Vec<_> = samples
             .chunks_exact_mut(size)
@@ -73,17 +55,13 @@ impl Solid {
             .map(Mutex::new)
             .collect();
         let fill = |image: &DicomImage, frame: usize, samples: &[u16], slot: usize| {
-            let metadata = image.frame_metadata.get(frame)?;
+            let scale = Scale::of(image, frame)?;
             if samples.len() != size || image.is_color() {
                 return None;
             }
             let mut slot = slots[slot].lock().ok()?;
             slot.0.copy_from_slice(samples);
-            *slot.1 = Scale {
-                signed: image.pixel_representation == 1,
-                slope: metadata.rescale_slope,
-                intercept: metadata.rescale_intercept,
-            };
+            *slot.1 = Some(scale);
             inverted.store(image.monochrome1, Ordering::Relaxed);
             Some(())
         };
@@ -128,7 +106,7 @@ impl Solid {
         }
         Some(Self {
             samples,
-            scales,
+            scales: scales.into_iter().collect::<Option<_>>()?,
             images,
             inverted: inverted.into_inner(),
         })
@@ -183,16 +161,22 @@ impl Solid {
     }
 }
 
+/// How far two stored values that follow are, to fit from the lowest to the
+/// highest in 16 bits.
+pub(super) fn finest(low: f64, high: f64) -> f64 {
+    match (high - low) / f64::from(u16::MAX) {
+        step if step > 0.0 && step.is_finite() => step,
+        _ => 1.0,
+    }
+}
+
 /// Real values in 16 bits.
 pub(super) fn pack(values: impl Iterator<Item = Option<f64>> + Clone) -> Samples {
     let ends = values.clone().flatten().filter(|value| value.is_finite());
     let (low, high) = ends.fold((f64::MAX, f64::MIN), |(low, high), value| {
         (low.min(value), high.max(value))
     });
-    let step = match (high - low) / f64::from(u16::MAX) {
-        step if step > 0.0 && step.is_finite() => step,
-        _ => 1.0,
-    };
+    let step = finest(low, high);
     let low = if low <= high { low } else { 0.0 };
     let sample =
         |value: Option<f64>| value.map_or(0, |value| ((value - low) / step).round() as u16);

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::dicom::FrameMetadata;
 use crate::error::Error;
@@ -32,9 +33,9 @@ pub use directory::{
 pub(crate) use directory::{
     scan_series_everywhere, scan_series_metadata, scan_series_metadata_recursive,
 };
-pub(crate) use folders::is_system_folder;
+pub(crate) use folders::{is_link, is_system_folder};
 pub(crate) use geometry::{assign_axes, unit_patient_axis};
-pub(crate) use mixed::{is_of_several_people, tells_of_a_mixture};
+pub(crate) use mixed::{is_of_several_people, references_of, tells_of_a_mixture};
 pub(crate) use selected::{
     load_selected_series_everywhere, load_selected_series_metadata,
     load_selected_series_metadata_private, series_uid_appears_in_other_directory,
@@ -240,13 +241,7 @@ impl SliceData {
 
     /// Decoded raw sample value at a native index, if present.
     pub fn raw_value(&self, index: usize) -> Option<i32> {
-        self.raw.get(index).map(|&bits| {
-            if self.signed {
-                i32::from(bits as i16)
-            } else {
-                i32::from(bits)
-            }
-        })
+        (index < self.raw.len()).then(|| self.raw_value_at(index))
     }
 }
 
@@ -320,6 +315,32 @@ pub struct ProbeResult {
     pub patient_mm: [f64; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channels: Option<[u8; 3]>,
+}
+
+impl ProbeResult {
+    /// What the command and the MCP server say of a pixel in colour. Of one of
+    /// greys, nothing: each one says it in its own way.
+    pub(crate) fn colour_json(&self, volume: &Volume, [x, y, z]: [usize; 3]) -> Option<Value> {
+        let channels = self.channels?;
+        let mut payload = json!({
+            "value": channels,
+            "channels": channels,
+            "channel_values": channels,
+            "rgb": channels,
+            "values": channels,
+            "color": true,
+            "geometry_available": volume.has_geometry,
+            "voxel": {"x": x, "y": y, "z": z},
+            "voxel_xyz": [x, y, z],
+        });
+        if let Some(photometric) = &volume.photometric_interpretation {
+            payload["photometric_interpretation"] = json!(photometric);
+        }
+        if volume.has_geometry {
+            payload["patient_mm"] = json!(self.patient_mm);
+        }
+        Some(payload)
+    }
 }
 
 #[derive(Debug, Clone)]

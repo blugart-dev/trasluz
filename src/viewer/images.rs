@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde_json::{Value, json};
 
 use crate::dicom::{
-    DicomImage, Reading, Region, configured_decode_memory_budget, digest_of, read_frames,
+    DicomImage, Reading, Region, Scale, configured_decode_memory_budget, digest_of, read_frames,
     whole_file,
 };
 use crate::doctor::{Album, Checked, Grid, MediaInput, Unit, slices_to_try, window_of};
@@ -311,18 +311,12 @@ impl Images {
         let mut values = Vec::new();
         for slice in slices_to_try(album.slices.len()) {
             let some = self.read(last, album, slice, |image, frame, samples| {
-                let metadata = &image.frame_metadata[frame];
                 let every = samples.len().div_ceil(1 << 18).max(1);
-                let value = |&sample: &u16| {
-                    let stored = match image.pixel_representation {
-                        1 => f64::from(sample as i16),
-                        _ => f64::from(sample),
-                    };
-                    stored * metadata.rescale_slope + metadata.rescale_intercept
-                };
-                samples.iter().step_by(every).map(value).collect::<Vec<_>>()
+                let some = samples.iter().step_by(every);
+                let scale = Scale::of(image, frame)?;
+                Some(some.map(|&one| scale.value(one)).collect::<Vec<_>>())
             });
-            values.extend(some.unwrap_or_default());
+            values.extend(some.flatten().unwrap_or_default());
         }
         values.sort_unstable_by(f64::total_cmp);
         let part = |part: f64| values.get((values.len() as f64 * part) as usize).copied();

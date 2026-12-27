@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::error::Error;
+use crate::hash::{fnv1a64, mix64};
 
 use super::candidates::{FeatureMap, arc_text, attribute_priority};
 use super::geometry::{dot, geometry_error, validated_orientation};
@@ -52,13 +53,6 @@ pub(super) struct SplitPlan {
     pub(super) partitions: Vec<Vec<usize>>,
     pub(super) labels: BTreeSet<String>,
     pub(super) group_features: Vec<FeatureMap>,
-}
-
-pub(super) fn mix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
 }
 
 pub(super) fn value_hash(label_index: usize, value_id: u32) -> (u64, u64) {
@@ -533,15 +527,6 @@ pub(super) fn group_canonical_key(labels: &BTreeSet<String>, feature: &FeatureMa
         ));
     }
     canonical
-}
-
-pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 pub(super) fn derived_volume_uid(

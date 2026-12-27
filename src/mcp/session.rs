@@ -1,30 +1,18 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
+use crate::hash::fnv1a64;
+use crate::privacy::{is_valid_uid, salted_hash};
 use crate::volume::{
-    Volume, load_selected_series_metadata, load_selected_series_metadata_private, safe_skip_reason,
-    series_uid_appears_in_other_directory,
+    Volume, is_link, load_selected_series_metadata, load_selected_series_metadata_private,
+    safe_skip_reason, series_uid_appears_in_other_directory,
 };
 
-use super::presentation::{MODALITY_TOKEN_POOL, is_valid_dicom_uid, is_valid_modality_code};
-use super::{CachedVolume, McpServer, PARTIAL_FOLDER_WARNING, SERVER_SALT_COUNTER};
-
-pub(super) fn is_link_like(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    let reparse_point = {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    };
-    #[cfg(not(windows))]
-    let reparse_point = false;
-    metadata.file_type().is_symlink() || reparse_point
-}
+use super::presentation::{MODALITY_TOKEN_POOL, is_valid_modality_code};
+use super::{CachedVolume, McpServer, PARTIAL_FOLDER_WARNING};
 
 pub(super) fn bytes_to_mib(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
@@ -87,55 +75,15 @@ pub(super) fn directory_fingerprint(dir: &Path) -> Result<u64, String> {
         ));
     }
     records.sort();
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
+    let mut bytes = Vec::new();
     for (name, kind, length, seconds, nanos) in records {
-        feed(name.as_bytes());
-        feed(&[0]);
-        feed(&[kind]);
-        feed(&length.to_le_bytes());
-        feed(&seconds.to_le_bytes());
-        feed(&nanos.to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&[0, kind]);
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&seconds.to_le_bytes());
+        bytes.extend_from_slice(&nanos.to_le_bytes());
     }
-    Ok(hash)
-}
-
-pub(super) fn mix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
-pub(super) fn salted_hash(salt: u64, domain: &[u8], text: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in salt
-        .to_le_bytes()
-        .iter()
-        .chain(domain.iter())
-        .chain(text.iter())
-    {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    mix64(hash)
-}
-
-pub(super) fn generate_salt() -> u64 {
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0);
-    let pid = u64::from(std::process::id());
-    let counter = SERVER_SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let local = 0u8;
-    let address = (&local as *const u8) as usize as u64;
-    mix64(time ^ pid.rotate_left(17) ^ counter.rotate_left(33) ^ address)
+    Ok(fnv1a64(&bytes))
 }
 
 pub(super) fn directory_id_from_relative(salt: u64, relative: &str) -> String {
@@ -206,7 +154,7 @@ impl McpServer {
                 let Ok(metadata) = fs::symlink_metadata(&path) else {
                     continue;
                 };
-                if !is_link_like(&metadata) && metadata.is_dir() {
+                if !is_link(&metadata) && metadata.is_dir() {
                     stack.push(path);
                 }
             }
@@ -220,7 +168,7 @@ impl McpServer {
     pub(super) fn verify_directory_path(&mut self, path: &Path) -> Result<PathBuf, String> {
         let root_metadata = fs::symlink_metadata(&self.root)
             .map_err(|_| "directory does not exist or is not accessible".to_string())?;
-        if is_link_like(&root_metadata) || !root_metadata.is_dir() {
+        if is_link(&root_metadata) || !root_metadata.is_dir() {
             return Err("server root is not an accessible directory".to_string());
         }
         let relative = path
@@ -234,7 +182,7 @@ impl McpServer {
                     current.push(part);
                     let metadata = fs::symlink_metadata(&current)
                         .map_err(|_| "directory does not exist or is not accessible".to_string())?;
-                    if is_link_like(&metadata) {
+                    if is_link(&metadata) {
                         return Err(
                             "directory traverses a symbolic link or reparse point; links are not allowed"
                                 .to_string(),
@@ -300,7 +248,7 @@ impl McpServer {
             current.push(part);
             let metadata = fs::symlink_metadata(&current)
                 .map_err(|_| "directory does not exist or is not accessible".to_string())?;
-            if is_link_like(&metadata) {
+            if is_link(&metadata) {
                 return Err(
                     "directory traverses a symbolic link or reparse point; links are not allowed"
                         .to_string(),
@@ -312,7 +260,7 @@ impl McpServer {
         }
         let metadata = fs::symlink_metadata(&current)
             .map_err(|_| "directory does not exist or is not accessible".to_string())?;
-        if is_link_like(&metadata) {
+        if is_link(&metadata) {
             return Err(
                 "directory is a symbolic link or reparse point; links are not allowed".to_string(),
             );
@@ -371,7 +319,7 @@ impl McpServer {
             current.push(part);
             let metadata = fs::symlink_metadata(&current)
                 .map_err(|_| "path does not exist or is not accessible".to_string())?;
-            if is_link_like(&metadata) {
+            if is_link(&metadata) {
                 return Err(
                     "path traverses a symbolic link or reparse point; links are not allowed"
                         .to_string(),
@@ -396,7 +344,7 @@ impl McpServer {
         }
         let metadata = fs::symlink_metadata(&current)
             .map_err(|_| "path does not exist or is not accessible".to_string())?;
-        if is_link_like(&metadata) {
+        if is_link(&metadata) {
             return Err("path is a symbolic link or reparse point".to_string());
         }
         if parts.is_empty() && !metadata.is_dir() {
@@ -421,7 +369,7 @@ impl McpServer {
     }
 
     pub(super) fn emit_uid(&mut self, raw: &str) -> String {
-        if self.show_free_text || is_valid_dicom_uid(raw) {
+        if self.show_free_text || is_valid_uid(raw) {
             return raw.to_string();
         }
         if let Some(token) = self.uid_to_token.get(raw) {

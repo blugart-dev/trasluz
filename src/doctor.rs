@@ -4,13 +4,13 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::error::Error;
+use crate::privacy::fresh_salt;
 
 mod album;
 mod analyze;
@@ -23,7 +23,6 @@ mod zip;
 
 pub use crate::i18n::Language;
 pub(crate) use album::{Album, Clip, Datum, Gap, Grid, NoUptake, Overall, Unit};
-pub(crate) use analyze::{Identities, Match, Person, field_label, references_of};
 pub(crate) use html::{colour, esc, findings, icon, marked_findings, tone};
 pub(crate) use media::{MediaInput, copy_root};
 pub use problem::{InputProblem, explain_error};
@@ -165,80 +164,6 @@ impl Status {
             Self::Unchecked => texts.unchecked,
             Self::NoStudies => texts.no_studies,
         }
-    }
-}
-
-static SALT_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-fn mix64(mut value: u64) -> u64 {
-    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
-fn fresh_salt() -> u64 {
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0);
-    let pid = u64::from(std::process::id());
-    let counter = SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let local = 0u8;
-    let address = (&local as *const u8) as usize as u64;
-    mix64(time ^ pid.rotate_left(17) ^ counter.rotate_left(33) ^ address)
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Privacy {
-    pub(crate) show_free_text: bool,
-    pub(crate) show_uids: bool,
-    salt: u64,
-}
-
-impl Privacy {
-    pub(crate) fn new(options: &DoctorOptions) -> Self {
-        Self {
-            show_free_text: options.show_free_text,
-            show_uids: options.show_uids,
-            salt: options.salt,
-        }
-    }
-
-    fn salted_hash(&self, domain: &[u8], text: &[u8]) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for byte in self.salt.to_le_bytes().iter().chain(domain).chain(text) {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        mix64(hash)
-    }
-
-    pub(crate) fn uid(&self, raw: &str) -> String {
-        if self.show_free_text || self.show_uids && crate::mcp::privacy_valid_uid(raw) {
-            return raw.to_string();
-        }
-        format!("2.25.{}", self.salted_hash(b"doctor-uid:", raw.as_bytes()))
-    }
-
-    pub(crate) fn body_part(&self, raw: Option<&str>) -> Option<String> {
-        let raw = raw?;
-        if self.show_free_text {
-            return Some(raw.to_string());
-        }
-        crate::mcp::privacy_body_part_allowed(raw).then(|| raw.trim().to_ascii_uppercase())
-    }
-
-    pub(crate) fn free_text(&self, raw: Option<&str>) -> Option<String> {
-        if self.show_free_text {
-            raw.filter(|value| !value.is_empty()).map(ToOwned::to_owned)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn file(&self, raw: &str) -> Option<String> {
-        self.show_free_text.then(|| raw.to_string())
     }
 }
 

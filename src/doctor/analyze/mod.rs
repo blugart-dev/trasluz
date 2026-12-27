@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::identity::{Identities, Match, Person, field_label};
+use crate::privacy::Privacy;
 use crate::volume::possible_copies;
 
 use super::media::{InputKind, MediaInput};
 use super::report::{Findings, disclaimers, how_to_view, request_text, verdict, what_to_do};
 use super::{
     Album, DoctorOptions, DoctorReport, FileIssue, InputReport, Issue, Language, MediaReport,
-    NonDicomEntry, PatientReport, Privacy, Progress, SeriesReport, Severity, Status, StudyReport,
+    NonDicomEntry, PatientReport, Progress, SeriesReport, Severity, Status, StudyReport,
     SummaryReport,
 };
 
@@ -18,7 +20,6 @@ mod failures;
 mod files;
 mod gaps;
 mod grid;
-mod identity;
 mod lost;
 mod media_checks;
 mod names;
@@ -32,14 +33,12 @@ mod units;
 mod views;
 use failures::{FailKind, FailedRecord, issues_without_series};
 use files::{Category, categorize, extension, has_number, in_program_folder, is_dicomdir};
-pub(crate) use identity::{Identities, Match, Person, field_label};
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
 use patients::{Claim, tell_apart};
 use scan::{Content, compare_pixels, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
-pub(crate) use stacks::references_of;
 
 /// File and frame of the slices that a preview may be taken from.
 type Slices = Vec<(usize, usize)>;
@@ -533,7 +532,7 @@ pub(crate) fn analyze_media(
     progress: &Progress,
 ) -> (DoctorReport, Vec<Album>) {
     let lang = options.lang;
-    let privacy = Privacy::new(options);
+    let privacy = Privacy::new(options.show_free_text, options.show_uids, options.salt);
 
     let wanted: Vec<usize> = (0..media.files.len())
         .filter(|&index| !is_dicomdir(&media.files[index].key))

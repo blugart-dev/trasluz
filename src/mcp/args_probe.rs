@@ -25,7 +25,6 @@ pub(super) enum ProbeTarget {
 pub(super) struct ProbeArgs {
     pub(super) directory: String,
     pub(super) series_uid: String,
-    pub(super) detail: bool,
     pub(super) target: ProbeTarget,
 }
 
@@ -108,7 +107,8 @@ pub(super) fn parse_probe_args(args: &Map<String, Value>) -> Result<ProbeArgs, M
     )?;
     let directory = parse_common_directory(args)?;
     let series_uid = parse_series_uid(args)?;
-    let detail = parse_detail_arg(args)?;
+    // It is accepted, as in the other tools, and there is nothing more to say.
+    parse_detail_arg(args)?;
     if let Some(render) = parse_image_ref(args, false)? {
         if has_non_null(args, &["voxel"]) {
             return Err(McpError::invalid_params(
@@ -163,7 +163,6 @@ pub(super) fn parse_probe_args(args: &Map<String, Value>) -> Result<ProbeArgs, M
         return Ok(ProbeArgs {
             directory,
             series_uid,
-            detail,
             target: ProbeTarget::Image {
                 render,
                 column,
@@ -192,7 +191,6 @@ pub(super) fn parse_probe_args(args: &Map<String, Value>) -> Result<ProbeArgs, M
     Ok(ProbeArgs {
         directory,
         series_uid,
-        detail,
         target: ProbeTarget::Voxel { x, y, z },
     })
 }
@@ -222,7 +220,6 @@ pub(super) struct RegionArgs {
     pub(super) series_uid: String,
     pub(super) slice: usize,
     pub(super) shape: RegionShape,
-    pub(super) detail: bool,
     pub(super) image: Option<RenderRefArgs>,
 }
 
@@ -285,7 +282,8 @@ pub(super) fn parse_region_args(args: &Map<String, Value>) -> Result<RegionArgs,
     )?;
     let directory = parse_common_directory(args)?;
     let series_uid = parse_series_uid(args)?;
-    let detail = parse_detail_arg(args)?;
+    // It is accepted, as in the other tools, and there is nothing more to say.
+    parse_detail_arg(args)?;
     let image = parse_image_ref(args, true)?;
     let slice = if image.is_some() {
         0
@@ -390,7 +388,6 @@ pub(super) fn parse_region_args(args: &Map<String, Value>) -> Result<RegionArgs,
         series_uid,
         slice,
         shape,
-        detail,
         image,
     })
 }
@@ -400,7 +397,6 @@ pub(super) type BoxBounds = (usize, usize, usize, usize, usize, usize);
 pub(super) struct ExtremaArgs {
     pub(super) directory: String,
     pub(super) series_uid: String,
-    pub(super) detail: bool,
     pub(super) bounds: Option<BoxBounds>,
 }
 
@@ -505,7 +501,8 @@ pub(super) fn parse_extrema_args(args: &Map<String, Value>) -> Result<ExtremaArg
     )?;
     let directory = parse_common_directory(args)?;
     let series_uid = parse_series_uid(args)?;
-    let detail = parse_detail_arg(args)?;
+    // It is accepted, as in the other tools, and there is nothing more to say.
+    parse_detail_arg(args)?;
     let bounds = if let Some(box_value) = args.get("box").filter(|value| !value.is_null()) {
         match box_value {
             Value::Object(object) => parse_bounds_from_map(object)?,
@@ -558,7 +555,6 @@ pub(super) fn parse_extrema_args(args: &Map<String, Value>) -> Result<ExtremaArg
     Ok(ExtremaArgs {
         directory,
         series_uid,
-        detail,
         bounds,
     })
 }

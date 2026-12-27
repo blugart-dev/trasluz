@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::dicom::parse_dicomdir;
 use crate::doctor::media::{InputKind, MediaInput, MediaProblemKind};
 use crate::doctor::zip::ZipEntryProblem;
-use crate::doctor::{
-    DicomDirReport, Issue, Language, MediaPathEntry, Privacy, Severity, ZipReport,
-};
+use crate::doctor::{DicomDirReport, Issue, Language, MediaPathEntry, Severity, ZipReport};
 use crate::i18n::Plural;
+use crate::privacy::Privacy;
 
 use super::files::is_dicomdir;
 

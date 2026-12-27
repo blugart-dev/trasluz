@@ -15,7 +15,6 @@ pub(super) enum PointSpec {
 pub(super) struct LineProfileArgs {
     pub(super) directory: String,
     pub(super) series_uid: String,
-    pub(super) detail: bool,
     pub(super) start: PointSpec,
     pub(super) end: PointSpec,
     pub(super) step_mm: Option<f64>,
@@ -154,7 +153,8 @@ pub(super) fn parse_line_profile_args(
     )?;
     let directory = parse_common_directory(args)?;
     let series_uid = parse_series_uid(args)?;
-    let detail = parse_detail_arg(args)?;
+    // It is accepted, as in the other tools, and there is nothing more to say.
+    parse_detail_arg(args)?;
     let has_flat = ["x0", "y0", "z0", "x1", "y1", "z1"]
         .iter()
         .any(|key| args.get(*key).is_some_and(|value| !value.is_null()));
@@ -215,7 +215,6 @@ pub(super) fn parse_line_profile_args(
     Ok(LineProfileArgs {
         directory,
         series_uid,
-        detail,
         start,
         end,
         step_mm,

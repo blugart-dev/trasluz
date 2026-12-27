@@ -4,10 +4,15 @@
 use std::ops::Range;
 
 use crate::dicom::rle::EncapsulatedFragment;
-use crate::dicom::{jpeg_dct, jpeg_lossless, jpeg_ls};
 use crate::error::Error;
 
-const MARKER_SOI: u8 = 0xD8;
+mod dct;
+mod huffman;
+mod lossless;
+mod ls;
+mod stream;
+
+use stream::{Family, MARKER_SOI};
 
 /// What a transfer syntax allows inside its streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,11 +30,11 @@ pub(crate) enum JpegProcess {
 }
 
 impl JpegProcess {
-    fn name(self) -> &'static str {
+    fn family(self) -> Family {
         match self {
-            Self::Baseline | Self::Extended => "JPEG DCT",
-            Self::Lossless => "JPEG Lossless",
-            Self::Ls | Self::LsNear => "JPEG-LS",
+            Self::Baseline | Self::Extended => Family::Dct,
+            Self::Lossless => Family::Lossless,
+            Self::Ls | Self::LsNear => Family::Ls,
         }
     }
 }
@@ -52,11 +57,11 @@ pub(crate) struct JpegInfo {
 
 impl JpegInfo {
     fn error(&self, message: impl std::fmt::Display) -> Error {
-        Error::Parse(format!("{}: {message}", self.process.name()))
+        self.process.family().damaged(message)
     }
 
     fn in_frame(&self, frame: usize, error: Error) -> Error {
-        let place = format!("{} frame {frame}", self.process.name());
+        let place = format!("{} frame {frame}", self.process.family().name());
         match error {
             Error::Parse(message) => Error::Parse(format!("{place}: {message}")),
             Error::Unsupported(message) => Error::Unsupported(format!("{place}: {message}")),
@@ -68,14 +73,10 @@ impl JpegInfo {
     /// those of a pixel together, and where it ends. Without `decode` it only
     /// looks at the structure, and there are no samples.
     fn stream(&self, data: &[u8], start: usize, decode: bool) -> Result<(Vec<i32>, usize), Error> {
-        match self.process {
-            JpegProcess::Baseline | JpegProcess::Extended => {
-                jpeg_dct::decode_stream(data, start, self, decode)
-            }
-            JpegProcess::Lossless => jpeg_lossless::decode_stream(data, start, self, decode),
-            JpegProcess::Ls | JpegProcess::LsNear => {
-                jpeg_ls::decode_stream(data, start, self, decode)
-            }
+        match self.process.family() {
+            Family::Dct => dct::decode_stream(data, start, self, decode),
+            Family::Lossless => lossless::decode_stream(data, start, self, decode),
+            Family::Ls => ls::decode_stream(data, start, self, decode),
         }
     }
 

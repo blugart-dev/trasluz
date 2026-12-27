@@ -90,11 +90,10 @@ window.imagePanel = function (given) {
   function draw() {
     if (!shown) return;
     const { low, width, flipped } = grey.look();
-    const { samples, color, signed, slope, intercept, empty } = shown;
+    const { samples, color, empty } = shown;
     const levels = new Uint8ClampedArray(color ? 256 : 65536);
     for (let raw = 0; raw < levels.length; raw++) {
-      const stored = signed && raw > 32767 ? raw - 65536 : raw;
-      const value = color ? raw : stored * slope + intercept;
+      const value = color ? raw : window.realValue(shown, raw);
       const level = (value - low) / width * 255;
       levels[raw] = flipped ? 255 - level : level;
     }
@@ -362,8 +361,7 @@ window.imagePanel = function (given) {
     const past = gaps.filter(([place]) => place > Math.min(from, at) && place <= Math.max(from, at));
     const near = next.length ? next : at > from ? past.slice(-2) : past.slice(0, 2);
     const text = player.clip() ? "" : near.map(([, said]) => said).join(" ");
-    $("gap").hidden = !text;
-    if ($("gap").textContent !== text) $("gap").textContent = text;
+    window.say($("gap"), text);
   }
 
   // On the slider, between the places of two images.
@@ -436,8 +434,7 @@ window.imagePanel = function (given) {
     at = Math.max(0, Math.min(first, count - 1));
     step = 1;
     begin();
-    $("refused").hidden = !barred;
-    $("refused").textContent = barred || "";
+    window.say($("refused"), barred || "");
     if (barred) $("loading").hidden = true;
     see(at);
     page.chosen(self);
@@ -450,12 +447,10 @@ window.imagePanel = function (given) {
     const [number, name, ct, about] = parts.length ? parts[at]
       : [series.value.split("-")[0], option.dataset.whose, "ct" in option.dataset, option.dataset.about];
     $("windows").hidden = !ct;
-    $("about").hidden = !about;
-    $("about").textContent = about || "";
+    window.say($("about"), about || "");
     saver.begin();
     $("about-suv").hidden = !("suv" in option.dataset);
-    $("no-suv").hidden = !option.dataset.nosuv;
-    $("no-suv").textContent = option.dataset.nosuv || "";
+    window.say($("no-suv"), option.dataset.nosuv || "");
     stage.classList.toggle("leads", "rows" in option.dataset);
     shown = null;
     grey.forget();

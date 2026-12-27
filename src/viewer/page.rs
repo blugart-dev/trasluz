@@ -11,6 +11,7 @@ use crate::doctor::{
 use super::choices::choices;
 use super::parts::Parts;
 use super::places::Places;
+use super::scripts::SCRIPTS;
 
 /// How good the copy is, and why, before the images.
 fn verdict(report: &DoctorReport, lang: Language) -> String {
@@ -124,12 +125,9 @@ pub(super) fn html(
     ]
     .map(|(name, text)| format!(" data-{name}=\"{}\"", esc(text)))
     .concat();
-    let scripts = [
-        "alive", "cine", "grey", "roi", "measures", "ruler", "loader", "panel", "planes", "link",
-        "match", "cross", "fusion", "saver", "viewer",
-    ]
-    .map(|name| format!("<script src=\"{name}.js\" defer></script>\n"))
-    .concat();
+    let scripts = SCRIPTS
+        .map(|(name, _)| format!("<script src=\"{name}\" defer></script>\n"))
+        .concat();
     format!(
         "<!doctype html>
 <html lang=\"{lang}\">
@@ -213,20 +211,7 @@ mod tests {
     /// What the scripts look for in the page by its name is in the page.
     #[test]
     fn the_script_finds_what_it_looks_for() {
-        let script = concat!(
-            include_str!("viewer.js"),
-            include_str!("panel.js"),
-            include_str!("cine.js"),
-            include_str!("grey.js"),
-            include_str!("ruler.js"),
-            include_str!("measures.js"),
-            include_str!("roi.js"),
-            include_str!("link.js"),
-            include_str!("match.js"),
-            include_str!("cross.js"),
-            include_str!("fusion.js"),
-            include_str!("saver.js")
-        );
+        let script = SCRIPTS.map(|(_, text)| text).concat();
         let folder = std::env::temp_dir().join(format!("trasluz-page-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let options = DoctorOptions::new(Language::En, false);

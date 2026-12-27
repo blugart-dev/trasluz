@@ -66,11 +66,6 @@ window.panelLink = function (given) {
 
   const together = (how) => (how === "place" ? on : how === "hand" && Boolean(pair));
 
-  function write(id, text) {
-    $(id).hidden = !text;
-    if ($(id).textContent !== text) $(id).textContent = text;
-  }
-
   function tell(how, far = null) {
     const barred = panels.some((panel) => panel.barred);
     const linked = together(how);
@@ -82,12 +77,12 @@ window.panelLink = function (given) {
       action = pair ? said.unpair : said.pair;
     }
     if (how === "never" && !barred) text = said.never;
-    write("pairing", text);
+    window.say($("pairing"), text);
     button.hidden = !action;
     if (button.textContent !== action) button.textContent = action;
     button.setAttribute("aria-pressed", String(linked));
     const mm = far === null ? "" : far.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm";
-    write("far", mm && said.far.replace("[mm]", mm));
+    window.say($("far"), mm && said.far.replace("[mm]", mm));
   }
 
   // The other one goes to where this one is, if they go together.

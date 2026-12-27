@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::dicom::{CharacterSet, Content, Element, walk, with_file_header};
 use crate::doctor::Language;
 use crate::error::Error;
-use crate::mcp::privacy_body_part_allowed;
+use crate::privacy::is_known_body_part;
 
 use super::messages::{said, with_help};
 use super::options::{parse_flag, shows_free_text, split_option};
@@ -141,7 +141,7 @@ fn may_be_seen(element: &Element<'_>, vr: [u8; 2], value: &str) -> bool {
     }
     match &vr {
         b"DS" | b"IS" => all(|ch| ch.is_ascii_digit() || " +-.eE".contains(ch)),
-        _ if tag == BODY_PART => privacy_body_part_allowed(value),
+        _ if tag == BODY_PART => is_known_body_part(value),
         _ => are_known(value),
     }
 }

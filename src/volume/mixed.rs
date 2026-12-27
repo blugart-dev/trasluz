@@ -5,8 +5,9 @@
 use std::collections::BTreeSet;
 
 use crate::dicom::DicomImage;
-use crate::doctor::{Identities, Language, Match, Person, field_label, references_of};
 use crate::error::Error;
+use crate::i18n::Language;
+use crate::identity::{Identities, Match, Person, field_label};
 
 use super::AssembledSeries;
 use super::geometry::{geometry_error, push_warning_unique};
@@ -67,6 +68,15 @@ pub(super) fn check(images: &[DicomImage]) -> Result<Vec<String>, Error> {
         ));
     }
     Ok(warnings)
+}
+
+/// From how many points of reference the images are told. Positions are only
+/// comparable from one.
+pub(crate) fn references_of<'a>(images: impl Iterator<Item = &'a DicomImage>) -> usize {
+    images
+        .filter_map(|image| image.details.frame_of_reference_uid.as_deref())
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 /// Says it in each volume, and also whether its slices have more than one point

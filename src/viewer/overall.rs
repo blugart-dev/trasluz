@@ -3,11 +3,12 @@
 
 use serde_json::json;
 
-use crate::dicom::DicomImage;
+use crate::dicom::{DicomImage, Scale};
 use crate::doctor::{Overall, Unit};
 
 use super::images::{SUV_WINDOW, begin};
 use super::sides::OVERALL;
+use super::solid::finest;
 
 /// Of the points of a body, those lighter than this part of them are white. A
 /// few places, as the bladder, are much brighter than the rest.
@@ -21,19 +22,14 @@ pub(super) struct Highest {
 }
 
 fn highest(image: &DicomImage, frame: usize, samples: &[u16]) -> Option<Highest> {
-    let metadata = image.frame_metadata.get(frame)?;
-    let signed = image.pixel_representation == 1;
+    let scale = Scale::of(image, frame)?;
     let mut values = [vec![f64::MIN; image.cols], vec![f64::MIN; image.rows]];
     if samples.len() != image.cols * image.rows {
         return None;
     }
     for (row, line) in samples.chunks_exact(image.cols).enumerate() {
         for (col, &sample) in line.iter().enumerate() {
-            let stored = match signed {
-                true => f64::from(sample as i16),
-                false => f64::from(sample),
-            };
-            let value = stored * metadata.rescale_slope + metadata.rescale_intercept;
+            let value = scale.value(sample);
             values[0][col] = values[0][col].max(value);
             values[1][row] = values[1][row].max(value);
         }
@@ -86,10 +82,7 @@ fn picture(overall: &Overall, unit: Unit, lines: &[Highest], view: usize) -> Opt
         Unit::Suv(_) => SUV_WINDOW.1,
         _ => white * unit.factor(),
     };
-    let step = match (high - low) / f64::from(u16::MAX) {
-        step if step > 0.0 && step.is_finite() => step,
-        _ => 1.0,
-    };
+    let step = finest(low, high);
     // As `encode` in `images.rs`: grey, not to be measured.
     let head = [
         width as f64,

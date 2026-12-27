@@ -35,8 +35,7 @@ window.petOver = function (viewer) {
     // Over all of the image they would only cover it.
     without = some ? all : [];
     const text = !all.length ? "" : some ? scale.dataset.part : pet.gap ? scale.dataset.gap : scale.dataset.far;
-    $("scale-none").hidden = !text;
-    if ($("scale-none").textContent !== text) $("scale-none").textContent = text;
+    window.say($("scale-none"), text);
     window.putBands($("no-pet"), without, pet);
   }
 

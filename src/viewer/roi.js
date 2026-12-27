@@ -20,9 +20,7 @@ window.areaOf = function (image, kind, ends) {
       if (image.empty && image.empty[y * image.width + x]) continue;
       count++;
       if (image.color) continue;
-      const raw = image.samples[y * image.width + x];
-      const stored = image.signed && raw > 32767 ? raw - 65536 : raw;
-      const value = stored * image.slope + image.intercept;
+      const value = window.realValue(image, image.samples[y * image.width + x]);
       // Without adding them all up, which loses the last digits.
       const away = value - mean;
       mean += away / count;

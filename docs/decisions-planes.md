@@ -1,6 +1,6 @@
 # Decisions: planes, fusion and what leaves the program
 
-The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewer).
+The rest of the decisions of the viewer are in [decisions-viewer.md](decisions-viewer.md).
 
 ## Three planes
 

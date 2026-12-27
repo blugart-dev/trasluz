@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::dicom::csa::CsaInfo;
-use crate::dicom::jpeg_frames::JpegProcess;
+use crate::dicom::jpeg::JpegProcess;
 use crate::dicom::rle::EncapsulatedFragment;
 use crate::error::Error;
 use crate::limits::shortened;

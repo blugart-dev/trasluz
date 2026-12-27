@@ -2,39 +2,10 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
 
+use crate::base64;
 use crate::render::{RenderedImage, encode_png};
 
 use super::{LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
-
-pub(super) fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0];
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        match chunk.len() {
-            1 => {
-                out.push(TABLE[((b0 & 0x03) << 4) as usize] as char);
-                out.push('=');
-                out.push('=');
-            }
-            2 => {
-                let b1 = chunk[1];
-                out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-                out.push(TABLE[((b1 & 0x0F) << 2) as usize] as char);
-                out.push('=');
-            }
-            _ => {
-                let b1 = chunk[1];
-                let b2 = chunk[2];
-                out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-                out.push(TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
-                out.push(TABLE[(b2 & 0x3F) as usize] as char);
-            }
-        }
-    }
-    out
-}
 
 pub(super) fn success_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -70,7 +41,7 @@ pub(super) fn tool_image_and_text(
         "content": [
             {
                 "type": "image",
-                "data": base64_encode(&png),
+                "data": base64::encode(&png),
                 "mimeType": "image/png"
             },
             {"type": "text", "text": text}

@@ -11,6 +11,19 @@ medical device.
 The crate keeps a small public façade while splitting implementation details
 into focused modules.
 
+What depends on what goes one way: `dicom` knows nothing of the rest; `volume` uses
+`dicom`; `render` and `nifti` use `volume`; the check (`doctor`) uses `volume` and
+`dicom`; the viewer uses the check; and `cli` and `mcp` use them all.
+
+### What several of them need
+
+- `src/identity.rs` compares who the images are of, without ever printing it. The volumes
+  refuse and the check warns by the same comparison.
+- `src/privacy.rs` says what may be shown of what the files say, and covers the rest with a
+  digest that changes in each run. The check, `trasluz tags` and the MCP server ask it.
+- `src/hash.rs` has the short digests, and `src/base64.rs` writes pictures inside a text.
+- `src/limits.rs` has the memory limits that all threads share.
+
 ### DICOM input
 
 - `src/dicom/mod.rs` re-exports the parser and decoder API.
@@ -18,7 +31,7 @@ into focused modules.
   - `mod.rs` declares modules and re-exports the parser API.
   - `tags.rs` defines DICOM tags, limits, and byte-order helpers.
   - `types.rs` defines public image/frame/palette metadata and internal parsed
-    structures.
+    structures. `scale.rs` turns stored samples into real values.
   - `primitives.rs` contains bounded reads, explicit/implicit headers, text and
     numeric value decoders, and File Meta transfer-syntax parsing.
   - `elements.rs` parses defined-length elements, including color photometric,
@@ -56,15 +69,20 @@ into focused modules.
     file IDs for media auditing (patient identity records are ignored).
 - `src/dicom/deflate.rs` implements a raw RFC 1951 DEFLATE inflater that gives
   its output in pieces and holds little more than a window of it.
-- `src/limits.rs` has the memory limits that all threads share.
 - `src/dicom/uncompressed_encap.rs` assembles frames from Encapsulated
   Uncompressed Explicit VR Little Endian fragments and Basic Offset Tables.
 - `src/dicom/rle.rs` decodes RLE Lossless/PackBits data.
-- `src/dicom/jpeg_frames.rs` finds the frames of JPEG, JPEG Lossless and
+- `src/dicom/jpeg/mod.rs` finds the frames of JPEG, JPEG Lossless and
   JPEG-LS files among their fragments and hands each to its decoder.
-- `src/dicom/jpeg_lossless.rs` decodes JPEG Lossless Process 14/SV1 streams.
-- `src/dicom/jpeg_dct.rs` decodes JPEG Baseline and Extended Sequential streams.
-- `src/dicom/jpeg_ls.rs` decodes JPEG-LS lossless and near-lossless streams.
+  - `stream.rs` reads what the three have in common, markers and segments, and says
+    of which decoder an error is. `huffman.rs` has the tables and the bits of the
+    first two.
+  - `dct.rs` decodes JPEG Baseline and Extended Sequential streams: `dct/headers.rs`
+    reads their segments, `dct/idct.rs` turns coefficients into samples and
+    `dct/colour.rs` makes the pixels of the image.
+  - `lossless.rs` decodes JPEG Lossless Process 14/SV1 streams.
+  - `ls.rs` decodes JPEG-LS lossless and near-lossless streams: `ls/headers.rs` reads
+    their segments, `ls/bits.rs` their bits, and `ls/state.rs` has the contexts.
 - `src/dicom/jpeg2000/` implements the ITU-T T.800 Part 1 decoder: marker/JP2
   parsing (`markers.rs`, `jp2.rs`, `codestream.rs`), packet/tag-tree parsing
   (`packet.rs`, `packet_bits.rs`), MQ/raw tier-1 code-block decoding (`tier1.rs`,
@@ -89,7 +107,7 @@ into focused modules.
   compressed or has its positions rounded.
 - `src/volume/mixed.rs` refuses the images of two people, and warns of those that may
   not be of one person, study and point of reference. It compares them with
-  `src/doctor/analyze/identity.rs`, as the check does.
+  `src/identity.rs`, as the check does.
 - `src/volume/philips.rs` says if that scale gives other values than the one of the
   standard, and whether it can be trusted.
 - `src/volume/color.rs` groups and orders color images, with or without a
@@ -139,7 +157,7 @@ into focused modules.
   payloads.
 - `src/mcp/server.rs` runs stdio transport, dispatches requests and tools, and
   validates server limits.
-- `src/mcp/session.rs` manages root confinement, salted directory IDs, UID and
+- `src/mcp/session.rs` manages root confinement, opaque directory IDs, UID and
   modality tokenization, directory fingerprints, and the volume cache.
 - `src/mcp/presentation.rs` formats tool schemas, render metadata, listings,
   and privacy-filtered JSON.
@@ -152,68 +170,90 @@ into focused modules.
   `region_statistics`, `volume_extrema`, `line_profile`).
 - `src/mcp/args.rs`, `args_render.rs`, `args_probe.rs`, and `args_line.rs`
   parse and validate tool arguments.
-- `src/doctor.rs` defines the study check: options, privacy, progress, `Severity`, `Status`, the report types and the entry points
-  `diagnose_path` and `render_html_report`.
-  - `problem.rs`: inputs that cannot be checked, in words.
-  - `media.rs`: the files of a folder, disc or ZIP; `zip.rs` reads the archive.
-  - `analyze/mod.rs`: from files to report. `scan.rs` reads and decodes in
-    parallel, `files.rs` classifies what is not DICOM, `failures.rs` what does
-    not open, `lost.rs` finds parts of images that the copy lost,
-    `media_checks.rs` checks the ZIP and the `DICOMDIR`, `numbers.rs` looks for
-    missing image numbers, `places.rs` where each image is in the patient, `grid.rs`
-    whether they fill a block that can be cut in other directions, `identity.rs`
-    compares patients, `patients.rs` says which of them each series is of,
-    `stacks.rs` makes sets of the images of a series and
-    `series.rs` describes them. `gaps.rs` finds where images are missing, and
-    `views.rs` what is a clip and what can be seen as a whole. `units.rs` says in
-    what the values are, and computes the SUV.
-  - `album.rs`: what the viewer needs of a series.
-  - `thumbnail.rs`: previews. `report.rs`: verdict, advice and request text.
-    `html.rs`: the page.
-- `src/viewer.rs` is the page with all the images: its server, its threads and
-  when it ends. `crowd.rs` knows who is connected and makes room for the page,
-  `http.rs` reads requests and writes answers, `token.rs` makes the secret of
-  the address, `images.rs` reads one image at a time and prepares it,
-  `sides.rs` finds towards where the patient is and where a slice is,
-  `overall.rs` makes the two pictures of a whole PET, `solid.rs` has whole series in
-  memory, `cuts.rs` cuts them across their slices and `fusion.rs` finds a PET at the
-  pixels of an image of another series, and
-  `page.rs` writes the page, `parts.rs` what it has for one image, `choices.rs` its
-  list of series, and `uptake.rs` why a PET has no SUV. The second image and the third one have the same parts with `-b` and
-  `-c` at the end of their names, and `parts.rs` makes the style be for all. The scripts and
-  `viewer.css` are inside the program. `viewer.js` is the page, `panel.js` one image
-  with its series, zoom and pointer, and `loader.js` gets the images. With two,
-  `link.js` says if they may be together and how they move, `match.js` gives them one
-  scale and, if it is wanted, one window, and `planes.js` has where
-  the images are (`p/<series>`, from `places.rs`) and its mathematics. With a series in
-  three planes, `cross.js` takes the images to one point. `fusion.js` gives its colour to
-  a PET over an image, and `saver.js` saves what is seen as a PNG. Of a panel are
-  `grey.js` (the window), `ruler.js` (the tools to measure, and the value under the
-  pointer) and `cine.js` (which plays clips). `measures.js` keeps the measurements and
-  writes what they say, and `roi.js` has their mathematics. `alive.js` tells the
-  program that the page is still there. An image is sent as 13 `f64`
-  (the last one is the length of what follows), a JSON with its unit, sides,
-  calibrated parts, place and thickness, filled up to 8 bytes, and the samples. A cut is
-  sent in the same way (`i/<series>-cor/<n>`), with the distance between slices and where
-  there is nothing. A PET over an image (`f/<pet>/<image>`) has, after the same numbers,
-  an `f32` of each pixel with the value of the file, which is not a number where there is
-  none, and a `u16` with the one of the colour. Its JSON says if there is none somewhere
-  because a slice of the PET is missing (`gap`). The
-  doctor gives it an
-  `Album` per series: the images that open,
-  in order, what their files were, whether they can be measured, its unit, its clips and
-  its gaps. `tests/viewer_*.mjs` run the scripts of the page in Node, with the
-  small imitation of a browser of `tests/browser`.
 - `src/mcp/doctor.rs` exposes the same check as the read-only `doctor` tool;
   `src/mcp/session.rs` additionally resolves confined folder or `.zip` input
   paths for it.
+
+### The study check
+
+`src/doctor.rs` defines its options, its progress, `Severity`, `Status`, the types of the
+report and the entry points `diagnose_path` and `render_html_report`. In `src/doctor/`:
+
+- `media.rs` has the files of a folder, disc or ZIP; `zip.rs` reads the archive, and
+  `problem.rs` says in words which inputs cannot be checked.
+- `analyze/mod.rs` goes from files to report. Of the copy as a whole: `scan.rs` reads and
+  decodes in parallel, `files.rs` classifies what is not DICOM, `failures.rs` what does not
+  open, `lost.rs` finds parts of images that the copy lost, and `media_checks.rs` checks
+  the ZIP and the `DICOMDIR`.
+- Of each series: `patients.rs` says whose it is, `stacks.rs` makes sets of its images and
+  `series.rs` describes them. `numbers.rs` looks for missing image numbers and `gaps.rs`
+  finds where images are missing. `places.rs` says where each image is in the patient,
+  `grid.rs` whether they fill a block that can be cut in other directions, and `views.rs`
+  what is a clip and what can be seen as a whole. `units.rs` says in what the values are,
+  and computes the SUV.
+- `album.rs` is what the viewer needs of a series: the images that open, in order, what
+  their files were, whether they can be measured, its unit, its clips and its gaps.
+- `thumbnail.rs` makes the previews, `report.rs` the verdict, the advice and the text to
+  ask for another copy, and `html.rs` the page.
+
+### The viewer
+
+`src/viewer.rs` is the page with all the images: its server, its threads and when it
+ends. In `src/viewer/`, in Rust:
+
+- `crowd.rs` knows who is connected and makes room for the page, `http.rs` reads requests
+  and writes answers, and `token.rs` makes the secret of the address.
+- `images.rs` finds what a route asks for, reads one image at a time and prepares it.
+  `solid.rs` has whole series in memory: `cuts.rs` cuts them across their slices and
+  `fusion.rs` finds a PET at the pixels of an image of another series. `overall.rs` makes
+  the two pictures of a whole PET.
+- `sides.rs` finds towards where the patient is and where a slice is, and `places.rs`
+  where all the images of a series are.
+- `page.rs` writes the page, `parts.rs` what it has for one image, `choices.rs` its list
+  of series, and `uptake.rs` why a PET has no SUV. The second image and the third one have
+  the same parts with `-b` and `-c` at the end of their names, and `parts.rs` makes the
+  style be for all.
+- `scripts.rs` has the list of the scripts, which the page and the server use. They and
+  `viewer.css` are inside the program.
+
+And the scripts:
+
+- `viewer.js` is the page, `loader.js` gets the images, `alive.js` tells the program that
+  the page is still there, and `common.js` has what several of them need.
+- `panel.js` is one image with its series, zoom and pointer. Of a panel are `grey.js` (the
+  window), `ruler.js` (the tools to measure, and the value under the pointer), `cine.js`
+  (which plays clips), `fusion.js` (which gives its colour to a PET over an image) and
+  `saver.js` (which saves what is seen as a PNG).
+- `measures.js` keeps the measurements and writes what they say, and `roi.js` has their
+  mathematics.
+- With two images, `link.js` says if they may be together and how they move, and
+  `match.js` gives them one scale and, if it is wanted, one window. `planes.js` has where
+  the images are, and its mathematics. With a series in three planes, `cross.js` takes the
+  images to one point.
+
+What the server sends, besides the page:
+
+- An image (`i/<series>/<n>`): 13 `f64` (the last one is the length of what follows), a
+  JSON with its unit, sides, calibrated parts, place and thickness, filled up to 8 bytes,
+  and the samples.
+- A cut (`i/<series>-cor/<n>`): the same, with the distance between slices and where there
+  is nothing.
+- A PET over an image (`f/<pet>/<image>`): after the same numbers, an `f32` of each pixel
+  with the value of the file, which is not a number where there is none, and a `u16` with
+  the one of the colour. Its JSON says if there is none somewhere because a slice of the
+  PET is missing (`gap`).
+- Where the images of a series are (`p/<series>`).
+
+`tests/viewer_*.mjs` run the scripts of the page in Node, with the small imitation of a
+browser of `tests/browser`.
 
 ### Languages
 
 - `src/i18n.rs` defines `Language`: the one of the system, plurals, numbers and
   lists.
 - `src/i18n/catalog.rs` says which texts there are, as structs without defaults.
-  `catalog/viewer.rs` has those of the viewer.
+  `catalog/viewer.rs` has those of the viewer, which each language has in a file of its
+  own too (`es/viewer.rs`).
   `en.rs`, `es.rs`, `fr.rs`, `de.rs`, `pt.rs` and `it.rs` each fill them in one
   `static`, so a missing text does not compile.
 - `src/i18n/os.rs` asks Windows, the environment or macOS for the languages of
@@ -254,4 +294,4 @@ then asks for. `tests/languages.rs` has the list of those to compare.
   expands to.
 - Tests generate synthetic DICOM bytes and cover parser, geometry, rendering,
   CLI, and MCP behaviour. Detailed technical rules and trade-offs live in
-  `docs/decisions.md`.
+  `docs/decisions.md` and the files that it names.

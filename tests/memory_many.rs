@@ -59,6 +59,9 @@ fn many_frames(number: usize, group: Option<&[u8]>) -> Vec<u8> {
 
 #[test]
 fn plain_files_of_many_frames_wait_for_each_other() {
+    // How many of them meet depends on the moment: up to 465 MB have been seen.
+    // If none waited for another, it would be over 700.
+    const MOST: usize = 560 * MB;
     let _alone = alone();
     // Not a double: a warning for each frame.
     let warned = explicit_elem((0x0018, 0x9087), "US", &[]);
@@ -84,11 +87,11 @@ fn plain_files_of_many_frames_wait_for_each_other() {
         drop(entries);
 
         let args = ["series", dir.path().to_str().unwrap()].map(Into::into);
-        within(420 * MB, &format!("series, {name}"), || {
+        within(MOST, &format!("series, {name}"), || {
             trasluz::cli::run(&args).unwrap()
         });
-        within(420 * MB, &format!("folder, {name}"), || check(dir.path()));
-        let report = within(420 * MB, &format!("zip, {name}"), || check(&zip));
+        within(MOST, &format!("folder, {name}"), || check(dir.path()));
+        let report = within(MOST, &format!("zip, {name}"), || check(&zip));
         // Some are over the limit, and are said to be.
         let summary = &report.summary;
         assert!(summary.image_file_count > 0, "{name}: {:?}", report.issues);

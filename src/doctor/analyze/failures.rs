@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 
 use crate::dicom::{DicomSummary, NOTHING_INSIDE, TransferSyntax};
 use crate::doctor::media::ReadError;
-use crate::doctor::{FileIssue, Issue, Language, Privacy, Severity};
+use crate::doctor::{FileIssue, Issue, Language, Severity};
 use crate::error::Error;
 use crate::i18n::Plural;
+use crate::privacy::Privacy;
 
 use super::compression::compression_name_for_uid;
 

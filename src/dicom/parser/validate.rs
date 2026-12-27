@@ -1,4 +1,4 @@
-use crate::dicom::jpeg_frames::{JpegInfo, JpegProcess};
+use crate::dicom::jpeg::{JpegInfo, JpegProcess};
 use crate::dicom::jpeg2000::{Jpeg2000Info, validate_jpeg2000_frames};
 use crate::dicom::uncompressed_encap::validate_uncompressed_encapsulated_frames;
 use crate::error::Error;
