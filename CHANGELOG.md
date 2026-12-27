@@ -3,16 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## Unreleased
+## 0.1.0-beta.7
 
-- The program is the same. The README is now short, and its detail is in `docs`: the
-  [viewer](docs/viewer.md), the [command line](docs/cli.md), the [MCP server](docs/mcp.md) and the
+- The README is now short, and its detail is in `docs`: the [viewer](docs/viewer.md), the
+  [command line](docs/cli.md), the [MCP server](docs/mcp.md) and the
   [formats and limits](docs/formats.md).
 - `THIRD-PARTY-LICENSES.txt` has the notices of the Independent JPEG Group and of the Rust
   standard library, which were missing.
-
-## 0.1.0-beta.7
-
 - **`trasluz nifti <dir> --all --out <folder>`** saves all the series of a folder at once, with
   the numbers of the check as their names and nothing of the patient. The JSON says which
   ones were saved, and why the others were not. It does not replace files without `--force`.
