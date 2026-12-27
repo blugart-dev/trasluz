@@ -30,6 +30,21 @@ fn of_frame(image: &DicomImage, frame: usize) -> Option<[f64; 2]> {
     agree.then(|| [1.0 / slope, 0.0 - intercept / slope])
 }
 
+/// What the warning of a second scale begins with.
+const SECOND_SCALE: &str = "this MR of Philips has a second scale";
+
+/// The warnings of a volume whose values are given by the private scale: that
+/// they are of the other one would not be true.
+pub(crate) fn warnings_with_it(volume: &Volume) -> Vec<String> {
+    let mut warnings = volume.warnings.clone();
+    warnings.retain(|warning| !warning.starts_with(SECOND_SCALE));
+    warnings.push(
+        "the values are those that Philips calls floating point, by its private elements (2005,100E) and (2005,100D), and not those of the standard rescale"
+            .to_string(),
+    );
+    warnings
+}
+
 fn warning(data: &[SliceData], scales: &[Option<[f64; 2]>]) -> Option<String> {
     let slices = || data.iter().zip(scales);
     // As the public scale is, nothing would change.
@@ -49,7 +64,7 @@ fn warning(data: &[SliceData], scales: &[Option<[f64; 2]>]) -> Option<String> {
         }
     };
     Some(format!(
-        "this MR of Philips has a second scale in private elements, (2005,100E) and (2005,100D): the values given are those of the standard rescale, and not those that the maker calls floating point{more}"
+        "{SECOND_SCALE} in private elements, (2005,100E) and (2005,100D): the values given are those of the standard rescale, and not those that the maker calls floating point{more}"
     ))
 }
 

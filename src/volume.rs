@@ -19,7 +19,7 @@ mod directory;
 mod folders;
 mod geometry;
 mod grouping;
-mod philips;
+pub(crate) mod philips;
 mod selected;
 
 pub use assemble::assemble_series;

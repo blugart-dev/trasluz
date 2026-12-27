@@ -17,7 +17,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::Error;
-use crate::volume::{SliceData, Volume};
+use crate::volume::{SliceData, Volume, philips::warnings_with_it};
 
 mod place;
 mod upright;
@@ -295,7 +295,10 @@ impl<'a> Nifti<'a> {
 
     pub(crate) fn summary(&self) -> Summary {
         let (scl_slope, scl_inter) = self.stored.scale();
-        let mut warnings = self.volume.warnings.clone();
+        let mut warnings = match self.choices.values {
+            Values::Standard => self.volume.warnings.clone(),
+            Values::Philips => warnings_with_it(self.volume),
+        };
         if let Some((_, empty)) = &self.upright {
             warnings.push(format!(
                 "the slices were moved within their plane to stand one on top of another: their values are interpolated between the pixels of each slice, and there is {empty} where nothing was acquired"

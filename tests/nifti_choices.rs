@@ -312,8 +312,11 @@ fn the_scale_of_philips_is_told_and_used_if_asked() {
     let warnings = listed["series"][0]["warnings"].to_string();
     assert!(warnings.contains("(2005,100E)"), "{listed}");
 
-    let (file, summary, _) = saved(&dir, SCALE);
+    let (file, summary, said) = saved(&dir, SCALE);
     assert_eq!(summary["values"], "philips");
+    // What was true of the others is not said of these.
+    assert!(said.contains("floating point") && !said.contains("second scale"));
+    assert!(!said.contains("do not compare"), "{said}");
     let values = file.values();
     for (slice, at) in [(0, 0), (1, 7), (2, 23)] {
         let expected = (stored(slice, at) - 50.0) / f64::from(scales[slice]);
