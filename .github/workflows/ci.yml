@@ -21,7 +21,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - run: cargo +stable test --locked
+      # Some tests print lines of hundreds of KB, and `gh run view --log` leaves out
+      # all that comes after one of 64: also what failed. `bash` here fails if any
+      # part of a pipe does. All the tests run, though one fails.
+      - name: Test
+        shell: bash
+        env:
+          RUST_BACKTRACE: 1
+        run: cargo +stable test --locked --no-fail-fast 2>&1 | LC_ALL=C cut -b 1-4000
       - run: cargo +stable build --locked --release
       - uses: actions/upload-artifact@v4
         with:

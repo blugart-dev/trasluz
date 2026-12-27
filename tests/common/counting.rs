@@ -2,8 +2,10 @@
 //! that includes this file has its allocator replaced.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// Counts the bytes in use, and the most there were at once.
 struct Counting;
@@ -62,12 +64,62 @@ pub fn asked_for<T>(work: impl FnOnce() -> T) -> (usize, T) {
     (EVER.load(Ordering::Relaxed) - before, result)
 }
 
+/// To the log of the CI, past what keeps the output of a test until it ends: if
+/// the program is killed, the last line says where it was.
+fn report(line: std::fmt::Arguments<'_>) {
+    if std::env::var_os("CI").is_some() {
+        let thread = std::thread::current();
+        let test = thread.name().unwrap_or("?");
+        // In one go, not to be mixed with others.
+        let line = format!("[memory] {test}: {line}\n");
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    }
+}
+
+/// Says how a piece of work ended, also if it panicked.
+struct Watch<'a> {
+    what: &'a str,
+    limit: usize,
+    before: usize,
+    start: Instant,
+}
+
+impl Watch<'_> {
+    fn most(&self) -> usize {
+        MOST.load(Ordering::Relaxed).saturating_sub(self.before)
+    }
+}
+
+impl Drop for Watch<'_> {
+    fn drop(&mut self) {
+        let end = match std::thread::panicking() {
+            true => "PANICKED",
+            false => "done",
+        };
+        report(format_args!(
+            "{}, {end}: {:.1} MB of {} MB, {:.1} s",
+            self.what,
+            self.most() as f64 / MB as f64,
+            self.limit / MB,
+            self.start.elapsed().as_secs_f64()
+        ));
+    }
+}
+
 #[track_caller]
 pub fn within<T>(limit: usize, what: &str, work: impl FnOnce() -> T) -> T {
+    report(format_args!("{what}, begins"));
     let before = NOW.load(Ordering::Relaxed);
     MOST.store(before, Ordering::Relaxed);
+    let watch = Watch {
+        what,
+        limit,
+        before,
+        start: Instant::now(),
+    };
     let result = work();
-    let most = MOST.load(Ordering::Relaxed) - before;
+    let most = watch.most();
+    drop(watch);
     assert!(
         most <= limit,
         "{what}: {} MB, over {} MB",
