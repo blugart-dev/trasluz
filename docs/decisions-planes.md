@@ -50,6 +50,9 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
   fingers.
 - The window and the tool are one for the three, as they are one series. Zoom is of each
   one.
+- The slices have the large place and a button gives it to another plane (`enlarge` in
+  `viewer.js`, and the grid of `viewer.css`): a body from head to feet in half the height
+  of the window is two hundred pixels wide.
 - Not done: planes at any angle, curved ones, and thick ones.
 
 ## A PET over a CT
@@ -115,9 +118,24 @@ The rest of the decisions of the viewer are in [decisions.md](decisions.md#viewe
   right, as each one has its matrix. To do the same would be one more place to go wrong,
   and the index of a voxel would not be that of `probe`.
 - The matrix has the real step from one slice to the next, from the first to the last one.
-  With a tilted scanner it leans, and the voxels stay as they are: to straighten them would
-  be to make values up. The quaternion is only written if the three axes are at right
-  angles, as what it says would be another place.
+  The quaternion is only written if the three axes are at right angles, as what it says
+  would be another place.
+- **A tilted scanner is a question and not a default** (`Unfit::Tilted`). A matrix that
+  leans is right by the standard, and ITK refuses to read it: "ITK only supports
+  orthonormal direction cosines". To straighten the slices makes values up. Neither is
+  done in silence: `--tilt matrix` or `--tilt resample`, and the JSON says which.
+  - `resample` (`nifti/upright.rs`) moves each slice only within its plane, with the two
+    or four neighbours of the same slice. Between slices nothing is interpolated. Out of
+    what was acquired there is the lowest value of the series, never a zero, which in a CT
+    is water. A stack that would need over 16 times its pixels is refused.
+  - A drift of less than what the decimals of the file can tell is not a tilt.
+- **The two scales of Philips** (`volume/philips.rs`). The standard one is the rule: it is
+  what other programs show, and what the rest of the program says. The private one is
+  offered and never supposed, as which one is wanted depends on what for; and only if both
+  have the zero at the same stored value, give or take half of one, in every slice. It is
+  read in each frame of an Enhanced file too. Each slice has its own scale: dcm2niix
+  takes that of one for all of them, and in a public series with several it gives other
+  numbers.
 - The quaternion has three of its four numbers, with 7 digits. In half a turn, which is the
   usual way of lying in a scanner seen from NIfTI, the other one comes out as up to 0.0005
   and not 0: up to some 0.1 mm at the far end of a body. That is of the format. The matrix

@@ -124,7 +124,8 @@ medical device, and the images it shows are not enough for a diagnosis.**
   ultrasound, angiography and others; in CT, MR, PET and nuclear medicine, only if
   it has a speed.
 - PET with 10 slices or more, taken across the body, has a view of all of them at
-  once, from the front and from the side: the highest value along each line. It
+  once, from the front and from the side: the highest value along each line. A click on
+  it goes to the slice at that height. It
   cannot be measured, as things at different depths are together.
 - Above the image, the description of the series and the date of the study, as the
   files say them. **People write names there at times**: they are only in this page,
@@ -143,8 +144,9 @@ medical device, and the images it shows are not enough for a diagnosis.**
   series or to the injection, with one dose, its hour, its half-life and the weight,
   and times that fit together. In the counts of Philips (`CNTS`), only if its private
   scale to SUV and the one worked out from the dose agree within 2 %. If not, it is
-  not shown, and the page says so. It is as right as the dose, the hours and the
-  weight that somebody typed.
+  not shown, and the page says why: which datum is missing, or which ones do not fit, by
+  their names in the standard (`PatientWeight`, `DecayFactor`…) and with their values. It
+  is as right as the dose, the hours and the weight that somebody typed.
 - Zoom: the `+` and `−` buttons or keys, the wheel with Ctrl (or ⌘), two fingers,
   or a double click; `0` or its button shows the whole image again. A large
   image is moved by dragging it or with Shift and the arrow keys; while measuring,
@@ -157,8 +159,9 @@ medical device, and the images it shows are not enough for a diagnosis.**
   mammograms, angiography, scout views, derived images or slices
   that do not fit together: their scale is missing, or is not the one inside
   the body. Nor for an ultrasound that was made smaller after it was calibrated,
-  if it can be told: its parts go out of the image. While measuring, dragging
-  never changes the image.
+  if it can be told: its parts go out of the image. A measurement begins and ends in one
+  part: beyond it, or through another one, the line has no number, the page says why, and
+  nothing stays. While measuring, dragging never changes the image.
 - Distances, and angles between two lines, of which both values are given (35° and
   145°). They are approximate, the same at any zoom, and written next to the line.
 - Areas: an ellipse or a rectangle has the mean, the deviation (of all its pixels, not
@@ -183,9 +186,17 @@ medical device, and the images it shows are not enough for a diagnosis.**
   the slice. That point means nothing in the body: it is of use to compare slices of
   the same study.
 - Two series side by side, or one above the other on a narrow screen, with **Compare two
-  series**. Each one has its brightness, its zoom, its measurements, and whose it is and
+  series**. Each one has its measurements, its window written on it, and whose it is and
   from when next to it. The tools and the keys are those of the one with a border: the
   last that was touched.
+  - **A millimetre is as long in both**, or a lesion would look larger only because the
+    scanner took a smaller field. They are enlarged together, around the same point of the
+    body if both are told from one, and if not by as many millimetres each. With the
+    button **Same scale** each one goes alone, and the page says all the time how much
+    larger one is. It cannot be if one of them cannot be measured, and it says so.
+  - **Same window** puts the width and the level of one in the other, and keeps them so. It
+    is off to begin with, and is only there if both have the same unit (HU, SUV, Bq/ml) or
+    are the same series. If not, the page says that their greys cannot be compared.
   - **Two different people are not shown side by side**, nor a series that mixes several,
     nor two that could not be compared. If it is not certain that both are of the same
     person, the page says so all the time. It only knows what the files say.
@@ -202,7 +213,8 @@ medical device, and the images it shows are not enough for a diagnosis.**
 - **Three planes** of one series, for the slices of CT, MR, PET and nuclear medicine: its
   slices and two cuts across them, axial, coronal and sagittal. Clicking or dragging on
   any of them takes the cross to a point, and the other two go there. Window, value under
-  the pointer, measurements and areas work in all of them.
+  the pointer, measurements and areas work in all of them. The slices have the large
+  place, and a button gives it to the plane in use.
   - Nothing is made up between two slices: each row of a cut is a slice of the files, and
     the distance between them is always written on it. A detail or a measurement across
     the slices is no finer than that.
@@ -274,7 +286,7 @@ trasluz series <dir>
 trasluz slice <dir> --series UID --plane axial|coronal|sagittal --index N --window C,W --out f.png
 trasluz mip <dir> --series UID --plane P --window C,W --out f.png
 trasluz probe <dir> --series UID --voxel x,y,z
-trasluz nifti <dir> --series UID --out f.nii
+trasluz nifti <dir> --series UID --out f.nii [--tilt resample|matrix] [--scale philips]
 trasluz tags <file> [--show-free-text]
 trasluz <folder, disc or ZIP>
 trasluz doctor <folder, disc or ZIP> [--out report.html] [--json-out report.json] [--show-free-text]
@@ -298,8 +310,9 @@ and replace a file that is there.
 | `3` | `doctor`: `unusable` |
 | `4` | `doctor`: `unchecked` |
 | `5` | `doctor`: `no_studies`; `series`: no series can be listed |
+| `6` | `doctor`: `ok` or `notice`, but some series has slices that do not make a whole volume |
 
-With several copies it is the worst one (see `doctor`). With 2 to 5 the JSON and the
+With several copies it is the worst one (see `doctor`). With 2 to 6 the JSON and the
 report are written as always. Dropping a copy on the
 program ends with 0 whatever it has: it is for people.
 
@@ -363,7 +376,8 @@ Writes compact JSON (one line, trailing newline):
   some slices, has a warning: its values may not be Hounsfield units. Invalid or conflicting
   spacing hints are ignored with a warning. A series tilted more than 0.5
   degrees from patient axes gets a tilt warning; a linear in-plane shear
-  (gantry tilt) gets a signed tilt/shear warning.
+  (gantry tilt) gets a signed tilt/shear warning. So does an MR of Philips whose private
+  scale gives other values than the one of the standard (see `nifti`).
 - A nonexistent/non-directory `<dir>` is an error. An empty or all-unusable
   readable directory gives `"series":[]`, appropriate `skipped` and exit code 5.
 - The UIDs are the real ones. `doctor` replaces them, as they may hold a number of
@@ -434,7 +448,8 @@ Writes JSON `{"value":115.0,"patient_mm":[10.5,20.75,7.0]}`.
 
 Saves a grayscale series as one NIfTI-1 file (`.nii`, without compression) for the
 programs of neuroimaging, and writes to stdout what it has: `size`, `spacing_mm`,
-`datatype`, `scl_slope`, `scl_inter`, `affine`, `straight` and `largest_error_mm`.
+`datatype`, `scl_slope`, `scl_inter`, `values`, `affine`, `straight`, `gantry_tilt_deg` if
+it was tilted, `resampled`, `fill_value` if it was, `largest_error_mm` and `warnings`.
 
 - **Place.** The voxels are in the order of `probe` (column, row, slice) and `affine`
   takes them to millimetres towards the right, the front and the head, as NIfTI wants.
@@ -442,9 +457,22 @@ programs of neuroimaging, and writes to stdout what it has: `size`, `spacing_mm`
 - **Values.** The stored ones, with the `RescaleSlope` and `RescaleIntercept` of the
   files as the scale. If each slice has its own, as in many PET, they are worked out as
   `float32`. So a CT is in HU and a PET in Bq/ml or counts, not in SUV.
-- With a tilted scanner the matrix (`sform`) leans as the slices do, and there is no
-  quaternion (`qform_code` 0), which cannot say it: `"straight":false`. **Programs that
-  only take right angles would refuse it or, worse, straighten it.**
+- **An MR of Philips has two scales.** The one of the standard, `RescaleSlope` and
+  `RescaleIntercept`, gives the values of the console, and is the one used here and in the
+  rest of the program. The private one, `(2005,100E)` and `(2005,100D)`, gives those that
+  the maker calls floating point: (stored value − `(2005,100D)`) / `(2005,100E)`. If they
+  differ a warning says so. `--scale philips` saves the second ones, with `"values":"philips"`,
+  and is refused if some slice does not have them or its two scales do not agree on
+  where zero is. Each slice goes with its own scale.
+- **With a tilted scanner it is refused** until it is said what to do, as no file of this
+  kind has the slices as they were and opens everywhere:
+  - `--tilt resample` moves each slice within its plane until they are one on top of
+    another. Its values are interpolated between neighbours of the same slice, as
+    `float32`, the image grows to hold them all, and where nothing was acquired there is
+    `fill_value`, which is the lowest one.
+  - `--tilt matrix` leaves the voxels as they were and only the matrix (`sform`) leans.
+    There is no quaternion (`qform_code` 0), which cannot say it: `"straight":false`.
+    **ITK does not open it**, nor do the programs that read with it; others may show it leaning.
 - NIfTI has one distance for all slices. If one is missing, or is more than 5 % of a step
   from its place, the series is refused: nothing is made up to fill it.
   `largest_error_mm` is how far the worst one is from where the matrix puts it.
@@ -514,8 +542,10 @@ trasluz doctor D:\ copies/a copies/b.zip --csv checks.csv --json-out checks.json
   `verdict`, `exit_code`, `studies`, `series`, `usable_series`, `images`,
   `open_images`, `defects`, `notices` (findings of each kind, wherever they are) and
   `error`. It is UTF-8, with commas, as RFC 4180 says.
-- The exit code is that of the worst copy. From better to worse: `0`, `2`, `4`, `5`,
-  `3` and `1`. One that cannot be checked does not stop the others.
+- The exit code is that of the worst copy. From worse to better: `3`, `1`, `2`, `5`,
+  `4`, `6` and `0`. So a `1` says that some path could not be checked and that none of
+  the others is unusable. At the end stderr has how many there are of each. One that
+  cannot be checked does not stop the others.
 - There is no page of each one: `--out` is for one copy.
 
 Every finding has a severity, and the verdict (`verdict_code`) follows from the
@@ -529,8 +559,8 @@ worst one:
 
 | `verdict_code` | Exit code | |
 | --- | --- | --- |
-| `ok` | 0 | no problems found in what can be checked |
-| `notice` | 0 | usable, with notices only |
+| `ok` | 0 or 6 | no problems found in what can be checked |
+| `notice` | 0 or 6 | usable, with notices only |
 | `problem` | 2 | usable, with defects |
 | `unusable` | 3 | nothing opens, or all that opens is blank, because the copy is bad |
 | `unchecked` | 4 | nothing opens, but the reason may be Trasluz and not the copy; or there are only segmentations, doses, plans or reports, which it does not check |
@@ -547,6 +577,14 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
 - `role_code` says what each series is for: `primary_volume`, `localizer`,
   `derived`, `single_image`, `color`, `separate_images`, `unordered`, `blank`
   (its images open and have nothing in them) or `unusable` (they do not open).
+- `volume_code` says whether its slices make a volume, which is what `series` and `nifti`
+  want: `complete`; `incomplete` (some slice is missing, does not open or lost a part);
+  `nonstandard` (they do here, but break the standard, and the other commands refuse
+  them); `failed` (they are slices and do not make one); or `not_expected` (images that
+  are none by their nature, as those of an ultrasound). **`usable` is another thing**: that
+  they can be looked at. With `incomplete`, `nonstandard` or `failed` in some series the
+  exit code is 6, if the verdict would give 0. `summary.series_without_volume_count` has
+  how many there are.
 - `request_text`, the message to ask for another copy, is empty unless there is
   a defect. It has blanks for the name and date, and no patient data.
 - A file that says it is an image and has neither pixels nor anything that describes
@@ -964,8 +1002,8 @@ See the performance and resource-bounds decisions in `docs/decisions.md`.
 - **Viewer:** three planes along the slices and straight across them, not at any angle,
   nor curved, nor thick. A PET goes over a CT only where the scanner says, and is never
   moved by hand nor by content. Two series side by side are never aligned by their
-  content, so those of two dates are only paired by hand; brightness and zoom are of each
-  one. Measurements cannot be moved, and are lost when the tab is closed, except in the
+  content, so those of two dates are only paired by hand, and nobody turns one to
+  fit the other. Measurements cannot be moved, and are lost when the tab is closed, except in the
   pictures that were saved; those are of one image each. Areas are of one slice, not of a
   volume. SUV by body weight only. An ultrasound made smaller whose calibrated parts still
   fit in the image cannot be told from a good one.

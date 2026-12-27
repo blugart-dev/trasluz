@@ -30,6 +30,7 @@ into focused modules.
   - `palette.rs` reads the colours of images that store them in a table.
   - `details.rs` reads what is only needed to put a value next to a pixel or to
     tell copies apart: dates, units, the dose of a PET, the regions of an ultrasound.
+  - `philips.rs` reads the private scale of an MR of Philips.
   - `metadata.rs` resolves frame metadata, non-image checks, warnings, and
     pixel digests.
   - `validate.rs` validates image fields, pixel layouts, geometry requirements,
@@ -86,6 +87,8 @@ into focused modules.
   be split, including temporal ordering.
 - `src/volume/copies.rs` finds the same image in several files, also when one is
   compressed or has its positions rounded.
+- `src/volume/philips.rs` says if that scale gives other values than the one of the
+  standard, and whether it can be trusted.
 - `src/volume/color.rs` groups and orders color images, with or without a
   position in the body.
 - `src/volume/assemble.rs` validates a group, builds a `Volume`, enforces the
@@ -112,7 +115,8 @@ into focused modules.
   and samples displayed values for automatic windowing.
 - `src/render/png.rs` encodes deterministic 8-bit grayscale or RGB PNG bytes.
 - `src/nifti.rs` writes a volume as a NIfTI-1 file: its matrix, its quaternion and its
-  values.
+  values. `src/nifti/place.rs` works out where its voxels are, and `src/nifti/upright.rs`
+  moves the slices of a tilted scanner if it is asked for.
 
 ### CLI and MCP
 
@@ -171,12 +175,13 @@ into focused modules.
   `overall.rs` makes the two pictures of a whole PET, `solid.rs` has whole series in
   memory, `cuts.rs` cuts them across their slices and `fusion.rs` finds a PET at the
   pixels of an image of another series, and
-  `page.rs` writes the page, `parts.rs` what it has for one image, and `choices.rs` its
-  list of series. The second image and the third one have the same parts with `-b` and
+  `page.rs` writes the page, `parts.rs` what it has for one image, `choices.rs` its
+  list of series, and `uptake.rs` why a PET has no SUV. The second image and the third one have the same parts with `-b` and
   `-c` at the end of their names, and `parts.rs` makes the style be for all. The scripts and
   `viewer.css` are inside the program. `viewer.js` is the page, `panel.js` one image
   with its series, zoom and pointer, and `loader.js` gets the images. With two,
-  `link.js` says if they may be together and how they move, and `planes.js` has where
+  `link.js` says if they may be together and how they move, `match.js` gives them one
+  scale and, if it is wanted, one window, and `planes.js` has where
   the images are (`p/<series>`, from `places.rs`) and its mathematics. With a series in
   three planes, `cross.js` takes the images to one point. `fusion.js` gives its colour to
   a PET over an image, and `saver.js` saves what is seen as a PNG. Of a panel are
@@ -204,6 +209,7 @@ into focused modules.
 - `src/i18n.rs` defines `Language`: the one of the system, plurals, numbers and
   lists.
 - `src/i18n/catalog.rs` says which texts there are, as structs without defaults.
+  `catalog/viewer.rs` has those of the viewer.
   `en.rs`, `es.rs`, `fr.rs`, `de.rs`, `pt.rs` and `it.rs` each fill them in one
   `static`, so a missing text does not compile.
 - `src/i18n/os.rs` asks Windows, the environment or macOS for the languages of

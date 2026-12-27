@@ -3,11 +3,17 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## Unreleased
+## 0.1.0-beta.4
 
 - The exit code of `doctor` says its verdict: 0 for `ok` and `notice`, 2 `problem`, 3
   `unusable`, 4 `unchecked`, 5 `no_studies`; 1 is for what could not be done. **It was
   always 0 before**: scripts that took any other code for a failure have to change.
+- When the verdict is `ok` or `notice` and some series has slices that do not make a whole
+  volume, that code is 6. `series` and `nifti` do not take them, and it was 0. Each series
+  of the JSON says it in `volume_code`: `complete`, `incomplete`, `nonstandard`, `failed`
+  or `not_expected`. The verdict, which is for people, is the same.
+- `doctor` says why some images do not go together, and that a `RescaleSlope` of 0 makes
+  all the values of an image one.
 - `series`, `slice`, `mip` and `probe` look in the folders inside, as `doctor` and the
   viewer do, and take a series in several folders as one. `series` exits with 5 if
   there is none to list. Given a ZIP, they say what to do with it.
@@ -26,7 +32,9 @@ with `0.`, anything may change from one to the next.
   `doctor --json` without a file writes the JSON to stdout and saves no report.
 - `doctor` takes several copies: a line of JSON for each one, with its number and
   without its path, and with `--csv` a table with path, verdict and counts. The exit
-  code is that of the worst.
+  code is that of the worst, and an unusable study is worse than a path that is not
+  there: from worse to better, 3, 1, 2, 5, 4, 6 and 0. At the end the console says how
+  many there are of each.
 - `series` gives each series the `series_id` that `doctor` gives it, as the UIDs of the
   report are others on purpose.
 - A copy with only segmentations, doses, plans or reports is `unchecked`, not
@@ -42,7 +50,10 @@ with `0.`, anything may change from one to the next.
 - PET opens from 0 to 7 SUV if its files leave no doubt of how to compute it, and if
   not with a like window. Before, some opened with the liver all white. Those of
   Philips in counts have SUV if its two private scales and the dose agree.
-- An ultrasound can be measured where it says its scale.
+- A PET without SUV says which datum is missing, or which ones do not fit, by its name in
+  the standard and with its values.
+- An ultrasound can be measured where it says its scale. If the hand leaves it, the line
+  has no number and the page says why.
 - The viewer keeps several measurements in each image, with a list to delete them, until
   its tab is closed. Besides distances, there are angles, and areas (ellipse and
   rectangle) with mean, deviation, minimum, maximum, size and number of pixels, in HU
@@ -54,10 +65,15 @@ with `0.`, anything may change from one to the next.
   says which of the two it is, and never aligns them by itself. A line shows where the
   slice of one goes through the other. Two different people are not shown side by side,
   and when that is not certain the page says so.
+- Side by side, a millimetre is as long in both images, and they are enlarged together. A
+  button lets each one be alone, and then the page says how much larger one is. Another
+  one puts the same width and level in both, if their values are in the same unit.
 - While measuring, dragging no longer changes the image, also if it cannot be measured.
 - Three planes in the viewer: the slices of a series and two cuts across them, with a cross
   that is the same point in the three. Every value is one of the files, nothing is made up
-  between slices, and where one is missing there are stripes.
+  between slices, and where one is missing there are stripes. Any of the three can have
+  the large place.
+- A click on the view of a whole PET goes to the slice at that height.
 - A PET in colour over a CT or an MR, also in the three planes, only where the scanner
   says that both are in the same place. It is never moved to fit, and the page says that
   breathing does move the body. Under the pointer there are the two values of the files.
@@ -69,6 +85,11 @@ with `0.`, anything may change from one to the next.
 - `trasluz nifti` saves a series as a NIfTI-1 file, with the values of the files and the
   place of each voxel in the patient. It refuses one with missing slices, as that file could
   not tell it.
+- It refuses the slices of a tilted scanner too, until somebody says what to do with them:
+  `--tilt resample` moves each one within its plane, with its values interpolated, and
+  `--tilt matrix` leaves the voxels as they are, in a file that ITK does not open.
+- An MR of Philips has two scales, and the values are those of the standard one. A warning
+  says that there is another, and `nifti --scale philips` saves that one.
 - `trasluz tags` lists the elements of a DICOM file. What may say who the patient is, or is
   not known, is covered unless asked for with `--show-free-text`.
 

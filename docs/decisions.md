@@ -472,6 +472,12 @@ by topic rather than by chronology.
   `unusable`, 4 `unchecked`, 5 `no_studies`): who runs it from a script reads that
   first, and a zero for a bad copy is taken for a good one. A notice is not a
   failure. 1 is only for what could not be done, so that they are not confused.
+  - 6 is for a copy that is well and has slices that do not make a whole volume
+    (`volume_code`, and `is_missed` says which ones). A person can look at them, and so
+    the verdict is `ok` or `notice`; a script that goes on with `nifti` would have
+    stopped there, after a zero. It goes after the verdict: a worse one is not hidden.
+  - An ultrasound, a radiograph or the images to plan a scan are no volume by their
+    nature, and do not count. If any of them did, nobody would look at the code.
   Started by hand it is always 0. `cli::run_for_code` gives it to other programs;
   `cli::run` keeps its signature.
 - Volume assembly enforces the configured total decode/volume memory budget so
@@ -736,8 +742,10 @@ by topic rather than by chronology.
     go further: a folder may be called as a person. `copy` joins them.
   - No previews, and no page of each one: `--out` is refused.
   - One that cannot be checked does not stop the others.
-  - The exit code is the worst, from better to worse: 0, 2, 4, 5, 3 and 1. That a
-    copy could not be checked is the worst, as nothing is known of it.
+  - The exit code is the worst, from worse to better: 3, 1, 2, 5, 4, 6 and 0. An unusable
+    study is above all: a path with a typing mistake in the same command hid it, and it
+    is what this is run for. What each copy had is in the JSON and in the table, and the
+    count of each kind at the end, in the console.
   - The table is RFC 4180 in UTF-8. A relative path that begins with `=`, `+`, `-` or
     `@` is written with `./`: it is the same place, and not a formula. After each
     semicolon or tab of a path, by which many spreadsheets split a table, there is a
@@ -817,7 +825,9 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
   It does not turn: that would need all of it, or many more pictures. Not in a CT,
   where the bones and the table hide the rest, nor in slices that lean. White is
   the value of the hundredth part that shines the most, as the bladder would leave
-  all the rest dark. The text next to it says that healthy organs shine.
+  all the rest dark. The text next to it says that healthy organs shine. A click goes to
+  the slice of that row, which the page has for each one; in which of its points what
+  shines is cannot be told from one view, and it does not say it.
 - What is measured is written on the image, next to the line: who measures looks
   there. It goes above the line, or where it fits whole, off it and off the other
   readings, and further from a finger, which would cover it. How to measure is said
@@ -867,6 +877,20 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
     it would move a lot for nothing. It has another colour than what is measured, and
     dashes.
   - If the answer with the places does not come, each one moves alone.
+  - A millimetre is as long in both (`match.js`), and it is so from the beginning: each one
+    as large as it fitted made a lesion larger by the field of the scanner, with nothing
+    to see it by. The scale is the one with which both fit whole, so the smaller field
+    leaves black around. Zoom is then one for the two; if not, the first turn of the
+    wheel would undo it.
+  - Enlarged, they have the same point of the body in the middle if the scanner tells both
+    from one. If not, one moves as many millimetres as the other, from where each was:
+    who puts them one next to the other by hand keeps it. Slices in other directions only
+    share the size.
+  - What cannot be measured has no known size: it is said, and each one fits alone. Without
+    the same scale, the page has how much larger one is, in the colour of a warning.
+  - The same window is not the default, as each series has its own, and it is not offered
+    between two units: 0 to 7 SUV next to 0 to 26,000 Bq/ml says nothing by eye. Values
+    without unit, as those of an MR, are only comparable with those of the same series.
   - One series may be on both sides: two windows of the same slice are of use.
   - Images are still read one at a time. With 512 x 512 slices the two take 5 ms, and
     4 ms if they are asked for at once. What was slow is two series in one file each,
@@ -931,7 +955,9 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
   `PixelSpacing` in a radiograph may be that of the detector, larger than
   the body by an unknown amount. When in doubt, it cannot be measured.
 - An ultrasound is measured in its regions (`0018,6011`) of tissue whose two axes are
-  in centimetres. A line stays in the region where it began. Where two overlap with
+  in centimetres. A line has to stay in the region where it began: beyond it, there is no
+  number. It used to stop at the edge, and gave that of a line that nobody drew, with
+  an end that depended on how fast the hand went. Where two overlap with
   different scales, it cannot be known which one is seen, and there is none. If a
   region goes out of the image, none is used: a public file of 320 x 240 has one that
   ends at 595, as it was made smaller and its calibration was not. It would measure
@@ -969,6 +995,10 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
     trusted alone. `DecayFactor` is not looked at there: in the public study it is 1
     in every slice, which its own hours deny, and the scales are not made with it.
     In that study both ways are at most 0.52 % apart.
+  - **Without it, the page says which datum it is** (`NoUptake`, `viewer/uptake.rs`): the
+    first one that stops the sum, in words and by its keyword, with the values that do
+    not fit. That "some datum" was not right could not be put right by anybody. Only
+    numbers, hours and short codes of the file go in it.
 - PET opens from 0 to 7 SUV, a usual window, where the liver is grey and a lesion
   that shines is not lost in white. Without SUV, white is 7 times the mean of the
   body, which is about 1 by definition, but not over the thousandth part that shines
