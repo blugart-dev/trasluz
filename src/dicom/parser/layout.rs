@@ -30,7 +30,8 @@ pub(crate) fn stored_pixels(data: &[u8]) -> Option<StoredPixels> {
     if part10_syntax(data).ok()?.0.is_deflated() {
         return None;
     }
-    let parsed = parse_part10_fields(data, configured_decode_memory_budget().ok()?).ok()?;
+    let budget = configured_decode_memory_budget().ok()?;
+    let parsed = parse_part10_fields(data, budget, true).ok()?;
     let fields = &parsed.fields;
     let frames = fields.number_of_frames.unwrap_or(1).max(1);
     match (parsed.transfer_syntax, fields.pixel_data.as_ref()?) {

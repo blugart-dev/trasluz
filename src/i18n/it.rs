@@ -252,6 +252,7 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} immagini non seguono la norma DICOM ({what}); qui si aprono, ma altri programmi possono rifiutarle."
         ),
         no_file_header: "senza l'intestazione del file",
+        implicit_unsaid: "con i dati scritti in modo diverso da come dice l'intestazione",
         no_modality: "senza il tipo di esame",
         no_series: "senza indicare la serie",
         wrong_high_bit: "con i bit descritti male",

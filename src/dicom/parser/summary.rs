@@ -2,6 +2,7 @@ use super::charset::CharacterSet;
 use super::metadata::{INDEX_SOP_CLASS, is_known_non_image_sop_class};
 use super::primitives::*;
 use super::reduce::{Keep, readable_part};
+use super::repair::is_implicit_unsaid;
 use super::sequences::skip_value_after_header;
 use super::tags::*;
 use super::types::TransferSyntax;
@@ -179,7 +180,8 @@ pub(crate) fn scan_dicom_summary(data: &[u8]) -> Option<DicomSummary> {
         .as_deref()
         .and_then(|uid| TransferSyntax::from_uid(uid).ok())
         .unwrap_or(TransferSyntax::ExplicitVrLittleEndian);
-    let implicit = syntax == TransferSyntax::ImplicitVrLittleEndian;
+    let implicit = syntax == TransferSyntax::ImplicitVrLittleEndian
+        || is_implicit_unsaid(syntax, &data[pos..]);
     let order = syntax.byte_order();
     let mut summary = DicomSummary {
         transfer_syntax_uid: ts_uid,

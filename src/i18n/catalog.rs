@@ -294,6 +294,7 @@ pub(crate) struct Findings {
 
     pub(crate) nonstandard: Plural<With2>,
     pub(crate) no_file_header: Text,
+    pub(crate) implicit_unsaid: Text,
     pub(crate) no_modality: Text,
     pub(crate) no_series: Text,
     pub(crate) wrong_high_bit: Text,

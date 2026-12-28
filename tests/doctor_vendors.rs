@@ -195,6 +195,42 @@ fn a_flat_image_is_left_out_of_the_series_without_an_error_of_parsing() {
     }
 }
 
+/// Some programs compress the pixels, say so in the header, and leave the rest
+/// written without the kind of each value, which the standard does not allow.
+#[test]
+fn a_data_set_written_in_another_way_than_it_says_is_not_corrupt() {
+    let mut spec = ct_slice(0, 1);
+    spec.syntax = TestSyntax::Implicit;
+    spec.extra_elements = vec![implicit_elem((0x0020, 0x000D), STUDY.as_bytes())];
+    let implicit = |tag: Tag| [&tag_bytes(tag)[..], &[0xFF; 4]].concat();
+    let compressed = encapsulated_pixel_data(&[], &[rle_frame_for_spec(&spec, 0)]);
+    // With a kind, the header of an element takes 4 bytes more.
+    let pixels = [implicit(TAG_PIXEL_DATA), compressed[12..].to_vec()].concat();
+    let rle = [metadata_dataset_bytes(&spec), pixels].concat();
+    for (syntax, data_set) in [
+        (TestSyntax::Rle, rle),
+        (TestSyntax::Explicit, image_dataset_bytes(&spec)),
+    ] {
+        let header = file_meta(syntax.transfer_syntax_uid());
+        // As in any real file, the first element is of group 0008.
+        let first = implicit_elem((0x0008, 0x0008), b"ORIGINAL\\PRIMARY");
+        let bytes = [header, first, data_set].concat();
+        let dir = TempDir::new("vendors-implicit");
+        dir.write("IM0", &bytes);
+        let json = doctor(dir.path());
+        assert_eq!(problems(&json), ["notice nonstandard_files"]);
+        assert_eq!(json["summary"]["open_image_count"], 1);
+        let series = &json["studies"][0]["series"][0];
+        assert!(series["thumbnail_data_uri"].is_string());
+        // The rest of the program refuses it, as before.
+        let listed = series_json(dir.path());
+        assert_eq!(listed["series"], serde_json::json!([]));
+        // With a part of it lost, it is damaged as any other.
+        dir.write("IM0", &bytes[..bytes.len() - 100]);
+        assert_eq!(problems(&doctor(dir.path())), ["defect corrupt_files"]);
+    }
+}
+
 /// Where other images differ, those that are equal are of other moments too.
 #[test]
 fn equal_slices_of_two_moments_stay_in_both() {

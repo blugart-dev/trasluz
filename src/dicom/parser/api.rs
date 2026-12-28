@@ -17,7 +17,7 @@ use super::primitives::{
     parse_transfer_syntax_uid, read_bytes, read_header,
 };
 use super::reduce::{Deflated, Keep, deflated_elements, readable_part};
-use super::repair::repair;
+use super::repair::{is_implicit_unsaid, repair};
 use super::sequences::{checked_item_len, skip_sequence};
 use super::tags::{
     BYTES_PER_COMPACT_SAMPLE, BYTES_PER_PUBLIC_SAMPLE, ByteOrder, LONGEST_NAME, TAG_PIXEL_DATA,
@@ -77,16 +77,19 @@ pub(super) fn data_set_of(
     Ok((syntax, Cow::Owned(elements), 0))
 }
 
+/// `lenient` if it may be written in another way than its header says.
 pub(super) fn parse_part10_fields(
     data: &[u8],
     memory_budget_bytes: usize,
+    lenient: bool,
 ) -> Result<ParsedPart10<'_>, Error> {
     let (transfer_syntax, start) = part10_syntax(data)?;
     let (fields, source, permit) = if transfer_syntax.is_deflated() {
         let (fields, rest) = Deflated::open(&data[start..], memory_budget_bytes)?;
         (fields, Source::Deflated(Box::new(rest)), None)
     } else {
-        let implicit = transfer_syntax == TransferSyntax::ImplicitVrLittleEndian;
+        let implicit = transfer_syntax == TransferSyntax::ImplicitVrLittleEndian
+            || lenient && is_implicit_unsaid(transfer_syntax, &data[start..]);
         let order = transfer_syntax.byte_order();
         let permit = wait_for_room(data, start, implicit, order, memory_budget_bytes)?;
         let fields = parse_dataset(data, start, implicit, order)?;
@@ -148,7 +151,7 @@ pub fn parse_dicom_with_memory_limit(
     data: &[u8],
     memory_budget_bytes: usize,
 ) -> Result<DicomImage, Error> {
-    let parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    let parsed = parse_part10_fields(data, memory_budget_bytes, false)?;
     let mut validated = validate_image_fields(
         parsed.transfer_syntax,
         parsed.fields,
@@ -222,7 +225,7 @@ pub(crate) fn read_frames(
     mut emit: impl FnMut(&DicomImage, usize, Result<Vec<u16>, Error>) -> Result<(), Error>,
 ) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
-    let mut parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    let mut parsed = parse_part10_fields(data, memory_budget_bytes, reading.lenient)?;
     if reading.lenient {
         repair(&mut parsed.fields, parsed.transfer_syntax);
     }
@@ -329,7 +332,7 @@ fn decode_stored_frames(
 /// decoding pixel samples. The returned image has an empty `frames` vector.
 pub(crate) fn parse_dicom_metadata(data: &[u8]) -> Result<DicomImage, Error> {
     let memory_budget_bytes = configured_decode_memory_budget()?;
-    let parsed = parse_part10_fields(data, memory_budget_bytes)?;
+    let parsed = parse_part10_fields(data, memory_budget_bytes, false)?;
     let mut validated = validate_image_fields(
         parsed.transfer_syntax,
         parsed.fields,

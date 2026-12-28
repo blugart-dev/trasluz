@@ -1,7 +1,7 @@
 //! Files that a ZIP makes much smaller: a copy without what the parser does not
 //! use is judged in their place.
 
-use crate::dicom::parser::repair::headerless_syntax;
+use crate::dicom::parser::repair::{headerless_syntax, is_implicit_unsaid};
 use crate::dicom::parser::types::TransferSyntax;
 
 use super::*;
@@ -67,7 +67,8 @@ impl Reducer<'_> {
             ));
         }
         self.encoding = Encoding {
-            implicit: syntax == TransferSyntax::ImplicitVrLittleEndian,
+            implicit: syntax == TransferSyntax::ImplicitVrLittleEndian
+                || is_implicit_unsaid(syntax, self.source.ahead(8)?),
             order: syntax.byte_order(),
         };
         let data_set = self.kept.len();

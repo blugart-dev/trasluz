@@ -120,7 +120,8 @@ The rest of the decisions are in [decisions.md](decisions.md).
 - Files that bend the standard (`parser/repair.rs`). A file is not damaged
   because its writer was careless, and another copy would be the same.
   - Only the doctor forgives, and only after the strict reading failed: no
-    file header (a bare data set), no `Modality`, no `SeriesInstanceUID`,
+    file header (a bare data set), a data set with implicit VR under a transfer
+    syntax that has explicit VR, no `Modality`, no `SeriesInstanceUID`,
     `HighBit` apart from `BitsStored - 1`, `PixelSpacing` 0, less than a frame
     and 64 KiB of surplus pixel bytes. It is a notice, as other programs, and
     the rest of Trasluz, reject these files.

@@ -3,7 +3,7 @@
 //! Only for the study doctor: it must not call such a file damaged. The rest
 //! of Trasluz stays strict, as a wrong guess there would give wrong values.
 
-use super::api::parse_part10_fields;
+use super::api::{parse_part10_fields, part10_syntax};
 use super::primitives::{configured_decode_memory_budget, is_valid_vr};
 use super::tags::ByteOrder;
 use super::types::{PixelDataRaw, RawFields, TransferSyntax};
@@ -12,6 +12,8 @@ use super::types::{PixelDataRaw, RawFields, TransferSyntax};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Irregularity {
     NoFileHeader,
+    /// Without the kind of each value, although its header says it has them.
+    ImplicitUnsaid,
     NoModality,
     NoSeries,
     WrongHighBit,
@@ -95,9 +97,24 @@ pub(super) fn repair(fields: &mut RawFields, syntax: TransferSyntax) -> Vec<Irre
 /// What is wrong in a file that only opens once repaired.
 pub(crate) fn irregularities(data: &[u8]) -> Vec<Irregularity> {
     configured_decode_memory_budget()
-        .and_then(|budget| parse_part10_fields(data, budget))
-        .map(|mut parsed| repair(&mut parsed.fields, parsed.transfer_syntax))
+        .and_then(|budget| parse_part10_fields(data, budget, true))
+        .map(|mut parsed| {
+            let mut found = repair(&mut parsed.fields, parsed.transfer_syntax);
+            if part10_syntax(data).is_ok_and(|(said, at)| is_implicit_unsaid(said, &data[at..])) {
+                found.insert(0, Irregularity::ImplicitUnsaid);
+            }
+            found
+        })
         .unwrap_or_default()
+}
+
+/// Whether the data set that starts like this has implicit VR and its header
+/// `said` that it has not. The bytes of its first element tell them apart.
+pub(super) fn is_implicit_unsaid(said: TransferSyntax, start: &[u8]) -> bool {
+    said != TransferSyntax::ImplicitVrLittleEndian
+        && said.byte_order() == ByteOrder::Little
+        && !said.is_deflated()
+        && headerless_syntax(start) == Some(TransferSyntax::ImplicitVrLittleEndian)
 }
 
 /// The transfer syntax of a file that starts with the data set itself, as old

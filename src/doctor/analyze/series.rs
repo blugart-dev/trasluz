@@ -311,6 +311,7 @@ fn nonstandard_issue(lang: Language, draft: &SeriesDraft, files: &[usize]) -> Op
         .map(|kind| {
             match kind {
                 Irregularity::NoFileHeader => texts.no_file_header,
+                Irregularity::ImplicitUnsaid => texts.implicit_unsaid,
                 Irregularity::NoModality => texts.no_modality,
                 Irregularity::NoSeries => texts.no_series,
                 Irregularity::WrongHighBit => texts.wrong_high_bit,
