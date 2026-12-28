@@ -190,6 +190,8 @@ fn try_apart(mut cases: Cases, shown: &Mutex<Shown>) {
             .env(PLACE, place)
             .env("TRASLUZ_DECODE_MEMORY_MB", DECODING_MB.to_string())
             .env("TRASLUZ_NO_BROWSER", "1")
+            // What is read of its end is the last thing it said, not a trace of it.
+            .env("RUST_BACKTRACE", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(errors)
