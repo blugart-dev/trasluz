@@ -436,8 +436,9 @@ pub struct DoctorReport {
     pub patients: Vec<PatientReport>,
     pub studies: Vec<StudyReport>,
     pub issues: Vec<Issue>,
-    /// Files that do not say which study they are of, or that are not images,
-    /// and are damaged.
+    /// Damaged files that do not say which study they are of or that are not
+    /// images, and those that are not images and are, or may be, of another
+    /// patient than all the images.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub file_issues: Vec<FileIssue>,
     pub recommended_for_3d_series: Vec<String>,

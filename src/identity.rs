@@ -4,7 +4,7 @@
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
-use crate::dicom::{DicomImage, is_unknown_character};
+use crate::dicom::{DicomImage, DicomSummary, is_unknown_character};
 use crate::i18n::Language;
 
 /// Identity of one image, normalised so that spelling differences between
@@ -237,6 +237,32 @@ impl Person {
         self.names(other) == Some(Likeness::Same) || differ(&self.id, &other.id) == Some(false)
     }
 
+    /// Whether the other says all that this one does, in the same way.
+    pub(crate) fn is_within(&self, other: &Self) -> bool {
+        [
+            (&self.name, &other.name),
+            (&self.characters, &other.characters),
+            (&self.id, &other.id),
+            (&self.birth_date, &other.birth_date),
+        ]
+        .into_iter()
+        .all(|(own, theirs)| own.is_none() || own == theirs)
+    }
+
+    /// Names of the fields that both say and do not agree.
+    pub(crate) fn fields_apart(&self, other: &Self) -> [Option<&'static str>; 3] {
+        let names = self.names(other).map(|names| names != Likeness::Same);
+        [
+            ("patient_name", names),
+            ("patient_id", differ(&self.id, &other.id)),
+            (
+                "patient_birth_date",
+                differ(&self.birth_date, &other.birth_date),
+            ),
+        ]
+        .map(|(field, apart)| (apart == Some(true)).then_some(field))
+    }
+
     /// How the names compare, if both are known.
     fn names(&self, other: &Self) -> Option<Likeness> {
         let (a, b) = (self.name.as_ref()?, other.name.as_ref()?);
@@ -301,6 +327,16 @@ impl From<&DicomImage> for Person {
     }
 }
 
+impl From<&DicomSummary> for Person {
+    fn from(summary: &DicomSummary) -> Self {
+        Self::new(
+            summary.patient_name.as_deref(),
+            summary.patient_id.as_deref(),
+            summary.patient_birth_date.as_deref(),
+        )
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Identities {
     people: BTreeSet<Person>,
@@ -326,6 +362,15 @@ impl Identities {
         for person in &other.people {
             self.add(person.clone(), None);
         }
+    }
+
+    pub(crate) fn people(&self) -> impl Iterator<Item = &Person> {
+        self.people.iter()
+    }
+
+    /// Whether there may be more people than those that are kept.
+    pub(crate) fn is_full(&self) -> bool {
+        self.people.len() >= MAX_COMPARED
     }
 
     /// The most different pair within this set.

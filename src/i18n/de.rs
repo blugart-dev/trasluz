@@ -178,6 +178,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         image_unsupported: "Trasluz kann diese Art von Bild nicht lesen.",
         image_too_large: "Sie ist zu groß für Trasluz.",
         not_an_image: "Sie enthält kein Bild.",
+        of_another_patient: "Sie gehört zu einem anderen Patienten als die Bilder.",
+        maybe_of_another: "Sie gehört vielleicht zu einem anderen Patienten als die Bilder.",
         lost_a_part: "Sie lässt sich öffnen, hat aber anscheinend einen Teil verloren.",
         some_images_corrupt: "Ein Teil ihrer Bilder ist beschädigt.",
     },
@@ -322,6 +324,18 @@ pub(super) static CATALOG: Catalog = Catalog {
         identity_unclear: say!(fields; "Die Patientendaten sind nicht bei allen Bildern gleich ({fields}). Vielleicht ist es dieselbe Person, auf zwei Arten geschrieben, oder es sind zwei Personen; prüfen Sie das."),
         identity_unknown: "Einige Bilder sagen zu wenig über den Patienten, um zu wissen, ob alle von derselben Person sind; prüfen Sie das.",
         several_patients: say!(fields; "Es gibt Bilder von mehr als einem Patienten (verschieden: {fields})."),
+        objects_of_another: plural!(fields;
+            "{n} Datei, die kein Bild ist (ein Bericht oder Markierungen), gehört zu einem anderen Patienten als die Bilder (verschieden: {fields}).",
+            "{n} Dateien, die keine Bilder sind (Berichte oder Markierungen), gehören zu einem anderen Patienten als die Bilder (verschieden: {fields})."
+        ),
+        objects_unclear: plural!(fields;
+            "Die Patientendaten sind bei {n} Datei, die kein Bild ist (ein Bericht oder Markierungen), anders als bei den Bildern ({fields}). Vielleicht ist es dieselbe Person, auf zwei Arten geschrieben, oder es sind zwei Personen; prüfen Sie das.",
+            "Die Patientendaten sind bei {n} Dateien, die keine Bilder sind (Berichte oder Markierungen), anders als bei den Bildern ({fields}). Vielleicht ist es dieselbe Person, auf zwei Arten geschrieben, oder es sind zwei Personen; prüfen Sie das."
+        ),
+        objects_unknown: plural!(
+            "Über den Patienten steht zu wenig da, um zu wissen, ob {n} Datei, die kein Bild ist (ein Bericht oder Markierungen), zu derselben Person gehört wie die Bilder; prüfen Sie das.",
+            "Über den Patienten steht zu wenig da, um zu wissen, ob {n} Dateien, die keine Bilder sind (Berichte oder Markierungen), zu derselben Person gehören wie die Bilder; prüfen Sie das."
+        ),
         patient_name: "Name",
         patient_id: "Patientennummer",
         birth_date: "Geburtsdatum",
@@ -406,6 +420,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "die Dateien sind lesbar, bilden aber keine geordnete Serie.",
         no_rescale: "CT-Bilder sagen nicht, wie ihre Werte in Hounsfield-Einheiten umzurechnen sind.",
         uneven_rescale: "einige Bilder haben eine andere Werteskala als der Rest ihrer Serie.",
+        objects_of_another: "es gibt Berichte oder Markierungen eines anderen Patienten.",
+        objects_unclear: "es gibt Berichte oder Markierungen, die vielleicht zu einem anderen Patienten gehören.",
         other: "sie haben denselben Hinweis; sehen Sie bei jeder Serie nach.",
     },
     impact: Impact {
@@ -437,6 +453,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         try_another_program: "Versuchen Sie, die Kopie mit einem anderen Programm zu öffnen (siehe unten), bevor Sie eine neue verlangen.",
         expected_images: "Wenn Sie Bilder erwartet haben, prüfen Sie, ob Sie den ganzen Ordner, die ganze CD oder das ganze ZIP genommen haben. Wenn ja, bitten Sie das Krankenhaus auch um die Bilder.",
         someone_else: "Es gibt Bilder einer anderen Person: Geben Sie diese Kopie nicht weiter und sagen Sie der Stelle Bescheid, von der Sie sie haben.",
+        someone_elses_report: "Es gibt einen Bericht oder eine andere Datei einer anderen Person: Geben Sie diese Kopie nicht weiter und sagen Sie der Stelle Bescheid, von der Sie sie haben.",
         clean_the_disc: "Wenn es eine CD ist, reinigen Sie sie und versuchen Sie es noch einmal, oder versuchen Sie es an einem anderen Computer.",
         ask_for_another: "Bitten Sie die Praxis oder das Krankenhaus, von dem Sie die Kopie haben, um eine neue. Sie können diesen Text schicken:",
         give_the_copy: "Ziehen Sie den Ordner, die CD oder das ZIP hierher, das Sie vom Krankenhaus bekommen haben. Meistens ist darin ein Ordner namens DICOM oder eine Datei namens DICOMDIR.",

@@ -184,6 +184,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         image_unsupported: "Trasluz no sabe leer este tipo de imagen.",
         image_too_large: "Es demasiado grande para Trasluz.",
         not_an_image: "No contiene una imagen.",
+        of_another_patient: "Es de otro paciente que las imágenes.",
+        maybe_of_another: "Puede ser de otro paciente que las imágenes.",
         lost_a_part: "Se abre, pero parece que ha perdido una parte.",
         some_images_corrupt: "Una parte de sus imágenes está dañada.",
     },
@@ -328,6 +330,18 @@ pub(super) static CATALOG: Catalog = Catalog {
         identity_unclear: say!(fields; "Los datos del paciente no coinciden en todas las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras, o dos personas; compruébelo."),
         identity_unknown: "Algunas imágenes no dicen lo bastante del paciente para saber si todas son de la misma persona; compruébelo.",
         several_patients: say!(fields; "Hay imágenes de más de un paciente (cambia: {fields})."),
+        objects_of_another: plural!(fields;
+            "{n} archivo que no es una imagen (un informe o unas marcas) es de otro paciente que las imágenes (cambia: {fields}).",
+            "{n} archivos que no son imágenes (informes o marcas) son de otro paciente que las imágenes (cambia: {fields})."
+        ),
+        objects_unclear: plural!(fields;
+            "Los datos del paciente de {n} archivo que no es una imagen (un informe o unas marcas) no coinciden con los de las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras, o dos personas; compruébelo.",
+            "Los datos del paciente de {n} archivos que no son imágenes (informes o marcas) no coinciden con los de las imágenes ({fields}). Puede ser la misma persona, escrita de dos maneras, o dos personas; compruébelo."
+        ),
+        objects_unknown: plural!(
+            "Se dice demasiado poco del paciente para saber si {n} archivo que no es una imagen (un informe o unas marcas) es de la misma persona que las imágenes; compruébelo.",
+            "Se dice demasiado poco del paciente para saber si {n} archivos que no son imágenes (informes o marcas) son de la misma persona que las imágenes; compruébelo."
+        ),
         patient_name: "nombre",
         patient_id: "número de paciente",
         birth_date: "fecha de nacimiento",
@@ -412,6 +426,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "los archivos se leen, pero no forman una serie ordenada.",
         no_rescale: "hay imágenes de TAC que no dicen cómo pasar sus valores a unidades Hounsfield.",
         uneven_rescale: "hay imágenes con otra escala de valores que el resto de su serie.",
+        objects_of_another: "hay informes o marcas de otro paciente.",
+        objects_unclear: "hay informes o marcas que pueden ser de otro paciente.",
         other: "tienen el mismo aviso; mire cada serie.",
     },
     impact: Impact {
@@ -440,6 +456,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         try_another_program: "Pruebe a abrir la copia con otro programa (vea más abajo) antes de pedir otra.",
         expected_images: "Si esperaba imágenes, compruebe que arrastró la carpeta, el disco o el ZIP entero. Si es así, pida al hospital también las imágenes.",
         someone_else: "Hay imágenes de otra persona: no comparta esta copia y avise a quien se la dio.",
+        someone_elses_report: "Hay un informe u otro archivo de otra persona: no comparta esta copia y avise a quien se la dio.",
         clean_the_disc: "Si es un disco, límpielo y pruebe otra vez, o pruebe en otro ordenador.",
         ask_for_another: "Pida otra copia a la clínica u hospital que se la dio. Puede enviar este texto:",
         give_the_copy: "Arrastre la carpeta, el disco o el ZIP que le dieron en el hospital. Suele llevar dentro una carpeta llamada DICOM o un archivo llamado DICOMDIR.",

@@ -32,6 +32,17 @@ The rest of the decisions are in [decisions.md](decisions.md).
     told too.
   - Numbers go by the order of the files. With over 200 identities only the equal
     ones are joined, and all the others are told as a doubt.
+- Whose the reports, PDF, models and annotations are (`analyze/objects.rs`) is judged as
+  whose the images are. It is as serious: who gets the copy has the papers of somebody
+  else, or lacks their own. So another person is a defect, and is asked for again.
+  - It has codes of its own, because the images may all be of one person: the text of
+    `multiple_patients` would be false, and the viewer would doubt images that are right.
+  - Each one is compared with the images of its study, or with all if its study has none
+    here or they say nothing. With several patients, it is of the one that it is most like.
+  - An image that says only a name does not make one with that name and another number
+    and birth date the same person: all the images that may be of one patient count.
+  - What is of nobody and of no study, as a protocol, is not told. Nor is anything
+    without images: there is nothing to compare it with.
 - A doubt about whose the images are is always among the reasons, also behind a
   defect, and next to each series of its study. Whose they are goes before any
   other reason: nothing else matters if they are of another person. The other
@@ -198,7 +209,8 @@ The rest of the decisions are in [decisions.md](decisions.md).
   `role_code`, `kind_code`, issue `code` and `severity`, `what_to_do` and
   `how_to_view`. `patients`, and `patient` in each series, came later without
   another version: they are only there when there are several. So did
-  `file_issues` at the top, for the files that belong to no series.
+  `file_issues` at the top, for the files that belong to no series, and the codes
+  about whose the reports are.
 - The report shows whole the first three studies. Of the others, what they are and
   how many series they have, and these one click away: a heading with nothing
   below looked like an empty study. That it has images of the patient is said only

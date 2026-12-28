@@ -243,6 +243,9 @@ pub(crate) struct Files {
     pub(crate) image_unsupported: Text,
     pub(crate) image_too_large: Text,
     pub(crate) not_an_image: Text,
+    /// Not an image, and of another patient, or it may be.
+    pub(crate) of_another_patient: Text,
+    pub(crate) maybe_of_another: Text,
     pub(crate) lost_a_part: Text,
     pub(crate) some_images_corrupt: Text,
 }
@@ -346,6 +349,10 @@ pub(crate) struct Findings {
     /// When nothing differs because too little is said.
     pub(crate) identity_unknown: Text,
     pub(crate) several_patients: With1,
+    /// The same of the files that are not images, compared with the images.
+    pub(crate) objects_of_another: Plural<With2>,
+    pub(crate) objects_unclear: Plural<With2>,
+    pub(crate) objects_unknown: Plural,
     pub(crate) patient_name: Text,
     pub(crate) patient_id: Text,
     pub(crate) birth_date: Text,
@@ -393,6 +400,8 @@ pub(crate) struct General {
     pub(crate) unordered: Text,
     pub(crate) no_rescale: Text,
     pub(crate) uneven_rescale: Text,
+    pub(crate) objects_of_another: Text,
+    pub(crate) objects_unclear: Text,
     pub(crate) other: Text,
 }
 
@@ -422,6 +431,8 @@ pub(crate) struct Advice {
     pub(crate) try_another_program: Text,
     pub(crate) expected_images: Text,
     pub(crate) someone_else: Text,
+    /// When the images are of one patient, and some other file is not.
+    pub(crate) someone_elses_report: Text,
     pub(crate) clean_the_disc: Text,
     pub(crate) ask_for_another: Text,
     /// What to give when there are no studies.

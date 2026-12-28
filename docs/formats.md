@@ -152,8 +152,11 @@ See the performance and resource-bounds decisions in [decisions.md](decisions.md
   studies, which are not included, and never next to a scanner nor in a clinic. Lossy compressed values are approximations and
   must not be treated as quantitative measurements; compression method/ratio
   metadata beyond the warning is not surfaced.
-- **Whose the reports are.** The check compares the patients of the images. Reports, PDF
-  and annotations are counted, and that one is of another person is not noticed.
+- **Whose the reports are, without images to compare them with.** The check compares the
+  patient of the DICOM files that are not images with that of the images. In a copy with only
+  reports it says nothing of whose they are, nor of a PDF that is not inside a DICOM file, nor
+  of the names in the `DICOMDIR`. It does not read what a report says inside. With 200 or
+  more different identities among the images, the reports are not compared.
 - **Positions kept elsewhere.** A reconstructed SPECT says where it lies inside
   `DetectorInformationSequence` (0054,0022), and the mosaics of United Imaging in
   private elements. They are not read: these images are seen one by one, without 3D,

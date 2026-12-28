@@ -10,8 +10,13 @@ use super::{
 const MAX_LINES_PER_KIND: usize = 3;
 /// Reasons of the verdict in sight, in the viewer and in the console.
 const REASONS_SHOWN: usize = 3;
-/// Findings about whose the images are.
-const ABOUT_WHO: [&str; 2] = ["multiple_patients", "identity_unclear"];
+/// Findings about whose the images are, and the reports that go with them.
+const ABOUT_WHO: [&str; 4] = [
+    "multiple_patients",
+    "identity_unclear",
+    "objects_of_another_patient",
+    "objects_identity_unclear",
+];
 
 pub(crate) struct Findings<'a> {
     pub(crate) lang: Language,
@@ -194,6 +199,8 @@ fn general_message(lang: Language, issue: &Issue) -> String {
         "unordered_series" => texts.unordered,
         "no_rescale" => texts.no_rescale,
         "uneven_rescale" => texts.uneven_rescale,
+        "objects_of_another_patient" => texts.objects_of_another,
+        "objects_identity_unclear" => texts.objects_unclear,
         // The numbers of one series would be wrong for the others.
         _ if issue.count.is_some() => texts.other,
         _ => return issue.message.clone(),
@@ -413,6 +420,8 @@ pub(crate) fn what_to_do(findings: &Findings<'_>) -> Vec<String> {
         Status::Problem | Status::Unusable => {
             if findings.has("multiple_patients") {
                 advice.push(texts.someone_else);
+            } else if findings.has("objects_of_another_patient") {
+                advice.push(texts.someone_elses_report);
             }
             if findings.has("unreadable_files") || findings.has("media_read_problem") {
                 advice.push(texts.clean_the_disc);

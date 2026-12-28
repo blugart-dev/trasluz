@@ -24,6 +24,7 @@ mod lost;
 mod media_checks;
 mod names;
 mod numbers;
+mod objects;
 mod patients;
 mod places;
 mod scan;
@@ -36,6 +37,7 @@ use files::{Category, categorize, extension, has_number, in_program_folder, is_d
 use media_checks::{audit_index, listing_issues};
 use names::body_part_label;
 use numbers::SeriesNumbers;
+use objects::{Strange, StrangeObjects, fields_of, object_files, object_issues};
 use patients::{Claim, tell_apart};
 use scan::{Content, compare_pixels, previews, scan_files};
 use series::{ParsedImage, SeriesContext, SeriesDraft, build_series, study_summary, three_d_rank};
@@ -66,12 +68,12 @@ fn folder_of(key: &str) -> &str {
 }
 
 /// Groups images by study and series. Also returns the failures that belong
-/// to no known study.
+/// to no known study, and the objects that may not be of the same patient.
 fn group(
     images: Vec<ParsedImage>,
     failed: Vec<FailedRecord>,
     objects: &[FailedRecord],
-) -> (Studies, Vec<FailedRecord>) {
+) -> (Studies, Vec<FailedRecord>, StrangeObjects) {
     let mut studies = Studies::new();
     fn study(studies: &mut Studies, uid: Option<String>, file: usize) -> &mut StudyDraft {
         let draft = studies.entry(uid).or_insert_with(|| StudyDraft {
@@ -119,11 +121,7 @@ fn group(
             (some, _) => some.clone(),
         };
         let draft = study(&mut studies, study_uid, record.file_index);
-        let person = Person::new(
-            summary.patient_name.as_deref(),
-            summary.patient_id.as_deref(),
-            summary.patient_birth_date.as_deref(),
-        );
+        let person = Person::from(summary);
         draft
             .identities
             .add(person.clone(), summary.accession_number.as_deref());
@@ -137,15 +135,20 @@ fn group(
             draft.orphans.push(record);
         }
     }
-    // Reports and annotations may be numbered along with the images.
-    for summary in objects.iter().map(|record| &record.summary) {
+    // Reports and annotations may be numbered along with the images, but not
+    // those of somebody else.
+    let strange = StrangeObjects::find(&studies, objects);
+    let own = objects
+        .iter()
+        .filter(|record| !strange.is_of_another(record));
+    for summary in own.map(|record| &record.summary) {
         if let Some(draft) = studies.get_mut(&summary.study_uid)
             && let Some(series_uid) = &summary.series_uid
         {
             draft.numbers.add(series_uid, summary.instance_number);
         }
     }
-    (studies, unknown)
+    (studies, unknown, strange)
 }
 
 /// Everything in the copy that is not a DICOM file.
@@ -301,6 +304,7 @@ fn build_study(
     draft: &StudyDraft,
     shared: &BTreeSet<&str>,
     whose: &Whose<'_>,
+    strange: &[Strange],
 ) -> (StudyReport, Vec<(Slices, Album)>) {
     let (lang, privacy) = (context.lang, context.privacy);
     let mut built = Vec::new();
@@ -341,8 +345,20 @@ fn build_study(
     let mut issues: Vec<Issue> = identity_issue(&draft.identities, lang)
         .into_iter()
         .collect();
+    let mut fields = match draft.identities.worst() {
+        Match::Same => Vec::new(),
+        _ => draft.identities.differing_fields(),
+    };
+    for field in fields_of(strange) {
+        if !fields.contains(&field) {
+            fields.push(field);
+        }
+    }
+    issues.extend(object_issues(strange, lang));
+    let inconsistent = !issues.is_empty();
     issues.extend(issues_without_series(&draft.orphans, lang, privacy));
-    let inconsistent = draft.identities.worst() != Match::Same;
+    let mut files = file_issues(context, &draft.orphans);
+    files.extend(object_files(strange, context.media, lang, privacy));
     let usable = series.iter().any(|series| series.usable);
     let status = Status::new(
         issues
@@ -387,19 +403,10 @@ fn build_study(
             Status::Notice | Status::Problem => texts.see_notes.to_string(),
         },
         identity_inconsistent: inconsistent,
-        identity_inconsistent_fields: if inconsistent {
-            draft
-                .identities
-                .differing_fields()
-                .into_iter()
-                .map(str::to_string)
-                .collect()
-        } else {
-            Vec::new()
-        },
+        identity_inconsistent_fields: fields.into_iter().map(str::to_string).collect(),
         recommended_series_ids: Vec::new(),
         issues,
-        file_issues: file_issues(context, &draft.orphans),
+        file_issues: files,
         series,
     };
     (report, images)
@@ -487,6 +494,7 @@ fn copy_issues(
     studies: &Studies,
     unknown: &[FailedRecord],
     [objects, damaged_objects]: [usize; 2],
+    strange: &[Strange],
     doubt: bool,
     lang: Language,
     privacy: &Privacy,
@@ -521,6 +529,7 @@ fn copy_issues(
             lang.texts().findings.identity_unknown.to_string(),
         ));
     }
+    issues.extend(object_issues(strange, lang));
     if objects > 0 {
         issues.push(Issue::counted(
             "non_image_objects",
@@ -615,13 +624,16 @@ pub(crate) fn analyze_media(
             images[at].image.pixel_digests = digests;
         }
     }
-    let (studies, unknown) = group(images, failed, &object_records);
+    let (studies, unknown, strange) = group(images, failed, &object_records);
+    let is_normal = |record: &&FailedRecord| !is_damaged(record) && !strange.has(record);
+    let normal_objects = object_records.iter().filter(is_normal).count();
     let patients = by_patient(&studies, lang);
     let mut issues = media_issues.clone();
     issues.extend(copy_issues(
         &studies,
         &unknown,
-        [objects - damaged_objects.len(), damaged_objects.len()],
+        [normal_objects, damaged_objects.len()],
+        &strange.of_copy,
         patients.doubt,
         lang,
         &privacy,
@@ -642,7 +654,9 @@ pub(crate) fn analyze_media(
     let mut images = Vec::new();
     for (uid, whose) in &patients.ordered {
         let draft = &studies[*uid];
-        let (report, of_study) = build_study(&context, uid.as_deref(), draft, &shared, whose);
+        let objects = strange.of_study(uid);
+        let (report, of_study) =
+            build_study(&context, uid.as_deref(), draft, &shared, whose, objects);
         reports.push(report);
         images.extend(of_study);
     }
@@ -673,6 +687,8 @@ pub(crate) fn analyze_media(
     } else {
         Status::new(every_issue, usable_series > 0)
     };
+    let mut loose_files = file_issues(&context, unknown.iter().chain(damaged_objects));
+    loose_files.extend(object_files(&strange.of_copy, media, lang, &privacy));
     let findings = Findings {
         lang,
         status,
@@ -741,7 +757,7 @@ pub(crate) fn analyze_media(
             problems: media_issues,
         },
         non_dicom: other_files.entries,
-        file_issues: file_issues(&context, unknown.iter().chain(damaged_objects)),
+        file_issues: loose_files,
         issues,
         patients: patients.reports,
         recommended_for_3d_series: recommended.clone(),

@@ -178,6 +178,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         image_unsupported: "Trasluz cannot read this kind of image.",
         image_too_large: "It is too large for Trasluz.",
         not_an_image: "It does not hold an image.",
+        of_another_patient: "It is of another patient than the images.",
+        maybe_of_another: "It may be of another patient than the images.",
         lost_a_part: "It opens, but seems to have lost a part.",
         some_images_corrupt: "Some of its images are corrupt.",
     },
@@ -322,6 +324,18 @@ pub(super) static CATALOG: Catalog = Catalog {
         identity_unclear: say!(fields; "The patient data differ between images ({fields}). It may be one person written in two ways, or two people; check it."),
         identity_unknown: "Some images do not say enough about the patient to know whether they are all of the same person; check it.",
         several_patients: say!(fields; "There are images of more than one patient (differing: {fields})."),
+        objects_of_another: plural!(fields;
+            "{n} file that is not an image (a report or annotations) is of another patient than the images (differing: {fields}).",
+            "{n} files that are not images (reports or annotations) are of another patient than the images (differing: {fields})."
+        ),
+        objects_unclear: plural!(fields;
+            "The patient data of {n} file that is not an image (a report or annotations) differ from those of the images ({fields}). It may be one person written in two ways, or two people; check it.",
+            "The patient data of {n} files that are not images (reports or annotations) differ from those of the images ({fields}). It may be one person written in two ways, or two people; check it."
+        ),
+        objects_unknown: plural!(
+            "Too little is said about the patient to know whether {n} file that is not an image (a report or annotations) is of the same person as the images; check it.",
+            "Too little is said about the patient to know whether {n} files that are not images (reports or annotations) are of the same person as the images; check it."
+        ),
         patient_name: "patient name",
         patient_id: "patient ID",
         birth_date: "date of birth",
@@ -406,6 +420,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "the files can be read, but do not form one ordered series.",
         no_rescale: "CT images do not say how to turn their values into Hounsfield units.",
         uneven_rescale: "some images are on another scale of values than the rest of their series.",
+        objects_of_another: "there are reports or annotations of another patient.",
+        objects_unclear: "there are reports or annotations that may be of another patient.",
         other: "they share a note; see each series.",
     },
     impact: Impact {
@@ -431,6 +447,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         try_another_program: "Try opening the copy with another program (see below) before asking for a new one.",
         expected_images: "If you expected images, check that you gave the whole folder, disc or ZIP. If you did, ask the hospital for the images too.",
         someone_else: "There are images of someone else: do not share this copy and tell whoever gave it to you.",
+        someone_elses_report: "There is a report or another file of someone else: do not share this copy and tell whoever gave it to you.",
         clean_the_disc: "If it is a disc, clean it and try again, or try another computer.",
         ask_for_another: "Ask the clinic or hospital that gave it to you for another copy. You can send this text:",
         give_the_copy: "Drop the folder, disc or ZIP the hospital gave you. It usually has a folder called DICOM inside, or a file called DICOMDIR.",

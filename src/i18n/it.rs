@@ -179,6 +179,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         image_unsupported: "Trasluz non sa leggere questo tipo di immagine.",
         image_too_large: "È troppo grande per Trasluz.",
         not_an_image: "Non contiene un'immagine.",
+        of_another_patient: "È di un altro paziente rispetto alle immagini.",
+        maybe_of_another: "Potrebbe essere di un altro paziente rispetto alle immagini.",
         lost_a_part: "Si apre, ma sembra aver perso una parte.",
         some_images_corrupt: "Una parte delle sue immagini è danneggiata.",
     },
@@ -323,6 +325,18 @@ pub(super) static CATALOG: Catalog = Catalog {
         identity_unclear: say!(fields; "I dati del paziente non coincidono in tutte le immagini ({fields}). Può essere la stessa persona, scritta in due modi, o due persone; lo verifichi."),
         identity_unknown: "Alcune immagini non dicono abbastanza del paziente per sapere se sono tutte della stessa persona; lo verifichi.",
         several_patients: say!(fields; "Ci sono immagini di più di un paziente (cambia: {fields})."),
+        objects_of_another: plural!(fields;
+            "{n} file che non è un'immagine (un referto o delle annotazioni) è di un altro paziente rispetto alle immagini (cambia: {fields}).",
+            "{n} file che non sono immagini (referti o annotazioni) sono di un altro paziente rispetto alle immagini (cambia: {fields})."
+        ),
+        objects_unclear: plural!(fields;
+            "I dati del paziente di {n} file che non è un'immagine (un referto o delle annotazioni) non coincidono con quelli delle immagini ({fields}). Può essere la stessa persona, scritta in due modi, o due persone; lo verifichi.",
+            "I dati del paziente di {n} file che non sono immagini (referti o annotazioni) non coincidono con quelli delle immagini ({fields}). Può essere la stessa persona, scritta in due modi, o due persone; lo verifichi."
+        ),
+        objects_unknown: plural!(
+            "Si dice troppo poco del paziente per sapere se {n} file che non è un'immagine (un referto o delle annotazioni) è della stessa persona delle immagini; lo verifichi.",
+            "Si dice troppo poco del paziente per sapere se {n} file che non sono immagini (referti o annotazioni) sono della stessa persona delle immagini; lo verifichi."
+        ),
         patient_name: "nome",
         patient_id: "numero del paziente",
         birth_date: "data di nascita",
@@ -407,6 +421,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "i file si leggono, ma non formano una serie ordinata.",
         no_rescale: "ci sono immagini TAC che non dicono come convertire i loro valori in unità Hounsfield.",
         uneven_rescale: "ci sono immagini con un'altra scala di valori rispetto al resto della loro serie.",
+        objects_of_another: "ci sono referti o annotazioni di un altro paziente.",
+        objects_unclear: "ci sono referti o annotazioni che potrebbero essere di un altro paziente.",
         other: "hanno lo stesso avviso; guardi ogni serie.",
     },
     impact: Impact {
@@ -435,6 +451,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         try_another_program: "Provi ad aprire la copia con un altro programma (vedi sotto) prima di chiederne un'altra.",
         expected_images: "Se si aspettava delle immagini, controlli di aver dato la cartella, il disco o lo ZIP intero. Se è così, chieda all'ospedale anche le immagini.",
         someone_else: "Ci sono immagini di un'altra persona: non condivida questa copia e avvisi chi gliel'ha data.",
+        someone_elses_report: "C'è un referto o un altro file di un'altra persona: non condivida questa copia e avvisi chi gliel'ha data.",
         clean_the_disc: "Se è un disco, lo pulisca e riprovi, oppure provi su un altro computer.",
         ask_for_another: "Chieda un'altra copia alla clinica o all'ospedale che gliel'ha data. Può inviare questo testo:",
         give_the_copy: "Trascini la cartella, il disco o lo ZIP che le hanno dato in ospedale. Di solito contiene una cartella chiamata DICOM o un file chiamato DICOMDIR.",

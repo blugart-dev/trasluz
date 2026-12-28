@@ -181,6 +181,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         image_unsupported: "Trasluz ne sait pas lire ce type d'image.",
         image_too_large: "Il est trop grand pour Trasluz.",
         not_an_image: "Il ne contient pas d'image.",
+        of_another_patient: "Il est d'un autre patient que les images.",
+        maybe_of_another: "Il est peut-être d'un autre patient que les images.",
         lost_a_part: "Il s'ouvre, mais semble avoir perdu une partie.",
         some_images_corrupt: "Une partie de ses images est endommagée.",
     },
@@ -325,6 +327,18 @@ pub(super) static CATALOG: Catalog = Catalog {
         identity_unclear: say!(fields; "Les données du patient ne sont pas les mêmes sur toutes les images ({fields}). C'est peut-être la même personne, écrite de deux façons, ou deux personnes\u{a0}; vérifiez-le."),
         identity_unknown: "Certaines images n'en disent pas assez sur le patient pour savoir si elles sont toutes de la même personne\u{a0}; vérifiez-le.",
         several_patients: say!(fields; "Il y a des images de plus d'un patient (ce qui change\u{a0}: {fields})."),
+        objects_of_another: plural!(fields;
+            "{n} fichier qui n'est pas une image (un compte rendu ou des annotations) est d'un autre patient que les images (ce qui change\u{a0}: {fields}).",
+            "{n} fichiers qui ne sont pas des images (comptes rendus ou annotations) sont d'un autre patient que les images (ce qui change\u{a0}: {fields})."
+        ),
+        objects_unclear: plural!(fields;
+            "Les données du patient de {n} fichier qui n'est pas une image (un compte rendu ou des annotations) ne sont pas les mêmes que celles des images ({fields}). C'est peut-être la même personne, écrite de deux façons, ou deux personnes\u{a0}; vérifiez-le.",
+            "Les données du patient de {n} fichiers qui ne sont pas des images (comptes rendus ou annotations) ne sont pas les mêmes que celles des images ({fields}). C'est peut-être la même personne, écrite de deux façons, ou deux personnes\u{a0}; vérifiez-le."
+        ),
+        objects_unknown: plural!(
+            "Trop peu est dit sur le patient pour savoir si {n} fichier qui n'est pas une image (un compte rendu ou des annotations) est de la même personne que les images\u{a0}; vérifiez-le.",
+            "Trop peu est dit sur le patient pour savoir si {n} fichiers qui ne sont pas des images (comptes rendus ou annotations) sont de la même personne que les images\u{a0}; vérifiez-le."
+        ),
         patient_name: "nom",
         patient_id: "numéro de patient",
         birth_date: "date de naissance",
@@ -409,6 +423,8 @@ pub(super) static CATALOG: Catalog = Catalog {
         unordered: "les fichiers se lisent, mais ne forment pas une série ordonnée.",
         no_rescale: "des images de scanner ne disent pas comment convertir leurs valeurs en unités Hounsfield.",
         uneven_rescale: "des images utilisent une autre échelle de valeurs que le reste de leur série.",
+        objects_of_another: "il y a des comptes rendus ou des annotations d'un autre patient.",
+        objects_unclear: "il y a des comptes rendus ou des annotations qui sont peut-être d'un autre patient.",
         other: "elles ont la même remarque\u{a0}; voyez chaque série.",
     },
     impact: Impact {
@@ -437,6 +453,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         try_another_program: "Essayez d'ouvrir la copie avec un autre programme (voir plus bas) avant d'en demander une autre.",
         expected_images: "Si vous attendiez des images, vérifiez que vous avez bien donné le dossier, le disque ou le ZIP en entier. Si oui, demandez aussi les images à l'hôpital.",
         someone_else: "Il y a des images d'une autre personne\u{a0}: ne partagez pas cette copie et prévenez ceux qui vous l'ont remise.",
+        someone_elses_report: "Il y a un compte rendu ou un autre fichier d'une autre personne\u{a0}: ne partagez pas cette copie et prévenez ceux qui vous l'ont remise.",
         clean_the_disc: "Si c'est un disque, nettoyez-le et réessayez, ou essayez sur un autre ordinateur.",
         ask_for_another: "Demandez une autre copie à la clinique ou à l'hôpital qui vous l'a remise. Vous pouvez envoyer ce texte\u{a0}:",
         give_the_copy: "Faites glisser le dossier, le disque ou le ZIP que l'hôpital vous a remis. Il contient en général un dossier nommé DICOM ou un fichier nommé DICOMDIR.",

@@ -366,7 +366,7 @@ worst one:
 
 | `severity` | Meaning | Examples |
 | --- | --- | --- |
-| `defect` | the copy is bad | truncated, corrupt or blank images; files that say they are images and have none inside; damaged files of other kinds, such as reports; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient |
+| `defect` | the copy is bad | truncated, corrupt or blank images; files that say they are images and have none inside; damaged files of other kinds, such as reports; images that open but lost a part (zeros where there was data); slices missing between others; files the `DICOMDIR` names that are absent; more than one patient; a report of another patient than the images |
 | `notice` | worth knowing | lossy compression; a format Trasluz cannot read; patient data that may be of one person or of two; images that do not form one ordered series; a CT that does not say how to get Hounsfield units, or not the same way in every slice; slices with different points of reference; only files that are not images; images missing from the `DICOMDIR` |
 | `info` | normal | identical duplicates, also if one is compressed or has its positions rounded; tilted scanner; reports among the images; blank slices at the ends |
 
@@ -423,6 +423,15 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
   birth date in common, or several studies that do not say whose they are. One
   person with a number in each hospital gets it too, as nothing in the files
   tells them from two people.
+- Reports, PDF, 3D models, segmentations and plans in DICOM files are compared with the
+  images of their study or, if it has none here, with all of them. One of another person
+  is a defect (`objects_of_another_patient`), and a doubt is a notice
+  (`objects_identity_unclear`): some field differs, or it is of a study without images
+  here and does not say whose it is. If the images of its study are here, `issues` and
+  `file_issues` of that study have it, and its `identity_inconsistent` is true, also
+  when all its images are of one person; otherwise it is in those at the top. They are
+  not counted in `non_image_objects`, which are the normal ones. `patients` is only
+  of the images.
 - If there is more than one, or may be, `patients` lists them (`number`,
   `kind_code` and `label`) and each series has the number of its own in `patient`.
   `kind_code` is `patient`, `not_stated` for images that do not say whose they

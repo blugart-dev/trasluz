@@ -5,8 +5,16 @@ with `0.`, anything may change from one to the next.
 
 ## 0.1.0-beta.9
 
-Faults that public studies of other makers showed. None changes how an image is seen.
+Faults that public studies of other makers showed, and the reports of somebody else. None
+changes how an image is seen.
 
+- **A report of another person among the images was not noticed.** The patient of the reports,
+  PDF, 3D models, segmentations and plans in DICOM files is now compared with that of the images,
+  by the rules that the images have. Another person is a defect (`objects_of_another_patient`,
+  exit code 2) and a doubt is a notice (`objects_identity_unclear`). It is said how many files
+  they are and which fields differ, never what they say. `file_issues` has which ones they are,
+  and `identity_inconsistent` of their study is true.
+- The number of a report of somebody else no longer hides that an image is missing.
 - **A healthy tomosynthesis was said to have lost a part of its data.** Where every row of an
   image ends at a sector of the disc, a black background up to the end of the row looked like a
   lost sector. In clips and other images without an order, a hole that reaches the end of a row
