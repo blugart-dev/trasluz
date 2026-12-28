@@ -41,6 +41,10 @@ struct Gap {
     bytes: Range<usize>,
     start: Edge,
     end: Edge,
+    /// Only one of its ends is that of a row, inside the frame, as in the
+    /// background at the side of a picture. In some files every row ends at a
+    /// sector: that it is a cut too says nothing.
+    beside: bool,
 }
 
 impl Gap {
@@ -127,6 +131,12 @@ fn cuts(run: &Range<usize>, sector: usize, slack: usize) -> (bool, bool) {
     )
 }
 
+/// Whether this place of a frame is where a row starts, give or take the same.
+fn is_at_row(place: usize, row_bytes: usize, slack: usize) -> bool {
+    let over = place % row_bytes;
+    over <= slack || row_bytes - over <= slack
+}
+
 fn filled_blocks(frame: &[u8], sample_bytes: usize) -> (Option<Vec<u64>>, usize) {
     let mut bits = vec![0u64; frame.len().div_ceil(BLOCK).div_ceil(64)];
     let mut zeros = 0;
@@ -208,7 +218,11 @@ fn plain_zeros(
                     (_, true) => Edge::Cut,
                     _ => Edge::Other,
                 };
+                let at_row = |place: usize| {
+                    0 < place && place < frame_bytes && is_at_row(place, row_bytes, sample_bytes)
+                };
                 let gap = Gap {
+                    beside: at_row(bytes.start) != at_row(bytes.end),
                     start: edge(bytes.start == 0, cut_start),
                     end: edge(bytes.end == frame_bytes, cut_end),
                     bytes,
@@ -232,7 +246,8 @@ fn plain_zeros(
                 gap.bytes.start % row_bytes < sample_bytes
                     && gap.bytes.end % row_bytes < sample_bytes
             };
-            if alone && gaps.iter().any(|gap| !whole_rows(gap)) && !lost.contains(&index) {
+            let is_loss = |gap: &Gap| !gap.beside && !whole_rows(gap);
+            if alone && gaps.iter().any(is_loss) && !lost.contains(&index) {
                 lost.push(index);
             }
             FrameZeros {
@@ -407,7 +422,7 @@ pub(super) fn lost_frames(sequence: &[Option<(&Zeros, usize)>], ordered: bool) -
             zeros.gaps.iter().any(|gap| {
                 let blocks = gap.blocks();
                 let sides = [false, true].map(|forward| neighbour(at, forward, shape, &blocks));
-                let sector = gap.start == Edge::Cut && gap.end == Edge::Cut;
+                let sector = gap.start == Edge::Cut && gap.end == Edge::Cut && !gap.beside;
                 (ordered || sector && sides.iter().all(Option::is_some))
                     && contradicted(gap, shape, sides)
             })

@@ -152,6 +152,11 @@ The rest of the decisions are in [decisions.md](decisions.md).
     as they are and upside down, not one slice came near any limit, down to 1/64.
     A loss is told by its end at the end of a row, so it is not noticed where the
     picture goes on with zeros of its own, as the air of an MR or a PET.
+  - In a file whose pixels and rows begin at multiples of 512 bytes, every row ends
+    where a disc cuts, and the black side of a picture does too. Zeros with only
+    one end inside a row are no evidence in pictures without a place in the body,
+    which are compared with the moment before and after. A sector lost up to the end
+    of a row of those is not noticed.
   - In compressed data long runs of zeros do not happen, so ends at sectors
     are enough. Huffman-coded JPEG can write a flat area as zeros: there the
     ends must be at multiples of 2048 bytes.
