@@ -236,6 +236,50 @@ fn a_damaged_file_that_is_not_an_image_is_called_so() {
     assert!(asks_for_another_copy(&json));
 }
 
+/// The report of the hospital in PDF, a model to print and the like are files of
+/// their own, that have nothing of an image and do not lack it.
+#[test]
+fn an_encapsulated_document_is_not_an_image_that_lacks_something() {
+    const PDF: &str = "104.1";
+    let document = |class: &str| {
+        let class = format!("1.2.840.10008.5.1.4.1.1.{class}");
+        let mut bytes = shell(&class, "9", 0, false);
+        bytes.extend(explicit_elem((0x0042, 0x0011), "OB", b"%PDF-1.4 %%EOF"));
+        bytes
+    };
+    // PDF, CDA, STL, OBJ and MTL; a map of values, a mesh, a glasses prescription, a
+    // spectroscopy, the notes on a slide and the protocol of a CT.
+    for class in [
+        PDF, "104.2", "104.3", "104.4", "104.5", "67", "68.1", "78.6", "4.2", "91.1", "200.2",
+    ] {
+        let dir = TempDir::new("document");
+        volume(&dir);
+        dir.write("REPORT", &document(class));
+        let json = doctor(dir.path());
+        assert_eq!(problems(&json), ["info non_image_objects"], "{class}");
+        assert_eq!(json["verdict_code"], "ok", "{class}");
+        assert_eq!(json["summary"]["image_file_count"], 6);
+        assert!(!asks_for_another_copy(&json));
+    }
+
+    // With nothing else, there is no image to check, and nothing wrong.
+    let dir = TempDir::new("only-document");
+    dir.write("REPORT", &document(PDF));
+    let json = doctor(dir.path());
+    assert_eq!(json["verdict_code"], "unchecked", "{}", json["verdict"]);
+    assert!(!asks_for_another_copy(&json));
+
+    // One that is cut is damaged as any other, and not an image less.
+    let mut cut = document(PDF);
+    cut.truncate(cut.len() - 6);
+    let dir = TempDir::new("cut-document");
+    volume(&dir);
+    dir.write("REPORT", &cut);
+    let json = doctor(dir.path());
+    assert_eq!(problems(&json), ["defect damaged_objects"]);
+    assert_eq!(json["summary"]["image_file_count"], 6);
+}
+
 /// Of a damaged image that does not say its series, that is said, and which
 /// file it is.
 #[test]

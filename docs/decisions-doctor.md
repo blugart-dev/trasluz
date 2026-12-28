@@ -111,6 +111,10 @@ The rest of the decisions are in [decisions.md](decisions.md).
     damage. An index of a disc (`1.2.840.10008.1.3.10`) is never an image,
     whatever its name; other damaged objects (`damaged_objects`) are a defect of
     the copy and not an image less.
+  - A document inside a DICOM file (PDF, CDA, STL, OBJ, MTL) is not an image, and lacks
+    none: the report of many hospitals comes so. The list of classes of the
+    standard that are not images is `NOT_IMAGES` in `parser/metadata.rs`. One that is
+    not there, and has no pixels, would be told as an image that is missing.
   - If a damaged image does not say its series, that is said: a finding without
     a place looks like an oversight.
 - Files that bend the standard (`parser/repair.rs`). A file is not damaged

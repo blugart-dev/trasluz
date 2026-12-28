@@ -8,18 +8,38 @@ use super::types::{FrameMetadata, FunctionalGroup, RawFields, ValidatedImage};
 /// That of a DICOMDIR, whatever its name is.
 pub(super) const INDEX_SOP_CLASS: &str = "1.2.840.10008.1.3.10";
 
+/// How the class of every object that is stored begins.
+const STORAGE: &str = "1.2.840.10008.5.1.4.1.1.";
+
+/// The classes of the standard that are not images, after the part that all have:
+/// the ones that end in a point are whole families.
+const NOT_IMAGES: &[&str] = &[
+    // Spectroscopy, which has numbers and no picture.
+    "4.2",
+    // Waveforms, presentation states, raw data with registrations and
+    // segmentations, and maps of real values.
+    "9.", "11.", "66", "66.", "67",
+    // Meshes, relations between two photographs, and measurements of eyes.
+    "68.", "77.1.5.3", "78.", "79.", "80.", // Reports, assessments and annotations.
+    "88.", "90.", "91.",
+    // Documents and models inside a DICOM file: PDF, CDA, STL, OBJ and MTL.
+    "104.", // Layouts of a screen, protocols and inventories.
+    "131", "200.", "201.", // Radiotherapy.
+    "481.",
+];
+
 pub(super) fn is_known_non_image_sop_class(uid: &str) -> bool {
-    uid.starts_with("1.2.840.10008.5.1.4.1.1.11.")
-        || uid == "1.2.840.10008.5.1.4.1.1.66"
-        || uid.starts_with("1.2.840.10008.5.1.4.1.1.66.")
-        || uid.starts_with("1.2.840.10008.5.1.4.1.1.88.")
-        || uid.starts_with("1.2.840.10008.5.1.4.1.1.9.")
-        || uid.starts_with("1.2.840.10008.5.1.4.1.1.481.")
-        || uid == INDEX_SOP_CLASS
+    uid == INDEX_SOP_CLASS
+        || uid.strip_prefix(STORAGE).is_some_and(|class| {
+            NOT_IMAGES.iter().any(|known| match known.ends_with('.') {
+                true => class.starts_with(known),
+                false => class == *known,
+            })
+        })
 }
 
 pub(super) fn is_standard_image_sop_class(uid: &str) -> bool {
-    uid.starts_with("1.2.840.10008.5.1.4.1.1.") && !is_known_non_image_sop_class(uid)
+    uid.starts_with(STORAGE) && !is_known_non_image_sop_class(uid)
 }
 
 pub(super) fn is_non_image_object(fields: &RawFields) -> bool {
