@@ -66,7 +66,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         derived: "Sie wurde aus einer anderen Serie berechnet; für 3D ist das Original besser, falls es dabei ist.",
         single: "Das ist ein einzelnes Bild; es eignet sich nicht für 3D.",
         color: "Das sind Farbbilder; man sieht sie einzeln an, nicht in 3D.",
-        loose: "Man sieht sie einzeln an. Ihre Lage im Körper ist nicht angegeben, deshalb eignen sie sich nicht für 3D.",
+        loose: "Man sieht sie einzeln an. Trasluz findet ihre Lage im Körper nicht und kann sie deshalb nicht in 3D verwenden.",
         unordered: "Die Dateien sind lesbar, bilden aber keine geordnete Serie; so eignet sie sich nicht für 3D.",
         blank: "Sie ist leer und eignet sich deshalb nicht für 3D.",
         unusable: "Sie lässt sich nicht in 3D verwenden.",
@@ -285,8 +285,8 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} Bilder sind doppelt vorhanden, völlig gleich; das stört nicht."
         ),
         no_geometry: plural!(
-            "Bei {n} Bild ist die Lage im Körper nicht angegeben; man kann es ansehen, aber nicht in 3D verwenden.",
-            "Bei {n} Bildern ist die Lage im Körper nicht angegeben; man kann sie ansehen, aber nicht in 3D verwenden."
+            "Bei {n} Bild findet Trasluz die Lage im Körper nicht; man kann es ansehen, aber nicht in 3D verwenden.",
+            "Bei {n} Bildern findet Trasluz die Lage im Körper nicht; man kann sie ansehen, aber nicht in 3D verwenden."
         ),
         no_rescale: plural!(
             "{n} CT-Bild sagt nicht, wie seine Werte in Hounsfield-Einheiten umzurechnen sind; darin gemessene Dichten können falsch sein.",
@@ -399,7 +399,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         unreadable: "es gibt Dateien, die nicht lesbar sind.",
         lost_data: "es gibt Bilder, die anscheinend einen Teil verloren haben.",
         blank: "es gibt leere Bilder.",
-        no_geometry: "bei den Bildern ist die Lage im Körper nicht angegeben; sie eignen sich nicht für 3D.",
+        no_geometry: "Trasluz findet die Lage der Bilder im Körper nicht; es kann sie nicht in 3D verwenden.",
         lossy: "sie wurden mit einer Komprimierung gespeichert, bei der Details verloren gehen.",
         unsupported: "sie haben ein Format, das Trasluz nicht lesen kann; sie sind vielleicht in Ordnung.",
         unordered: "die Dateien sind lesbar, bilden aber keine geordnete Serie.",

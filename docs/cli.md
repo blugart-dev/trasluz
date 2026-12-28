@@ -411,7 +411,7 @@ symbol: green ✔ for `ok`, blue i for `notice`, amber ! for `problem` and
   and system files do not count against the copy, and system folders such as
   `System Volume Information` or `.fseventsd` are not opened.
 - Radiographs and other images without a position in the patient are healthy.
-  In CT, MR, PET and NM a missing position is a notice.
+  In CT, MR, PET and NM it is a notice that Trasluz finds none.
 - Slice gaps within 5 % of the nominal one are even. Missing slices at either
   end of a series cannot be noticed. One whose file is in the copy and does not
   open is not missing: it is counted once, as damaged.

@@ -148,6 +148,33 @@ fn an_image_of_decimal_numbers_is_not_corrupt() {
     }
 }
 
+/// A reconstructed SPECT says where it is inside the sequence of its detector, and
+/// other makers in private elements. It is Trasluz that does not find it there.
+#[test]
+fn a_position_kept_in_another_place_is_not_said_to_be_missing() {
+    let samples = (0..12 * 16 * 16).map(|at| 100 + at % 700).collect();
+    let mut spec = ImageSpec::new("1.2.3.992.1", 16, 16, samples);
+    spec.modality = "NM".to_string();
+    spec.number_of_frames = Some(12);
+    let kind = "ORIGINAL\\PRIMARY\\RECON TOMO\\EMISSION";
+    tag_study_and_identity(&mut spec, STUDY, kind, "A^B", "ID-A");
+    let place = [
+        explicit_elem(TAG_IPP, "DS", b"-303.6\\-462.8\\1549.5"),
+        explicit_elem(TAG_IOP, "DS", b"1\\0\\0\\0\\1\\0"),
+    ];
+    let detector = sequence_explicit((0x0054, 0x0022), &[item_defined(&place.concat())], false);
+    spec.extra_elements.push(detector);
+    let nothing = [TAG_IPP, TAG_IOP].map(|tag| (tag, Vec::new()));
+    let dir = TempDir::new("vendors-spect");
+    dir.write("IM0", &image_bytes_with_tag_replacements(&spec, &nothing));
+    for lang in ["en", "es", "fr", "de", "pt", "it"] {
+        let json = doctor_with(dir.path(), &["--lang", lang]);
+        assert_eq!(problems(&json), ["notice no_geometry"]);
+        let message = json["studies"][0]["series"][0]["issues"][0]["message"].to_string();
+        assert!(message.contains("Trasluz"), "{message}");
+    }
+}
+
 /// Where other images differ, those that are equal are of other moments too.
 #[test]
 fn equal_slices_of_two_moments_stay_in_both() {

@@ -66,7 +66,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         derived: "Foi calculada a partir de outra série; para 3D é melhor a original, se estiver presente.",
         single: "É uma única imagem; não serve para 3D.",
         color: "São imagens em cores; são vistas uma a uma, não em 3D.",
-        loose: "São vistas uma a uma. Não informam sua posição no corpo, por isso não servem para 3D.",
+        loose: "São vistas uma a uma. O Trasluz não encontra sua posição no corpo, por isso não pode usá-las em 3D.",
         unordered: "Os arquivos podem ser lidos, mas não formam uma série ordenada; do jeito que está, não serve para 3D.",
         blank: "Está vazia, por isso não serve para 3D.",
         unusable: "Não pode ser usada em 3D.",
@@ -285,8 +285,8 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} imagens estão repetidas, idênticas; não atrapalham."
         ),
         no_geometry: plural!(
-            "{n} imagem não informa sua posição no corpo; pode ser vista, mas não serve para 3D.",
-            "{n} imagens não informam sua posição no corpo; podem ser vistas, mas não servem para 3D."
+            "O Trasluz não encontra a posição no corpo de {n} imagem; ela pode ser vista, mas não usada em 3D.",
+            "O Trasluz não encontra a posição no corpo de {n} imagens; elas podem ser vistas, mas não usadas em 3D."
         ),
         no_rescale: plural!(
             "{n} imagem de TC não diz como converter seus valores em unidades Hounsfield; as densidades medidas nela podem estar erradas.",
@@ -399,7 +399,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         unreadable: "há arquivos que não podem ser lidos.",
         lost_data: "há imagens que parecem ter perdido uma parte.",
         blank: "há imagens vazias.",
-        no_geometry: "as imagens não informam sua posição no corpo; não servem para 3D.",
+        no_geometry: "o Trasluz não encontra a posição das imagens no corpo; não pode usá-las em 3D.",
         lossy: "foram salvas com compressão que perde detalhes.",
         unsupported: "usam um formato que o Trasluz não sabe ler; podem estar boas.",
         unordered: "os arquivos podem ser lidos, mas não formam uma série ordenada.",

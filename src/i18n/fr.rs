@@ -69,7 +69,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         derived: "Elle a été calculée à partir d'une autre série\u{a0}; pour la 3D, mieux vaut la série d'origine, si elle est présente.",
         single: "C'est une seule image\u{a0}; elle ne sert pas pour la 3D.",
         color: "Ce sont des images en couleur\u{a0}; elles se regardent une par une, pas en 3D.",
-        loose: "Elles se regardent une par une. Elles n'indiquent pas leur position dans le corps et ne servent donc pas pour la 3D.",
+        loose: "Elles se regardent une par une. Trasluz ne trouve pas leur position dans le corps et ne peut donc pas les utiliser en 3D.",
         unordered: "Les fichiers se lisent, mais ils ne forment pas une série ordonnée\u{a0}; en l'état, elle ne sert pas pour la 3D.",
         blank: "Elle est vide et ne sert donc pas pour la 3D.",
         unusable: "Elle ne peut pas être utilisée en 3D.",
@@ -288,8 +288,8 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} images sont des doubles identiques\u{a0}; cela ne gêne pas."
         ),
         no_geometry: plural!(
-            "{n} image n'indique pas sa position dans le corps\u{a0}; elle se regarde, mais ne sert pas pour la 3D.",
-            "{n} images n'indiquent pas leur position dans le corps\u{a0}; elles se regardent, mais ne servent pas pour la 3D."
+            "Trasluz ne trouve pas la position dans le corps de {n} image\u{a0}; elle se regarde, mais ne peut pas servir pour la 3D.",
+            "Trasluz ne trouve pas la position dans le corps de {n} images\u{a0}; elles se regardent, mais ne peuvent pas servir pour la 3D."
         ),
         no_rescale: plural!(
             "{n} image de scanner ne dit pas comment convertir ses valeurs en unités Hounsfield\u{a0}; les densités qu'on y mesure peuvent être fausses.",
@@ -402,7 +402,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         unreadable: "il y a des fichiers illisibles.",
         lost_data: "il y a des images qui semblent avoir perdu une partie.",
         blank: "il y a des images vides.",
-        no_geometry: "les images n'indiquent pas leur position dans le corps\u{a0}; elles ne servent pas pour la 3D.",
+        no_geometry: "Trasluz ne trouve pas la position des images dans le corps\u{a0}; il ne peut pas les utiliser en 3D.",
         lossy: "elles ont été enregistrées avec une compression qui perd des détails.",
         unsupported: "elles utilisent un format que Trasluz ne sait pas lire\u{a0}; elles sont peut-être bonnes.",
         unordered: "les fichiers se lisent, mais ne forment pas une série ordonnée.",

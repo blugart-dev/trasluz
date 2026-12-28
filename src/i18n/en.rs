@@ -66,7 +66,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         derived: "It was computed from another series; for 3D the original is better, if present.",
         single: "It is a single image; it is not for 3D.",
         color: "These are colour images; they are viewed one by one, not in 3D.",
-        loose: "They are viewed one by one. They carry no position in the body (geometry), so they are not for 3D.",
+        loose: "They are viewed one by one. Trasluz finds no position in the body (geometry) in them, so it cannot use them in 3D.",
         unordered: "The files can be read, but they do not form one ordered series; it is not for 3D as it is.",
         blank: "It is blank, so it is not for 3D.",
         unusable: "It cannot be used in 3D.",
@@ -285,8 +285,8 @@ pub(super) static CATALOG: Catalog = Catalog {
             "{n} images are identical duplicates; they do no harm."
         ),
         no_geometry: plural!(
-            "{n} image carries no position in the body (geometry); it can be viewed, but not used in 3D.",
-            "{n} images carry no position in the body (geometry); they can be viewed, but not used in 3D."
+            "Trasluz finds no position in the body (geometry) in {n} image; it can be viewed, but not used in 3D.",
+            "Trasluz finds no position in the body (geometry) in {n} images; they can be viewed, but not used in 3D."
         ),
         no_rescale: plural!(
             "{n} CT image does not say how to turn its values into Hounsfield units; densities measured on it may be wrong.",
@@ -399,7 +399,7 @@ pub(super) static CATALOG: Catalog = Catalog {
         unreadable: "there are files that cannot be read.",
         lost_data: "there are images that seem to have lost a part.",
         blank: "there are blank images.",
-        no_geometry: "the images carry no position in the body; they are not for 3D.",
+        no_geometry: "Trasluz finds no position in the body in the images; it cannot use them in 3D.",
         lossy: "they were saved with lossy compression.",
         unsupported: "they use a format Trasluz cannot read; they may be fine.",
         unordered: "the files can be read, but do not form one ordered series.",

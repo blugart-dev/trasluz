@@ -152,6 +152,10 @@ See the performance and resource-bounds decisions in [decisions.md](decisions.md
   studies, which are not included, and never next to a scanner nor in a clinic. Lossy compressed values are approximations and
   must not be treated as quantitative measurements; compression method/ratio
   metadata beyond the warning is not surfaced.
+- **Positions kept elsewhere.** A reconstructed SPECT says where it lies inside
+  `DetectorInformationSequence` (0054,0022), and the mosaics of United Imaging in
+  private elements. They are not read: these images are seen one by one, without 3D,
+  and the check says that Trasluz finds no position, not that there is none.
 - **Unsupported encodings/formats:** other compressed syntaxes,
   16-bit RGB/YBR outside JPEG 2000, signed color, palette color in lossy
   JPEG or JPEG-LS,
