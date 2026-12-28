@@ -20,15 +20,16 @@ Imaging Archive, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 ## Status
 
-**Beta** (0.1.0-beta.7). Anything may change from one version to the next.
+**Beta** (0.1.0-beta.8). Anything may change from one version to the next.
 
 - **No clinician has tried it.** The way it measures, above all in a PET, has not been
   reviewed by a specialist.
 - **It was written largely with AI assistance.** AI agents, mainly Claude, wrote most of the
   code, the tests and these documents, directed by the maintainer. Do not assume that a person
   has checked every line.
-- It has automated tests on synthetic files, and its image decoders were compared with
-  OpenJPEG, libjpeg-turbo and CharLS (`tools/oracle`). It was also tried on public studies.
+- It has automated tests on synthetic files, also on thousands of broken ones, and its image
+  decoders were compared with OpenJPEG, libjpeg-turbo and CharLS (`tools/oracle`). It was
+  also tried on public studies.
   That is not a validation.
 - It speaks English, Spanish, French, German, Portuguese and Italian. **No native speaker has
   reviewed the last four.**

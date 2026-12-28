@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
-## Unreleased
+## 0.1.0-beta.8
 
 - **`nifti --all` could save the pixels of one person with the place and the name of file of
   another**, if the disc or the folder was changed while it worked and the names of the
@@ -30,6 +30,11 @@ with `0.`, anything may change from one to the next.
   and its pixels before anything is done.
 - A JPEG 2000 image whose last part does not say its length, which it may do, did not open
   if its size was odd: there is a byte of padding after it.
+- The viewer could stay open for ever after its page was closed, if the system had no
+  network ports left at that moment.
+- Every part that reads files, the viewer and the MCP server are now tried with thousands of
+  broken files and requests in each run of the tests (`tests/hostile`), and with as many as
+  wanted by hand.
 
 ## 0.1.0-beta.7
 
