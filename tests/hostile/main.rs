@@ -61,6 +61,11 @@ fn a_compressed_image_that_is_not_right() {
 }
 
 #[test]
+fn a_data_set_that_is_not_right_and_is_deflated() {
+    a_few_of("deflated");
+}
+
+#[test]
 fn a_folder_with_something_wrong() {
     a_few_of("folder");
 }

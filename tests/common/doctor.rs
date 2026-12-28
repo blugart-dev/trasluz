@@ -137,6 +137,15 @@ pub struct PackedEntry {
 }
 
 pub fn zip_packed(entries: &[PackedEntry]) -> Vec<u8> {
+    zip_of(entries, false)
+}
+
+/// With every size and place in 64 bits, as large ones have to be.
+pub fn zip_wide(entries: &[PackedEntry]) -> Vec<u8> {
+    zip_of(entries, true)
+}
+
+fn zip_of(entries: &[PackedEntry], wide: bool) -> Vec<u8> {
     let mut local = Vec::new();
     let mut central = Vec::new();
     for entry in entries {
@@ -151,12 +160,23 @@ pub fn zip_packed(entries: &[PackedEntry]) -> Vec<u8> {
         common.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
         common.extend_from_slice(&0u16.to_le_bytes());
 
+        let start = central.len();
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&common);
         central.extend_from_slice(&[0; 10]);
         central.extend_from_slice(&(local.len() as u32).to_le_bytes());
         central.extend_from_slice(entry.name.as_bytes());
+        if wide {
+            let header = &mut central[start..];
+            header[20..28].fill(0xFF);
+            header[30..32].copy_from_slice(&28u16.to_le_bytes());
+            header[42..46].fill(0xFF);
+            central.extend_from_slice(&[1, 0, 24, 0]);
+            for value in [entry.len, entry.payload.len(), local.len()] {
+                central.extend_from_slice(&(value as u64).to_le_bytes());
+            }
+        }
 
         local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         local.extend_from_slice(&common);
@@ -166,6 +186,20 @@ pub fn zip_packed(entries: &[PackedEntry]) -> Vec<u8> {
     let central_offset = local.len() as u32;
     let central_size = central.len() as u32;
     local.extend_from_slice(&central);
+    if wide {
+        let record = local.len() as u64;
+        local.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+        local.extend_from_slice(&44u64.to_le_bytes());
+        local.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let count = entries.len() as u64;
+        for value in [count, count, central_size.into(), central_offset.into()] {
+            local.extend_from_slice(&value.to_le_bytes());
+        }
+        local.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+        local.extend_from_slice(&[0; 4]);
+        local.extend_from_slice(&record.to_le_bytes());
+        local.extend_from_slice(&1u32.to_le_bytes());
+    }
     local.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
     local.extend_from_slice(&[0; 4]);
     local.extend_from_slice(&(entries.len() as u16).to_le_bytes());

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use common::cli::{dir_arg, trasluz, was_done};
 use common::doctor::*;
+use common::gunzip::crc32;
 use common::*;
 use serde_json::{Value, json};
 
@@ -89,6 +90,34 @@ fn doctor_reports_zip_method_and_short_truncated_dicom() {
             .to_lowercase()
             .contains("truncated")
     );
+}
+
+/// Large ones say their sizes and places in 64 bits, and small ones may too.
+#[test]
+fn a_zip_with_wide_numbers_is_read_as_any_other() {
+    let entry = |at: usize| {
+        let place = [0.0, 0.0, at as f64];
+        let mut spec = slice_spec("1.2.3.85.1", 2, 2, vec![1, 2, 3, 4], place);
+        let image_type = "ORIGINAL\\PRIMARY\\AXIAL";
+        tag_study_and_identity(&mut spec, "1.2.3.85", image_type, "A^B", "ID-A");
+        let data = image_bytes(&spec);
+        PackedEntry {
+            name: format!("IMAGES/I{at}"),
+            method: 8,
+            payload: deflate_stored(&data),
+            crc: crc32(&data),
+            len: data.len(),
+        }
+    };
+    let entries: Vec<PackedEntry> = (0..4).map(entry).collect();
+    let [narrow, wide] = [zip_packed(&entries), zip_wide(&entries)].map(|archive| {
+        let dir = TempDir::new("doctor-wide");
+        let json = doctor_with(&dir.write("copy.zip", &archive), &["--show-free-text"]);
+        assert_eq!(json["studies"].as_array().unwrap().len(), 1);
+        let found = problems(&json);
+        (json["studies"].clone(), json["summary"].clone(), found)
+    });
+    assert_eq!(narrow, wide);
 }
 
 #[test]

@@ -498,6 +498,38 @@ mod tests {
         }
     }
 
+    /// Pieces of noise, runs and what was said before, one after another, of sizes
+    /// around those where something changes.
+    #[test]
+    fn any_mixture_is_read_back_as_it_was() {
+        const SIZES: [usize; 12] = [1, 2, 3, 4, 5, 32, 258, 259, 4096, 32_767, 32_768, 40_000];
+        let mut state = 11u32;
+        let mut below = |count: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % count
+        };
+        for case in 0..120 {
+            let mut data: Vec<u8> = Vec::new();
+            for _ in 0..1 + below(12) {
+                let count = SIZES[below(SIZES.len())];
+                match below(4) {
+                    0 => data.extend(noise(count, case)),
+                    1 => data.extend(vec![below(256) as u8; count]),
+                    2 => {
+                        let few = 1 + below(5) as u8;
+                        data.extend(noise(count, case).iter().map(|one| one % few));
+                    }
+                    _ => {
+                        let from = below(data.len() + 1);
+                        let to = data.len().min(from + count);
+                        data.extend_from_within(from..to);
+                    }
+                }
+            }
+            assert!(size(&data) <= data.len() + 5 * (data.len() / PARTS + 2));
+        }
+    }
+
     #[test]
     fn it_looks_as_far_back_as_can_be_told() {
         let once = noise(WINDOW, 5);

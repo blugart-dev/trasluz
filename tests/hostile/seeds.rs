@@ -12,7 +12,7 @@ use crate::common::pack::Packer;
 use crate::common::viewer::image;
 use crate::common::*;
 
-const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
+pub const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
 const ENCAPSULATED: &str = "1.2.840.10008.1.2.1.98";
 const BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
 

@@ -23,7 +23,7 @@ use crate::common::pack::Packer;
 use crate::common::viewer::{image, parts};
 use crate::common::*;
 use crate::counting::MB;
-use crate::seeds::Seeds;
+use crate::seeds::{DEFLATED, Seeds};
 use crate::work;
 
 /// Their names and what they have. Those that are not of the folder start with `#`.
@@ -44,7 +44,7 @@ pub struct Target {
 /// can be set.
 pub const DECODING_MB: usize = 64;
 
-pub const ALL: [Target; 7] = [
+pub const ALL: [Target; 8] = [
     Target {
         name: "headers",
         most: 3 * DECODING_MB * MB,
@@ -57,6 +57,13 @@ pub const ALL: [Target; 7] = [
         most: 3 * DECODING_MB * MB,
         few: 6000,
         make: a_codec,
+        run: parse,
+    },
+    Target {
+        name: "deflated",
+        most: 3 * DECODING_MB * MB,
+        few: 3000,
+        make: a_deflated,
         run: parse,
     },
     Target {
@@ -159,6 +166,47 @@ fn a_codec(chance: &mut Chance, seeds: &Seeds) -> Files {
         a_frame(chance, &mut bytes, &other.bytes);
     }
     vec![(seed.name.clone(), bytes)]
+}
+
+/// A data set that is wrong and then compressed as it should be: it is read by a parser
+/// of its own, that a broken stream would not get to. Now and then it is very large.
+fn a_deflated(chance: &mut Chance, seeds: &Seeds) -> Files {
+    let head = file_meta(TS_EXPLICIT_LE);
+    let plain: Vec<(&str, &[u8])> = seeds.files[..seeds.compressed.start]
+        .iter()
+        .filter_map(|one| Some((one.name.as_str(), one.bytes.strip_prefix(&head[..])?)))
+        .collect();
+    let (name, data) = *chance.pick(&plain);
+    let mut data = data.to_vec();
+    for _ in 0..times(chance) {
+        match chance.one_in(4) {
+            true => anywhere(chance, &mut data, seeds.files[0].bytes.as_slice()),
+            false => an_element(chance, &mut data),
+        }
+    }
+    let mut stream = match chance.below(12) {
+        0..4 => deflate_stored(&data),
+        4 => {
+            let at = chance.below(data.len() + 1);
+            let end = (at + 1 + chance.below(300)).min(data.len());
+            let mut packer = Packer::new();
+            packer.bytes(&data[..at]);
+            if at < end {
+                packer.fill(&data[at..end], 1 << (10 + chance.below(17)));
+            }
+            packer.bytes(&data[at..]);
+            packer.finish()
+        }
+        _ => {
+            let mut packer = Packer::new();
+            packer.bytes(&data);
+            packer.finish()
+        }
+    };
+    if chance.one_in(6) {
+        anywhere(chance, &mut stream, &data);
+    }
+    vec![(name.to_string(), [file_meta(DEFLATED), stream].concat())]
 }
 
 fn parse(_: &Path, files: &Files) {
@@ -355,7 +403,10 @@ fn an_archive(chance: &mut Chance, seeds: &Seeds) -> Files {
         files.push(("inside.zip".to_string(), zip_packed(&inside)));
     }
     let entries: Vec<PackedEntry> = files.into_iter().map(|one| packed(chance, one)).collect();
-    let mut bytes = zip_packed(&entries);
+    let mut bytes = match chance.one_in(3) {
+        true => zip_wide(&entries),
+        false => zip_packed(&entries),
+    };
     let other = chance.pick(&seeds.files);
     if !chance.one_in(4) {
         for _ in 0..times(chance) {
