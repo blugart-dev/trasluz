@@ -24,7 +24,7 @@ body:
     attributes:
       label: Version
       description: It is in the name of the file that you downloaded.
-      placeholder: 0.1.0-beta.8
+      placeholder: 0.1.0-beta.9
     validations:
       required: true
   - type: dropdown

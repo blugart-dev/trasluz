@@ -3,6 +3,31 @@
 Versions follow [Semantic Versioning](https://semver.org). While they start
 with `0.`, anything may change from one to the next.
 
+## 0.1.0-beta.9
+
+Faults that public studies of other makers showed. None changes how an image is seen.
+
+- **A healthy tomosynthesis was said to have lost a part of its data.** Where every row of an
+  image ends at a sector of the disc, a black background up to the end of the row looked like a
+  lost sector. In clips and other images without an order, a hole that reaches the end of a row
+  and begins inside it no longer counts.
+- **A PDF or a 3D model inside a DICOM file was counted as an image that is broken.** The report
+  of many hospitals comes so. It is now a file that is not an image, as other reports and
+  annotations are, and the check no longer asks for another copy because of it.
+- **Slices that the scanner or the archive sent twice, with another number, made a series that did
+  not exist**, sometimes with a warning of missing slices, and `nifti --all` saved it. They
+  are now copies: one stays, and `duplicate_slices` says how many there were. Slices that are
+  equal in several moments of a scan, as the blank ones, still belong to each of them.
+- An image whose pixels are decimal numbers, as a parametric map, is said to be of a kind that
+  Trasluz cannot read, and not corrupt.
+- **Trasluz says that it finds no position in the body**, and not that the images have none. A
+  reconstructed SPECT, and the mosaics of United Imaging, keep it where it does not look yet.
+- `series` says that a radiograph has no place in the patient. It called it a parse error.
+- A file whose data are not written in the way that its header says, and that other programs open,
+  is one that does not follow the standard, and not a corrupt one.
+- The README says in which browsers the page has been tried, the real names of the files to
+  download, and where there is a public study to try it with.
+
 ## 0.1.0-beta.8
 
 - **`nifti --all` could save the pixels of one person with the place and the name of file of
