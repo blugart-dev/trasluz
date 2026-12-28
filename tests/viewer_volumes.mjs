@@ -80,6 +80,30 @@ const checks = {
     assert.equal(page.$("measures").hidden, true);
   },
 
+  // The name of a ball is not over a letter of the sides either.
+  async "its name leaves the letters in sight"() {
+    const page = await open("Cuerpo");
+    for (const y of [0.5, 2, 4, 9.5]) {
+      await ball(page, [page.size.width / 2, y, page.size.width / 2 + 1.5, y]);
+      const mark = page.$("tags").children.at(-1);
+      const left = parseFloat(mark.style.left), top = parseFloat(mark.style.top);
+      // Wherever the letter is.
+      for (const at of [undefined, [(left - 4) / STAGE.width, (top - 4) / STAGE.height]]) {
+        page.$("side-top").at = at;
+        page.resized();
+        const marks = page.$("tags").children;
+        assert(marks.length > 0);
+        for (const one of marks) {
+          const [x, z] = [parseFloat(one.style.left), parseFloat(one.style.top)];
+          for (const letter of page.letters) {
+            assert(x + 28 <= letter.left || letter.right <= x || z + 20 <= letter.top || letter.bottom <= z, `${y} ${at} ${x} ${z} ${JSON.stringify(letter)}`);
+          }
+        }
+      }
+      page.$("side-top").at = undefined;
+    }
+  },
+
   async "what is counted is outlined in every image, and nowhere else"() {
     const page = await open("Cuerpo");
     await ball(page, [10.5, 9.5, 14.5, 9.5]);
@@ -374,6 +398,9 @@ const checks = {
     page.click("overall");
     await page.settle();
     assert.deepEqual(hinted(page), ["no-volume"]);
+    // Nor a place of its own, and the program is not asked for what it has not.
+    assert.equal(page.series.value.endsWith("-all"), true);
+    assert.deepEqual(page.requests.filter((route) => /^p\/.*-all/.test(route)), []);
   },
 
   async "a view that is saved has them, with their numbers"() {

@@ -76,6 +76,50 @@ const checks = {
     }
   },
 
+  // The sides of the patient are always seen, wherever they are and whatever is measured.
+  async "no reading is over a letter of the sides"() {
+    const page = await open("Torax");
+    const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+    const clear = (what) => {
+      assert.equal(page.letters.length, 4);
+      for (const [i, one] of page.boxes.entries()) {
+        for (const letter of page.letters) assert(apart(one, letter), `${what} ${i}: ${JSON.stringify([one, letter])}`);
+        for (const other of page.boxes.slice(i + 1)) assert(apart(one, other), `${what} ${i}: one over another`);
+      }
+    };
+    const { width, height } = page.size;
+    let near = 0;
+    for (const at of [undefined, [0.5, 0.15], [0.45, 0.3]]) {
+      page.$("side-top").at = at;
+      for (const pointerType of ["mouse", "touch"]) {
+        for (let y = 1; y < height; y += 3) {
+          for (const tool of ["measure", "rectangle"]) {
+            drag(page, tool, [width * 0.3, y, width * 0.7, Math.min(height, y + 4)], { pointerType });
+            clear(`${tool} ${at} ${y} ${pointerType}`);
+            near++;
+            page.click("erase");
+          }
+        }
+      }
+    }
+    assert(near > 20);
+    // Several in one place, and enlarged so that they are not in sight.
+    for (let i = 0; i < 4; i++) drag(page, "measure", [width * 0.3, 3 + i, width * 0.7, 3 + i]);
+    clear("four");
+    for (let i = 0; i < 5; i++) {
+      page.wheel(-100, { ctrlKey: true, ...page.over([0.5, 0.9]) });
+      for (const one of page.boxes) for (const letter of page.letters) assert(apart(one, letter), "enlarged " + i);
+    }
+    // They move when something else is said over the image.
+    page.key("0");
+    page.click("erase");
+    drag(page, "measure", [width * 0.3, height * 0.5, width * 0.7, height * 0.5]);
+    const [{ left, top }] = page.boxes;
+    page.$("side-top").at = [left / STAGE.width, top / STAGE.height];
+    page.resized();
+    clear("moved");
+  },
+
   async "one is taken away, or all"() {
     const page = await open("Torax");
     assert.equal(page.$("measures").hidden, true);
@@ -255,6 +299,12 @@ const checks = {
     // Not from where there is none.
     drag(page, "rectangle", [50, 90, 60, 95]);
     assert.deepEqual(hinted(page), ["outside-scale"]);
+    // Nor is how to do it forgotten if nothing was measured yet.
+    page.click("erase");
+    drag(page, "rectangle", [50, 90, 60, 95]);
+    assert.deepEqual(hinted(page), ["how-to-area", "outside-scale"]);
+    drag(page, "rectangle", [40, 40, 80, 60]);
+    assert.deepEqual(hinted(page), []);
     assert.equal(page.readings.length, 1);
     // Nor to where there is another, or none; and it is said.
     for (const ends of [[90, 60, 119, 99], [70, 70, 12, 20.5]]) {

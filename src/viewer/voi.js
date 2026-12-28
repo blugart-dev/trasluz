@@ -102,13 +102,16 @@ window.volumeStore = function (changed) {
 // `shown` gives the image on the screen, if any, and `name` its name if it is the
 // one that is wanted; `planes` has where the images are; `over` gives the number of
 // the PET with SUV that is over the image, if any: then they are of that one; `visit`
-// goes to a place of the patient; and `added` is told of a volume that is new.
+// goes to a place of the patient; `added` is told of a volume that is new; and `roomFor`
+// gives, of some places, one that leaves the letters of the sides in sight.
 window.petVolumes = function (viewer) {
   "use strict";
-  const { $, shown, name, store, planes, over, visit, added } = viewer;
+  const { $, shown, name, store, planes, over, visit, added, roomFor } = viewer;
   const { spot, height, parts } = window.planeMath;
   const stage = $("stage"), canvas = $("picture"), series = $("series"), tags = $("tags");
   const list = $("volumes-list"), rule = $("rule"), from = $("from");
+  // The room that the name of one takes, to each side.
+  const TAG = 28;
   const texts = list.dataset, lang = document.documentElement.lang;
   const number = (value, most, least = most) => (Number(value.toFixed(most)) || 0)
     .toLocaleString(lang, { minimumFractionDigits: least, maximumFractionDigits: most });
@@ -270,21 +273,28 @@ window.petVolumes = function (viewer) {
           const [wide, high] = [across(side.x + side.across) - x, down(side.y + side.down) - y];
           sides.push(window.ovalOf(x, y, wide, high));
           if (handles && wide > 12) sides.push(...[-3, 3].map((far) => `M${x} ${y}H${x + far}M${x} ${y}V${y + far}`));
-          // Up and to the right of it.
-          corner = [x + wide * Math.SQRT1_2, y - high * Math.SQRT1_2];
+          corner = [x, y, wide * Math.SQRT1_2, high * Math.SQRT1_2];
         } else if (rows) {
-          corner = [across(Math.max(...rows.map(([, , to]) => to))), down(Math.min(...rows.map(([y]) => y)))];
+          const [from, to] = [Math.min(...rows.map(([, one]) => one)), Math.max(...rows.map(([, , one]) => one))].map(across);
+          const [top, bottom] = [rows[0][0], rows.at(-1)[0] + 1].map(down);
+          corner = [(from + to) / 2, (top + bottom) / 2, (to - from) / 2, (bottom - top) / 2];
         }
-        if (corner) marks.push({ text: "V" + (i + 1), left: corner[0] + 4, top: corner[1] - 12 });
+        if (corner) marks.push({ text: "V" + (i + 1), corner });
       });
     }
     put("outlines", paths);
     put("balls", sides);
-    tags.replaceChildren(...marks.map(({ text, left, top }) => {
+    const inside = (value, side) => Math.max(0, Math.min(side - TAG, value));
+    tags.replaceChildren(...marks.map(({ text, corner: [x, y, wide, high] }) => {
       const mark = document.createElement("p");
       mark.textContent = text;
-      const inside = (value, side) => Math.max(0, Math.min(side - 28, value));
-      Object.assign(mark.style, { left: inside(left, stage.clientWidth) + "px", top: inside(top, stage.clientHeight) + "px" });
+      // Up and to the right of it, or at another corner, or a little further.
+      const places = [0, TAG].flatMap((more) => [[1, -1], [-1, -1], [1, 1], [-1, 1]].map(([right, lower]) => [
+        inside(x + right * (wide + more) + (right > 0 ? 4 : -TAG), stage.clientWidth),
+        inside(y + lower * (high + more) - 12, stage.clientHeight),
+      ]));
+      const [left, top] = roomFor(places, [TAG, TAG], []);
+      Object.assign(mark.style, { left: left + "px", top: top + "px" });
       return mark;
     }));
   }

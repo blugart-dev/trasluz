@@ -68,6 +68,26 @@ const checks = {
     assert(save(page).texts.includes(window + " · Invertida"));
   },
 
+  // Where there is little room the page puts a letter below what is next to it, and
+  // so does the picture.
+  async "each text is where it is on the screen"() {
+    const page = await open();
+    page.$("side-bottom").at = [0.5, 0.8];
+    page.$("position").at = [0.6, 1];
+    const saved = save(page);
+    for (const [id, text] of [["side-bottom", "P"], ["position", page.$("position").textContent.split("\n")[0]]]) {
+      const { left, top, width, height } = page.$(id).getBoundingClientRect();
+      const place = [left - STAGE.left, top - STAGE.top, width, height];
+      assert(saved.drawn.some((one) => one.what === "box" && near(one.place, place)), id);
+      const its = saved.drawn.find((one) => one.text === text).place;
+      assert(its[0] >= place[0] && its[1] >= place[1] && its[1] + its[3] <= place[1] + height, id);
+    }
+    // One that just fits on the screen is not broken in two, one over the other.
+    page.$("position").tight = true;
+    const { texts } = save(page);
+    for (const line of page.$("position").textContent.split("\n")) assert(texts.includes(line), `${line} in ${texts}`);
+  },
+
   async "the description and the date only if they are asked for"() {
     const page = await open();
     const about = page.$("about").textContent;

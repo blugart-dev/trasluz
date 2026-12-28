@@ -9,6 +9,8 @@
 window.planeStore = function (arrived) {
   "use strict";
   const known = new Map(); // from a number of series to its planes
+  // The slices of a series, or its cuts.
+  const PLACED = /^\d+(-(sag|cor|tra))?$/;
 
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   function plane(numbers) {
@@ -32,8 +34,10 @@ window.planeStore = function (arrived) {
     arrived();
   }
 
-  // Undefined while they are not known.
+  // Undefined while they are not known. All of a body at once has no place: the
+  // program is not asked for it.
   function of(series) {
+    if (!PLACED.test(series)) return [];
     if (!known.has(series)) ask(series);
     return known.get(series);
   }
@@ -42,7 +46,6 @@ window.planeStore = function (arrived) {
     // That of an image by its name, "series/image".
     at(name) {
       const [series, index] = name.split("/");
-      if (!/^\d+(-(sag|cor|tra))?$/.test(series)) return null;
       const some = of(series);
       return some && some[index] || null;
     },

@@ -31,9 +31,9 @@ Imaging Archive, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
   decoders were compared with OpenJPEG, libjpeg-turbo and CharLS (`tools/oracle`). It was
   also tried on public studies.
   That is not a validation.
-- **The page has been tried in Chrome and Edge on Windows, and nowhere else**: the two share an
-  engine. It has not been tried in Firefox, in Safari or on a real phone or tablet. The tests of
-  the page run in Node, without a browser.
+- **The page has been tried in Chrome and Edge on Windows**, which share an engine, and in
+  Firefox only headless, with Playwright. It has not been tried in Safari or on a real phone or
+  tablet. The tests of the page run in Node, without a browser.
 - It speaks English, Spanish, French, German, Portuguese and Italian. **No native speaker has
   reviewed the last four.**
 

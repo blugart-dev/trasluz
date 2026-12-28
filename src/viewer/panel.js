@@ -175,9 +175,10 @@ window.imagePanel = function (given) {
       const alike = "alike" in series.selectedOptions[0].dataset;
       grey.use(image, alike);
       loader.use(current, image);
-      draw();
     }
+    // Before what goes on the image, which has to leave room for it.
     fusion.tell();
+    if (image) draw();
     tell();
     page.seen();
   }
@@ -424,6 +425,9 @@ window.imagePanel = function (given) {
     framing.fit();
     page.seen();
   }).observe(stage);
+  // What is said over the image takes more room, or less: a letter may be elsewhere.
+  const said = new ResizeObserver(() => ruler.draw());
+  for (const id of ["over-top", "over-bottom"]) said.observe($(id));
 
   const self = {
     suffix, choose, cross, fit: framing.fit, press: hands.press, fits: framing.fits, most: framing.most,

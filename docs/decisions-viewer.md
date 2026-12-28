@@ -73,7 +73,14 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
 - What is measured is written on the image, next to the line: who measures looks
   there. It goes above the line, or where it fits whole, off it and off the other
   readings, and further from a finger, which would cover it. How to measure is said
-  over the image until there is one.
+  next to the buttons until there is one, and not over the image: in a small one it covered
+  the letters of the sides. Why it cannot be done there is said over the image, where one looks.
+- **The letters of the sides are never under another text**: without them the left may be taken for
+  the right. All that is said over an image is in one grid (`#over` in `viewer.css`), where no
+  text has a place of its own over another, so it does not depend on how long each one is in
+  each language. It goes by the size of each image and not of the window. Where there is no
+  height for everything, the texts of the corners are cut, with dots, and the letters stay at their
+  edges. What is measured and the names of the balls go where the letters leave room.
 - A press that does not move measures nothing, and so does a second finger. A
   measurement belongs to one image and stays there: only its points are kept, in the
   `sessionStorage` of the tab, and what they say is worked out again from the pixels.
@@ -313,5 +320,5 @@ Three planes, and what follows from them, are in [decisions-planes.md](decisions
   find it when coming back from the report. Nothing else is kept.
 - The page is tested by Node with a small imitation of a browser, in
   `tests/browser`: no dependencies, and the runners of the CI have it.
-  It does not test how the page looks. Buttons without effect are `aria-disabled`
+  It does not test how the page looks: where the texts are is made up there. Buttons without effect are `aria-disabled`
   and not `disabled`: some browsers send the keys of a disabled one nowhere.

@@ -18,7 +18,9 @@ window.imageRuler = function (viewer) {
     measure: "how-to-measure", angle: "how-to-angle", ellipse: "how-to-area", rectangle: "how-to-area",
     volume: "how-to-volume",
   };
-  const volumes = window.petVolumes({ $, shown, name, store: measures.volumes, ...viewer.volumes });
+  // What is said over the image of what stops them, or of what comes next.
+  const STOPS = ["second-line", "cannot-measure", "no-areas", "outside-scale", "no-volume"];
+  const volumes = window.petVolumes({ $, shown, name, store: measures.volumes, roomFor, ...viewer.volumes });
   let tool = null;
   let drawing = null;       // what the hand is drawing
   let first = null;         // the first line of an angle that has no second one
@@ -122,7 +124,25 @@ window.imageRuler = function (viewer) {
     return [[across, top - away - size[1]], [right + away, down], [left - away - size[0], down], [across, bottom + away]];
   }
 
-  // Next to what it is of and, if there is where, not over another reading.
+  // Where these are, in points of the stage: [left, top, right, bottom].
+  function boxes(ids) {
+    const around = stage.getBoundingClientRect();
+    return ids.map((id) => $(id).getBoundingClientRect()).filter(({ width }) => width)
+      .map(({ left, top, width, height }) => [left - around.left, top - around.top, left - around.left + width, top - around.top + height]);
+  }
+  const letters = () => boxes(["side-left", "side-right", "side-top", "side-bottom"]);
+  const apart = (a, b) => a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1];
+
+  // The first of some places, of something of this size, where it is over none of
+  // `taken` nor over a letter of the sides. If there is none, at least not over a letter.
+  function roomFor(places, [width, height], taken) {
+    const sides = letters();
+    const free = (others) => ([left, top]) => others.every((one) => apart(one, [left, top, left + width, top + height]));
+    return places.find(free([...taken, ...sides])) || places.find(free(sides)) || places[0];
+  }
+
+  // Next to what it is of and, if there is where, not over another reading, nor over
+  // what is said in the corners.
   function put(reading, one, ends, taken) {
     const size = [reading.offsetWidth, reading.offsetHeight];
     const room = [stage.clientWidth - size[0], stage.clientHeight - size[1]];
@@ -131,18 +151,18 @@ window.imageRuler = function (viewer) {
     // Outside of a ball, and not next to its radius.
     const places = one.kind === "volume" ? besideArea([x - far, y - far, x + far, y + far], size, inside)
       : (isArea(one.kind) ? besideArea : besideLine)(ends, size, inside);
-    const box = ([left, top]) => [left, top, left + size[0], top + size[1]];
-    const free = (place) => taken.every(([left, top, right, bottom]) => {
-      const mine = box(place);
-      return mine[2] <= left || right <= mine[0] || mine[3] <= top || bottom <= mine[1];
-    });
     const fits = places.filter((place) => place.every((value, i) => value === inside(value, i)));
-    // Otherwise, as near as there is room above or below the others.
-    const around = taken.flatMap(([left, top, , bottom]) => [[left, top - size[1]], [left, bottom]])
-      .map((place) => place.map(inside));
-    const [left, top] = fits.find(free) || (fits.length ? around.find(free) || fits[0] : places[0].map(inside));
+    const near = fits.length ? fits : [places[0].map(inside)];
+    // Otherwise, as near as there is room around what is there.
+    const corners = boxes(["plane", "shade", "scale", "position", "gap", ...STOPS]);
+    const away = ([left, top]) => Math.hypot(left - near[0][0], top - near[0][1]);
+    const around = [...taken, ...corners, ...letters()].flatMap(([left, top, right, bottom]) => [
+      [near[0][0], top - size[1]], [near[0][0], bottom], [left - size[0], near[0][1]], [right, near[0][1]],
+      [left, top - size[1]], [left, bottom],
+    ]).map((place) => place.map(inside)).sort((a, b) => away(a) - away(b));
+    const [left, top] = roomFor([...near, ...around], size, [...taken, ...corners]);
     Object.assign(reading.style, { left: left + "px", top: top + "px" });
-    taken.push(box([left, top]));
+    taken.push([left, top, left + size[0], top + size[1]]);
   }
 
   function outline(kind, [x1, y1, x2, y2]) {
@@ -210,13 +230,15 @@ window.imageRuler = function (viewer) {
     const all = [...has(), ...(drawing ? [drawing] : [])];
     const shapes = image ? all.map((one) => ({ one, says: read(one) })) : [];
     for (const id of Object.keys(HINTS)) $(id).setAttribute("aria-pressed", String(id === tool));
-    // They are over the image, where one would begin to measure.
-    const done = tool === "volume" ? volumes.some : shapes.some(({ one, says }) => says && HINTS[one.kind] === HINTS[tool]);
-    let hint = why;
-    if (can) hint = outside ? "outside-scale" : drawing ? null : first ? "second-line" : done ? null : HINTS[tool];
-    for (const id of [...Object.values(HINTS), "second-line", "cannot-measure", "no-areas", "outside-scale", "no-volume"]) {
-      $(id).hidden = id !== hint;
-    }
+    // How to do it is said until it is done, next to the tools. While the hand draws
+    // that does not change: with it would change the room for the image.
+    const done = tool === "volume" ? volumes.some
+      : shapes.some(({ one, says }) => says && one !== drawing && HINTS[one.kind] === HINTS[tool]);
+    const how = can && !done && !first ? HINTS[tool] : null;
+    // And what stops it, over the image, where one looks.
+    const hint = !can ? why : outside ? "outside-scale" : first && !drawing ? "second-line" : null;
+    for (const id of new Set(Object.values(HINTS))) $(id).hidden = id !== how;
+    for (const id of STOPS) $(id).hidden = id !== hint;
     stage.classList.toggle("measuring", can);
     stage.classList.toggle("still", Boolean(tool) && !can);
     drawAll(shapes.filter(({ one, says }) => says || one === drawing));

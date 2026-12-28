@@ -14,6 +14,13 @@ const scripts = await Promise.all([...html.matchAll(/<script src="([^"]+)"/g)].m
 const written = (value) => value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 // Not at the corner of the window, and with a size that is not whole.
 export const STAGE = { left: 37, top: 121.5, width: 800, height: 400 };
+// What is said over an image, and where in it: from 0 at the left and the top to 1.
+const SAID = {
+  "side-left": [0, 0.5], "side-right": [1, 0.5], "side-top": [0.5, 0], "side-bottom": [0.5, 1],
+  plane: [0, 0], shade: [0, 0], scale: [1, 0], value: [0, 1], position: [1, 1],
+  "second-line": [0.5, 0], "cannot-measure": [0.5, 0], "no-areas": [0.5, 0], "outside-scale": [0.5, 0], "no-volume": [0.5, 0],
+  gap: [0.5, 1],
+};
 
 class Classes extends Set {
   remove(name) { this.delete(name); }
@@ -68,7 +75,18 @@ class Element {
   }
   closest(list) { return this.matches(list) ? this : null; }
   setPointerCapture() {}
+  // Of a text over the image: a test may put it elsewhere with `at`, as the page does
+  // where there is little room.
+  said([across, down]) {
+    const isScale = this.attributes.id.startsWith("scale"), lines = this.textContent.split("\n");
+    if (this.hidden || !isScale && !this.textContent) return { left: 0, top: 0, width: 0, height: 0 };
+    const wide = 8 * Math.max(...lines.map((line) => line.length)) + (this.tight ? 2 : 12);
+    const width = isScale ? 130 : wide, height = isScale ? 40 : 22 * lines.length;
+    return { left: STAGE.left + 4 + across * (STAGE.width - 8 - width), top: STAGE.top + 4 + down * (STAGE.height - 8 - height), width, height };
+  }
   getBoundingClientRect() {
+    const place = SAID[this.attributes.id?.replace(/-[bc]$/, "")];
+    if (place) return this.said(this.at ?? place);
     if (!this.attributes.id?.startsWith("picture")) return { ...STAGE };
     const side = (name) => parseFloat(this.style[name]);
     return { left: STAGE.left + side("left"), top: STAGE.top + side("top"), width: side("width"), height: side("height") };
@@ -191,6 +209,7 @@ export class Page {
       clearTimeout: (timer) => { if (timer && !timer.done) { clearTimeout(timer.id); this.finish(timer); } },
       Path2D: class { constructor(path) { this.path = path; } },
       URL: { createObjectURL: (blob) => blob, revokeObjectURL() {} },
+      getComputedStyle: () => ({ fontSize: "16px" }),
       ResizeObserver: class { constructor(what) { page.sized.push(what); } observe() {} },
       fetch: (route) => this.fetch(route),
     });
@@ -328,6 +347,13 @@ export class Page {
     return this.$("readings").children.map((one) => {
       const left = parseFloat(one.style.left), top = parseFloat(one.style.top);
       return { left, top, right: left + one.offsetWidth, bottom: top + one.offsetHeight };
+    });
+  }
+  // Those of the letters of its sides.
+  get letters() {
+    return ["side-left", "side-right", "side-top", "side-bottom"].map((id) => this.$(id)).filter((one) => one.textContent).map((one) => {
+      const { left, top, width, height } = one.getBoundingClientRect();
+      return { left: left - STAGE.left, top: top - STAGE.top, right: left - STAGE.left + width, bottom: top - STAGE.top + height };
     });
   }
   off(id) { return this.$(id).attributes["aria-disabled"] === "true"; }

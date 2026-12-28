@@ -401,7 +401,7 @@ const checks = {
         const mm = Math.hypot(image.width / 2 * image.col, image.height / 2 * image.row);
         assert.equal(page.reading, "≈ " + mm.toLocaleString(page.root.lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " mm");
         assert.equal(page.where, place, "measuring does not move");
-        assert.equal(page.$("how-to-measure").hidden, true, "it would cover what is measured");
+        assert.equal(page.$("how-to-measure").hidden, true, "it is known by now");
         page.key("ArrowUp");
         assert.equal(page.reading, "");
         await page.settle();
@@ -418,7 +418,7 @@ const checks = {
   // shows of the rest of the page.
   async "the reading is next to the line, off it and in sight"() {
     const inside = html.slice(html.indexOf('id="stage"'), html.indexOf('id="slices"'));
-    for (const id of ["readings", "how-to-measure", "cannot-measure"]) assert(inside.includes(`id="${id}"`), id);
+    for (const id of ["readings", "cannot-measure"]) assert(inside.includes(`id="${id}"`), id);
     const page = new Page();
     await page.settle();
     page.click("measure");
@@ -468,6 +468,30 @@ const checks = {
         assert(box.left >= 0 && box.top >= 0 && box.right <= width && box.bottom <= height, JSON.stringify(box));
       }
     }
+  },
+
+  // It is long, and in a small image it covered the letters of its sides.
+  async "how to measure is said next to the tools, and not over the image"() {
+    const tools = html.slice(html.indexOf('id="tools"'), html.indexOf('id="measures"'));
+    for (const id of ["how-to-measure", "how-to-angle", "how-to-area", "how-to-volume"]) {
+      assert(tools.includes(`id="${id}"`), id);
+    }
+    // All that is said over the image takes turns in one place, so that nothing is
+    // over something else.
+    const over = html.slice(html.indexOf('id="over"'), html.indexOf('id="slices"'));
+    for (const id of ["side-left", "side-right", "side-top", "side-bottom", "plane", "shade", "scale", "value", "position",
+      "gap", "second-line", "cannot-measure", "no-areas", "outside-scale", "no-volume"]) {
+      assert(over.includes(`id="${id}"`), id);
+    }
+    // While the hand draws the page does not change: the image would move under it.
+    const page = new Page();
+    await page.settle();
+    page.click("measure");
+    page.stage.fire("pointerdown", page.over([0.3, 0.3]));
+    page.stage.fire("pointermove", page.over([0.6, 0.6]));
+    assert(page.reading && !page.$("how-to-measure").hidden);
+    page.stage.fire("pointerup", page.over([0.6, 0.6]));
+    assert(page.reading && page.$("how-to-measure").hidden);
   },
 
   // "≈ 0,0 mm" is nobody's answer, and it took away the good one.

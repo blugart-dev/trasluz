@@ -143,19 +143,14 @@ fn cine(lang: Language) -> String {
 /// The image and all that is on it.
 fn screen(lang: Language) -> String {
     let texts = &lang.texts().viewer;
-    let sides = ["left", "right", "top", "bottom"]
-        .map(|side| format!("<span class=\"side\" id=\"side-{side}\"></span>"))
-        .concat();
-    // What is said of measuring, over the image: one at a time.
+    let [left, right, top, bottom] = ["left", "right", "top", "bottom"]
+        .map(|side| format!("<span class=\"side\" id=\"side-{side}\"></span>"));
+    // What is said of measuring there, over the image: one at a time.
     let hints = [
-        ("how-to-measure", texts.how_to_measure),
-        ("how-to-angle", texts.how_to_angle),
         ("second-line", texts.second_line),
-        ("how-to-area", texts.how_to_area),
         ("cannot-measure", texts.cannot_measure),
         ("no-areas", texts.no_areas),
         ("outside-scale", texts.outside_scale),
-        ("how-to-volume", texts.how_to_volume),
         ("no-volume", texts.no_volume),
     ]
     .map(|(id, text)| {
@@ -177,17 +172,26 @@ fn screen(lang: Language) -> String {
 <div id=\"tags\" aria-hidden=\"true\"></div>
 <svg id=\"ruler\" aria-hidden=\"true\"><path class=\"under\"/><path/></svg>
 <div id=\"readings\" aria-hidden=\"true\"></div>
-{sides}
-<p id=\"plane\"></p>
-<p id=\"scale\" data-lost=\"{pet_unreadable}\" data-gap=\"{pet_gap}\" data-far=\"{pet_far}\" data-part=\"{pet_part}\" hidden><span id=\"scale-bar\"></span><span id=\"scale-text\"></span><span id=\"scale-none\" role=\"status\" hidden></span></p>
-<p id=\"value\" data-pet=\"{pet}\"></p>
-<p id=\"shade\" data-width=\"{width}\" data-level=\"{level}\"></p>
-<p id=\"position\" data-thickness=\"{thickness}\" data-spacing=\"{spacing}\"></p>
 <p id=\"unreadable\" role=\"status\" hidden>{cannot_show}</p>
 <p id=\"refused\" role=\"status\" hidden></p>
 <p id=\"loading\" role=\"status\">{loading}</p>
+<div id=\"over\">
+<div id=\"over-top\">
 {hints}
+<div class=\"corners\"><p id=\"plane\"></p>
+<p id=\"shade\" data-width=\"{width}\" data-level=\"{level}\"></p>
+{top}
+<p id=\"scale\" data-lost=\"{pet_unreadable}\" data-gap=\"{pet_gap}\" data-far=\"{pet_far}\" data-part=\"{pet_part}\" hidden><span id=\"scale-bar\"></span><span id=\"scale-text\"></span><span id=\"scale-none\" role=\"status\" hidden></span></p></div>
+</div>
+{left}
+{right}
+<div id=\"over-bottom\">
+<div class=\"corners\"><p id=\"value\" data-pet=\"{pet}\"></p>
+{bottom}
+<p id=\"position\" data-thickness=\"{thickness}\" data-spacing=\"{spacing}\"></p></div>
 <p id=\"gap\" role=\"status\" hidden></p>
+</div>
+</div>
 </div>
 <div id=\"slices\">{previous}<span id=\"track\"><span id=\"marks\" aria-hidden=\"true\"></span><input type=\"range\" id=\"slice\" min=\"1\" value=\"1\" aria-label=\"{image}\"></span>{next}<output id=\"where\" for=\"slice\"></output></div>
 {cine}
@@ -260,6 +264,18 @@ fn tools(lang: Language) -> String {
     .map(|(id, text)| switch(id, text))
     .concat();
     let volume = switch("volume", texts.volume).replacen('>', " hidden>", 1);
+    // Next to the buttons, and not over the image, which they would cover.
+    let how_to = [
+        ("how-to-measure", texts.how_to_measure),
+        ("how-to-angle", texts.how_to_angle),
+        ("how-to-area", texts.how_to_area),
+        ("how-to-volume", texts.how_to_volume),
+    ]
+    .map(|(id, text)| {
+        let text = esc(text);
+        format!("<p class=\"how-to\" id=\"{id}\" role=\"status\" hidden>{text}</p>")
+    })
+    .join("\n");
     format!(
         "<div id=\"tools\">
 <button type=\"button\" id=\"overall\" data-overall=\"{overall}\" data-slices=\"{slices}\" hidden>{overall}</button>
@@ -271,6 +287,7 @@ fn tools(lang: Language) -> String {
 <p id=\"about-fusion\" role=\"status\" hidden>{about_fusion}</p>
 </div>
 <div class=\"buttons\">{measuring}{volume}</div>
+{how_to}
 <div id=\"measures\" hidden><ol id=\"list\" aria-live=\"polite\"{list_texts}></ol>{erase}</div>
 {volumes}
 <div id=\"saving\"><button type=\"button\" id=\"save\" data-caveat=\"{saved_caveat}\" data-width=\"{width_text}\" data-level=\"{level_text}\" data-inverted=\"{inverted}\">{save_view}</button><label id=\"with-about\" hidden><input type=\"checkbox\" id=\"named\"> {save_about}</label>

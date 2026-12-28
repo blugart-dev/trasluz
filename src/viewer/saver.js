@@ -54,24 +54,29 @@ window.viewSaver = function (viewer) {
     return all;
   }
 
-  // A text over the image. `across` and `down` are where in the stage, from 0 at
-  // the left and the top to 1; it is as near as this to its sides. From the line
-  // `warned` on it is a warning.
-  function label(pen, text, [across, down], size, room, { warned = Infinity, least = 0 } = {}) {
-    if (!text) return;
-    const all = text.split("\n"), high = size * 1.4;
+  // An element over the image, where it is on the screen: there none is over a
+  // letter of the sides. It says these texts, each one with its colour, below what takes
+  // `lead` of its height. Gives its box, or null if it is not seen.
+  function label(pen, id, texts, lead = 0) {
+    const element = $(id), box = element.getBoundingClientRect(), around = stage.getBoundingClientRect();
+    if (!box.width) return null;
+    const [left, top] = [box.left - around.left, box.top - around.top];
+    const size = parseFloat(getComputedStyle(element).fontSize);
     pen.font = font(size);
-    const wide = Math.max(least, ...all.map((line) => pen.measureText(line).width)) + 12;
-    const gap = 4, left = gap + across * (room[0] - wide - 2 * gap);
-    const top = gap + down * (room[1] - high * all.length - 2 * gap);
+    // Those of the picture may be a little wider than those of the screen: what fits there
+    // in a line has to fit here too, and is made narrower if it does not.
+    const all = texts.flatMap(([text, color]) => text.split("\n").flatMap((one) => lines(pen, one, box.width)).map((one) => [one, color]));
+    const high = (box.height - lead) / Math.max(1, all.length);
     pen.fillStyle = BACK;
-    pen.fillRect(left, top, wide, high * all.length);
+    pen.fillRect(left, top, box.width, box.height);
     pen.textAlign = "left";
-    all.forEach((line, i) => {
-      pen.fillStyle = i < warned ? TEXT : WARN;
-      const at = across === 1 ? left + wide - 6 - pen.measureText(line).width : left + 6;
-      pen.fillText(line, at, top + (i + 0.5) * high);
+    all.forEach(([line, color], i) => {
+      const most = box.width - 4, wide = Math.min(most, pen.measureText(line).width), spare = most - wide;
+      const from = { position: Math.max(0, spare - 4), scale: Math.min(4, spare) }[id] ?? spare / 2;
+      pen.fillStyle = color;
+      pen.fillText(line, left + 2 + from, top + lead + (i + 0.5) * high, most);
     });
+    return { left, top, width: box.width };
   }
 
   function stroke(pen, id, color, under, dashes) {
@@ -153,24 +158,19 @@ window.viewSaver = function (viewer) {
   }
 
   // What each colour of the PET is worth, and that there is none here, if so.
-  function scale(pen, room) {
+  function scale(pen) {
     if ($("scale").hidden) return;
-    const wide = 100, size = 14.4;
     const lost = $("scale").classList.contains("lost"), text = $("scale-text").textContent;
-    if (lost) {
-      label(pen, text, [1, 0], size, room, { warned: 0 });
-      return;
-    }
-    pen.font = font(size);
-    const none = $("scale-none").hidden ? [] : lines(pen, $("scale-none").textContent, 12 * size);
-    label(pen, ["", text, ...none].join("\n"), [1, 0], size, room, { warned: 2, least: wide });
-    const left = room[0] - 10 - wide;
+    const none = lost || $("scale-none").hidden ? [] : [[$("scale-none").textContent, WARN]];
+    const box = label(pen, "scale", [[text, lost ? WARN : TEXT], ...none], lost ? 0 : 10);
+    if (lost || !box) return;
+    const left = box.left + 6, wide = box.width - 12;
     const colours = pen.createLinearGradient(left, 0, left + wide, 0);
     for (const [part, colour] of [[0, "#000"], [1 / 3, "#f00"], [2 / 3, "#ff0"], [1, "#fff"]]) {
       colours.addColorStop(part, colour);
     }
     pen.fillStyle = colours;
-    pen.fillRect(left, 10, wide, 8);
+    pen.fillRect(left, box.top + 2, wide, 8);
   }
 
   // All of it, in the measures of the screen but as sharp as the image.
@@ -203,12 +203,10 @@ window.viewSaver = function (viewer) {
     marks(pen);
     stroke(pen, "ruler", LINE, 5, []);
     readings(pen);
-    const texts = [
-      ["side-left", [0, 0.5], 16], ["side-right", [1, 0.5], 16], ["side-top", [0.5, 0], 16], ["side-bottom", [0.5, 1], 16],
-      ["plane", [0, 0], 14.4], ["position", [1, 1], 14.4],
-    ];
-    for (const [id, where, size] of texts) label(pen, $(id).textContent, where, size, room);
-    scale(pen, room);
+    for (const id of ["side-left", "side-right", "side-top", "side-bottom", "plane", "position"]) {
+      if ($(id).textContent) label(pen, id, [[$(id).textContent, TEXT]]);
+    }
+    scale(pen);
     // Over what is enlarged and does not fit.
     pen.fillStyle = "#12161b";
     pen.fillRect(0, room[1], room[0], height - room[1]);

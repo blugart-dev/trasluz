@@ -126,6 +126,8 @@ input[type="number"] {
 input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 
 #screens, #screen { display: flex; flex: 1 0 auto; flex-direction: column; min-width: 0; }
+/* What is with an image goes by how wide that image is, and not the window. */
+#screen { container-type: inline-size; }
 #screens { gap: 8px; }
 /* Two images: how they go together, always next to them, and which one has the
    tools and the keys. */
@@ -146,6 +148,8 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   align-items: center;
   justify-content: center;
   min-height: 220px;
+  /* What is said over it goes by its size. */
+  container-type: size;
   background: #000;
   border-radius: 8px;
   overflow: hidden;
@@ -196,24 +200,32 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #readings p::before { content: attr(data-number) " "; color: var(--muted); font-size: .8em; }
 #readings p:only-child { font-size: 1.2rem; }
 #readings p:only-child::before { content: none; }
+/* All that is said over an image. Each thing has its own place in here, and none
+   has one of its own over the stage: so the letters of the sides, which must always be
+   seen, are never under another text, however long it is. The two at the sides are in the
+   middle while what is above and below leaves it free. */
+#over { position: absolute; inset: 0; display: grid; grid-template: minmax(min-content, 1fr) auto minmax(min-content, 1fr) / minmax(0, 1fr) minmax(0, 1fr); pointer-events: none; }
+#over-top { grid-area: 1 / 1 / 2 / -1; align-self: start; }
+#over-bottom { grid-area: 3 / 1 / 4 / -1; align-self: end; }
+.corners { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; gap: 4px; padding: 4px; }
+#over-bottom .corners { align-items: end; }
+.corners > * { grid-row: 1; max-width: 100%; overflow-wrap: break-word; }
+.corners > .side { grid-column: 2; }
+:is(#plane, #shade, #value) { grid-column: 1; justify-self: start; }
+:is(#scale, #position) { grid-column: 3; justify-self: end; }
 /* Over any image, light or dark. */
-.side, #value, #position, #plane, #shade { position: absolute; padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; pointer-events: none; }
+.side, #value, #position, #plane, #shade { padding: 0 6px; border-radius: 6px; background: #12161bcc; font-weight: 600; }
 .side:empty, #value:empty, #position:empty, #plane:empty, #shade:empty { display: none; }
+#side-left { grid-area: 2 / 1; justify-self: start; margin-left: 4px; }
+#side-right { grid-area: 2 / 2; justify-self: end; margin-right: 4px; }
 /* Next to another image, which may have other greys. */
-#shade { left: 4px; top: 4px; font-size: .9rem; font-variant-numeric: tabular-nums; }
+#shade { font-size: .9rem; font-variant-numeric: tabular-nums; }
 #frame:not(.two) #shade { display: none; }
-#plane { left: 4px; top: 4px; font-size: .9rem; }
+#plane { font-size: .9rem; }
 .planes #stage { cursor: crosshair; }
-#side-left { left: 4px; }
-#side-right { right: 4px; }
-#side-top { top: 4px; }
-#side-bottom { bottom: 4px; }
-/* What is said there does not cover them. */
-#stage:has(.hint:not([hidden])) :is(#side-top, #plane, #scale, #shade) { top: 3.4rem; }
-#stage:has(#gap:not([hidden])) :is(#side-bottom, #value, #position) { bottom: 3.4rem; }
-#value { left: 4px; bottom: 4px; font-variant-numeric: tabular-nums; white-space: pre; }
+#value { font-variant-numeric: tabular-nums; white-space: pre-wrap; }
 /* What each colour of the PET is worth, as it is drawn by `fusion.js`. */
-#scale { position: absolute; top: 4px; right: 4px; padding: 2px 6px; border-radius: 6px; background: #12161bcc; font-size: .9rem; font-weight: 600; pointer-events: none; }
+#scale { padding: 2px 6px; border-radius: 6px; background: #12161bcc; font-size: .9rem; font-weight: 600; }
 #scale-bar { display: block; height: 8px; min-width: 7em; border: 1px solid var(--line); background: linear-gradient(to right, #000, #f00 33.3%, #ff0 66.7%, #fff); }
 #scale.lost { color: var(--warn); }
 #scale.lost #scale-bar { display: none; }
@@ -234,10 +246,45 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #about-saving { color: var(--muted); }
 #not-saved { color: var(--warn); font-weight: 600; }
 #with-about { font-size: .95rem; }
-#position { right: 4px; bottom: 4px; font-size: .9rem; font-variant-numeric: tabular-nums; text-align: right; white-space: pre; }
-.hint { position: absolute; inset: 0 0 auto; padding: 6px 12px; background: #12161bd9; font-size: .95rem; text-align: center; pointer-events: none; }
+#position { font-size: .9rem; font-variant-numeric: tabular-nums; text-align: right; white-space: pre-wrap; }
+.hint { padding: 6px 12px; background: #12161bd9; font-size: .95rem; text-align: center; }
+.how-to { flex: 1 1 100%; color: var(--muted); font-size: .9rem; }
 /* Below, so as not to be over what is said of measuring. */
-#gap { position: absolute; inset: auto 0 0; padding: 6px 12px; background: #12161be6; color: var(--warn); font-weight: 600; text-align: center; pointer-events: none; }
+#gap { padding: 6px 12px; background: #12161be6; color: var(--warn); font-weight: 600; text-align: center; }
+/* Without room for three things in a row, the letter goes in one of its own, and
+   what is in the corners takes less. */
+@container (max-width: 20rem) {
+  .corners { grid-template-columns: auto auto; justify-content: space-between; gap: 2px 4px; }
+  .corners > .side { grid-area: 2 / 1 / 3 / -1; justify-self: center; }
+  :is(#scale, #position) { grid-column: 2; }
+  #over-bottom .corners > .side { grid-row: 1; }
+  #over-bottom .corners > :not(.side) { grid-row: 2; }
+  :is(#plane, #shade, #scale, #value, #position) { padding-inline: 4px; font-size: .8rem; line-height: 1.3; }
+  .hint, #gap { padding: 3px 8px; font-size: .85rem; line-height: 1.25; }
+}
+/* With little height a long message would take the letters out: it goes between them. */
+@container (max-width: 26rem) and (max-height: 17rem) {
+  .hint { position: absolute; inset: 46px 3.6rem auto; max-height: calc(100cqh - 78px); padding: 3px 8px; font-size: .75rem; line-height: 1.25; overflow: hidden; }
+}
+/* Nor height for all of it one below the other: each letter stays at its edge, what
+   is in the corners has at most what is above or below the two at the sides, and a
+   message goes between the four. What does not fit is cut, and never a letter. */
+@container (max-height: 12rem) or ((max-width: 20rem) and (max-height: 17rem)) {
+  .corners { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 2px; padding: 2px; }
+  .corners > .side, #over-bottom .corners > .side { grid-area: 1 / 2; }
+  .side { padding: 0 4px; font-size: .85rem; line-height: 20px; }
+  :is(#scale, #position) { grid-column: 3; }
+  #over-bottom .corners > :not(.side) { grid-row: 1; }
+  :is(#plane, #shade, #scale, #value, #position) { max-height: calc(50cqh - 14px); padding: 0 3px; font-size: .7rem; line-height: 1.2; overflow: hidden; }
+  #position { text-wrap: balance; }
+  #scale-bar { min-width: 0; }
+  .hint, #gap { position: absolute; inset: 24px 2.6rem auto; max-height: calc(100cqh - 48px); padding: 2px 4px; font-size: .75rem; line-height: 1.2; overflow: hidden; }
+  #gap { inset: auto 2.6rem 24px; }
+}
+/* A number must not lose its unit: what is cut has dots. */
+@container (max-height: 7.5rem) {
+  :is(#plane, #shade, #scale, #scale-none, #value, #position) { white-space: pre; text-overflow: ellipsis; overflow: hidden; }
+}
 #unreadable, #loading, #refused { position: absolute; padding: 16px; text-align: center; }
 #loading { color: var(--muted); animation: appear 0s .4s both; }
 @keyframes appear { from { visibility: hidden; } }
@@ -255,6 +302,21 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
 #speed { flex: none; }
 #pace { flex: 1 1 10em; color: var(--muted); font-size: .9rem; }
 #where { min-width: 5.5em; text-align: right; font-variant-numeric: tabular-nums; }
+/* Next to the buttons and the number there would be no slider left. */
+@container (max-width: 22rem) {
+  #slices { flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; margin-top: 4px; }
+  #track { flex: 1 1 100%; order: -1; }
+  #where { flex: 1; min-width: 0; order: 1; }
+}
+/* On a phone on its side height is what is missing: all in one row, and smaller. */
+@media (max-height: 29rem) {
+  @container (max-width: 22rem) {
+    #slices { flex-wrap: nowrap; gap: 4px; }
+    #slices button { min-width: 36px; padding: 4px; }
+    #track { flex: 1; order: 0; }
+    #where { flex: none; font-size: .8rem; }
+  }
+}
 #tools { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 #about-overall { flex: 1 1 100%; color: var(--muted); font-size: .9rem; }
 #view { align-items: center; }
@@ -351,9 +413,19 @@ input[type="range"] { flex: 1; min-width: 0; height: 32px; }
   #levels input { flex: 0 1 6em; width: 3em; }
   button, select { padding: 4px 10px; }
 }
+/* With two images and little width, what is said of both would take the height of
+   the images. */
+@media (min-width: 34rem) and (max-width: 63rem) and (min-aspect-ratio: 1/1) {
+  #together { gap: 2px 8px; font-size: .8rem; line-height: 1.25; }
+  #together button { padding: 2px 8px; }
+  #far { order: 1; min-height: 1.25em; }
+}
 /* A mouse needs less room than a finger. */
 @media (min-width: 34rem) and (min-aspect-ratio: 1/1) and (pointer: fine) {
   button, select { min-height: 34px; }
+}
+@media (min-width: 34rem) and (max-width: 63rem) and (min-aspect-ratio: 1/1) and (pointer: fine) {
+  #together button { min-height: 28px; }
 }
 /* With enough height the page does not scroll: the images have all of it, and only
    the panel goes up and down if it does not fit. Its place for the bar is always

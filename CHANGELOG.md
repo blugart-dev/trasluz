@@ -5,8 +5,8 @@ with `0.`, anything may change from one to the next.
 
 ## 0.1.0-beta.9
 
-Faults that public studies of other makers showed, and the reports of somebody else. None
-changes how an image is seen.
+Faults that public studies of other makers showed, the reports of somebody else, and what was
+over the images in a narrow window. None changes the images themselves.
 
 - **A report of another person among the images was not noticed.** The patient of the reports,
   PDF, 3D models, segmentations and plans in DICOM files is now compared with that of the images,
@@ -33,6 +33,16 @@ changes how an image is seen.
 - `series` says that a radiograph has no place in the patient. It called it a parse error.
 - A file whose data are not written in the way that its header says, and that other programs open,
   is one that does not follow the standard, and not a corrupt one.
+- **The letters of the sides of the patient are never under another text.** How to use a tool,
+  the numbers in the corners, the window and what was measured could cover them, above all
+  in a narrow window. How to use a tool is now said next to its button, and not over the image.
+  In very small images what does not fit in the corners ends in dots. A view that is saved has
+  each text where the screen has it.
+- With three planes or two series in a window some 800 pixels wide, the slider of the slices has a
+  row of its own: there were 30 pixels left for it. What is said of two series takes less
+  height there.
+- The page no longer asks for the place of the view of a whole PET, which has none: it was an
+  error 404 in the console of the browser, and nothing else.
 - The README says in which browsers the page has been tried, the real names of the files to
   download, and where there is a public study to try it with.
 
