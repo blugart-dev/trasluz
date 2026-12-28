@@ -14,6 +14,13 @@ static NOW: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
 /// All that was ever asked for.
 static EVER: AtomicUsize = AtomicUsize::new(0);
+/// What cannot be had.
+static CEILING: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Whether so much more would be too much.
+fn is_too_much(bytes: usize) -> bool {
+    NOW.load(Ordering::Relaxed).saturating_add(bytes) > CEILING.load(Ordering::Relaxed)
+}
 
 fn taken(bytes: usize) {
     let now = NOW.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -24,6 +31,9 @@ fn taken(bytes: usize) {
 // SAFETY: everything is left to the system; this only counts.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if is_too_much(layout.size()) {
+            return std::ptr::null_mut();
+        }
         taken(layout.size());
         // SAFETY: the caller keeps the same promises.
         unsafe { System.alloc(layout) }
@@ -36,6 +46,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, place: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if is_too_much(size) {
+            return std::ptr::null_mut();
+        }
         // As if both were there for a moment, which they often are.
         taken(size);
         // SAFETY: the caller keeps the same promises.
@@ -55,6 +68,26 @@ pub fn alone() -> MutexGuard<'static, ()> {
 }
 
 pub const MB: usize = 1 << 20;
+
+/// Memory past this is refused, as if the computer had no more.
+#[allow(dead_code)]
+pub fn never_over(bytes: usize) {
+    CEILING.store(bytes, Ordering::Relaxed);
+}
+
+/// Begins to look for the most there is at once: what there is now.
+#[allow(dead_code)]
+pub fn start() -> usize {
+    let now = NOW.load(Ordering::Relaxed);
+    MOST.store(now, Ordering::Relaxed);
+    now
+}
+
+/// The most there has been over what there was `before`.
+#[allow(dead_code)]
+pub fn most_since(before: usize) -> usize {
+    MOST.load(Ordering::Relaxed).saturating_sub(before)
+}
 
 /// Bytes that `work` asks for, even if it gives them back: how much it does.
 #[allow(dead_code)]

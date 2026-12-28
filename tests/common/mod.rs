@@ -57,7 +57,7 @@ pub const TAG_ITEM: Tag = (0xFFFE, 0xE000);
 pub const TAG_ITEM_DELIM: Tag = (0xFFFE, 0xE00D);
 pub const TAG_SEQ_DELIM: Tag = (0xFFFE, 0xE0DD);
 
-const LONG_VRS: [&str; 13] = [
+pub const LONG_VRS: [&str; 13] = [
     "OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV",
 ];
 
