@@ -497,6 +497,8 @@ pub(super) struct RawFields {
     pub(super) dimension_organization_uids: Vec<String>,
     pub(super) top_descriptors: FunctionalGroup,
     pub(super) has_modality_lut_sequence: bool,
+    /// Its pixels are decimals, which have an element of their own.
+    pub(super) has_float_pixels: bool,
     pub(super) has_enhanced_functional_groups: bool,
     pub(super) seen_per_frame_functional_groups: bool,
     pub(super) pixel_data: Option<PixelDataRaw>,

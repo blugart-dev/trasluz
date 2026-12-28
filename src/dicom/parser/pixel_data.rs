@@ -105,6 +105,7 @@ pub(super) fn parse_dataset(
         // has no pixels, zeros in place of its end look almost the same: only
         // they would hardly begin where an element ends.
         let complete = fields.pixel_data.is_some()
+            || fields.has_float_pixels
             || fields
                 .sop_class_uid
                 .as_deref()
@@ -155,6 +156,12 @@ pub(super) fn parse_dataset(
         }
         if header.tag == TAG_MODALITY_LUT_SEQUENCE {
             fields.has_modality_lut_sequence = true;
+        }
+        if matches!(
+            header.tag,
+            TAG_FLOAT_PIXEL_DATA | TAG_DOUBLE_FLOAT_PIXEL_DATA
+        ) {
+            fields.has_float_pixels = true;
         }
         if header.tag == TAG_SHARED_FUNCTIONAL_GROUPS_SEQUENCE
             || header.tag == TAG_PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE

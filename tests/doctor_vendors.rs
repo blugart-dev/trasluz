@@ -116,6 +116,38 @@ fn a_slice_sent_again_with_another_number_is_not_another_series() {
     }
 }
 
+/// A parametric map holds its pixels as decimals, in an element of their own.
+/// Trasluz does not read them, but there is nothing wrong with the file.
+#[test]
+fn an_image_of_decimal_numbers_is_not_corrupt() {
+    for (element, vr, bytes) in [(0x0008, "OF", 4), (0x0009, "OD", 8)] {
+        let mut spec = ct_slice(0, 1);
+        spec.modality = "MR".to_string();
+        let class = "1.2.840.10008.5.1.4.1.1.30";
+        extra_text(&mut spec, (0x0008, 0x0016), "UI", class);
+        let pixels = explicit_elem((0x7FE0, element), vr, &vec![0x3F; 24 * 20 * bytes]);
+        let whole = image_bytes_with_tag_replacements(&spec, &[(TAG_PIXEL_DATA, pixels)]);
+        let start = file_meta(TestSyntax::Explicit.transfer_syntax_uid()).len();
+        let mut deflated = file_meta("1.2.840.10008.1.2.1.99");
+        deflated.extend(deflate_stored(&whole[start..]));
+        for file in [&whole, &deflated] {
+            let dir = TempDir::new("vendors-decimals");
+            dir.write("IM0", file);
+            let json = doctor(dir.path());
+            assert_eq!(problems(&json), ["notice unsupported_image"], "{vr}");
+            assert_eq!(json["verdict_code"], "unchecked");
+            let listed = series_json(dir.path());
+            let reason = listed["skipped"][0]["reason"].as_str().unwrap();
+            assert!(reason.contains("unsupported"), "{reason}");
+            assert!(reason.contains("floating-point"), "{reason}");
+        }
+        // A part of it that is not there is still a loss.
+        let dir = TempDir::new("vendors-decimals-cut");
+        dir.write("IM0", &whole[..whole.len() - 100]);
+        assert_eq!(problems(&doctor(dir.path())), ["defect truncated_files"]);
+    }
+}
+
 /// Where other images differ, those that are equal are of other moments too.
 #[test]
 fn equal_slices_of_two_moments_stay_in_both() {

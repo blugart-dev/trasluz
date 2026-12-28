@@ -85,7 +85,10 @@ impl Keep {
             (Self::Image, TAG_DIMENSION_INDEX_SEQUENCE | TAG_DIMENSION_ORGANIZATION_SEQUENCE) => {
                 Part::Items(Self::Dimensions)
             }
-            (Self::Image, TAG_MODALITY_LUT_SEQUENCE) => Part::Presence,
+            (
+                Self::Image,
+                TAG_MODALITY_LUT_SEQUENCE | TAG_FLOAT_PIXEL_DATA | TAG_DOUBLE_FLOAT_PIXEL_DATA,
+            ) => Part::Presence,
             (Self::Image, tag) if is_detail_sequence(tag) => Part::Items(Self::Details),
             (Self::Groups, tag) if is_functional_group_field_sequence(tag) => {
                 Part::Items(Self::Groups)

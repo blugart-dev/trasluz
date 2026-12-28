@@ -81,6 +81,12 @@ pub(super) fn validate_image_fields(
             "SOP Class UID {sop_class} identifies a non-image DICOM object (not a supported grayscale image)"
         )));
     }
+    if fields.pixel_data.is_none() && fields.has_float_pixels {
+        return Err(Error::Unsupported(
+            "floating-point pixels (FloatPixelData or DoubleFloatPixelData) are not supported"
+                .to_string(),
+        ));
+    }
     if fields.pixel_data.is_none() {
         let sop_class = fields.sop_class_uid.as_deref();
         let non_image = match sop_class {

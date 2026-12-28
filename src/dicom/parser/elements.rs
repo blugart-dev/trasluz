@@ -74,6 +74,7 @@ impl RawFields {
             dimension_organization_uids: Vec::new(),
             top_descriptors: FunctionalGroup::default(),
             has_modality_lut_sequence: false,
+            has_float_pixels: false,
             has_enhanced_functional_groups: false,
             seen_per_frame_functional_groups: false,
             pixel_data: None,
