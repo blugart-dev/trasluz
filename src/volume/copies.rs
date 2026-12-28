@@ -82,10 +82,18 @@ fn same_number(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9 * left.abs()
 }
 
+/// Two files that say the same time of acquisition, whenever each was written.
+fn of_one_moment(left: &SliceCandidate, right: &SliceCandidate) -> bool {
+    left.image_index != right.image_index
+        && left.metadata.acquisition_time.is_some()
+        && left.metadata.acquisition_time == right.metadata.acquisition_time
+}
+
 fn exact_duplicate_equal(
     left: &SliceCandidate,
     right: &SliceCandidate,
     images: &[DicomImage],
+    renumbered: bool,
 ) -> bool {
     let Some(left_digest) = left.pixel_digest else {
         return false;
@@ -96,7 +104,9 @@ fn exact_duplicate_equal(
     if left.rows != right.rows || left.cols != right.cols || left.monochrome1 != right.monochrome1 {
         return false;
     }
-    if left.instance_number != right.instance_number {
+    if left.instance_number != right.instance_number
+        && (!renumbered || left.image_index == right.image_index)
+    {
         return false;
     }
     if images[left.image_index].modality != images[right.image_index].modality {
@@ -133,7 +143,9 @@ fn exact_duplicate_equal(
     if are_one_object(left, right, images) {
         return true;
     }
-    if lm.acquisition_time != rm.acquisition_time || lm.content_time != rm.content_time {
+    let same_times =
+        lm.acquisition_time == rm.acquisition_time && lm.content_time == rm.content_time;
+    if !same_times && !(renumbered && of_one_moment(left, right)) {
         return false;
     }
     let mut left_features = candidate_features(left, images);
@@ -161,20 +173,23 @@ fn widest_axis(candidates: &[SliceCandidate], group: &[usize]) -> usize {
         .unwrap_or(2)
 }
 
-pub(super) fn prune_exact_duplicates(
-    candidates: Vec<SliceCandidate>,
+/// The candidates that are copies of another one, `renumbered` if also with
+/// another number.
+fn copies_among(
+    candidates: &[SliceCandidate],
     images: &[DicomImage],
-) -> (Vec<SliceCandidate>, Vec<String>) {
+    renumbered: bool,
+) -> BTreeSet<usize> {
     let mut buckets: HashMap<(u128, Option<i32>), Vec<usize>> = HashMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if let Some(digest) = candidate.pixel_digest {
-            let key = (digest, candidate.instance_number);
-            buckets.entry(key).or_default().push(index);
+            let number = candidate.instance_number.filter(|_| !renumbered);
+            buckets.entry((digest, number)).or_default().push(index);
         }
     }
     let mut removed = BTreeSet::new();
     for mut group in buckets.into_values().filter(|group| group.len() > 1) {
-        let axis = widest_axis(&candidates, &group);
+        let axis = widest_axis(candidates, &group);
         let place = |index: usize| candidates[index].metadata.image_position[axis];
         group.sort_by(|&a, &b| place(a).total_cmp(&place(b)).then(a.cmp(&b)));
         let mut kept: Vec<usize> = Vec::with_capacity(group.len());
@@ -185,7 +200,7 @@ pub(super) fn prune_exact_duplicates(
                 near += 1;
             }
             let same = kept[near..].iter_mut().find(|other| {
-                exact_duplicate_equal(&candidates[**other], &candidates[index], images)
+                exact_duplicate_equal(&candidates[**other], &candidates[index], images, renumbered)
             });
             match same {
                 // The first file is the one that stays.
@@ -198,6 +213,38 @@ pub(super) fn prune_exact_duplicates(
                 None => kept.push(index),
             }
         }
+    }
+    removed
+}
+
+/// Without those `removed`, there is one image in each place.
+fn are_apart(candidates: &[SliceCandidate], removed: &BTreeSet<usize>) -> bool {
+    let mut left: Vec<usize> = (0..candidates.len())
+        .filter(|index| !removed.contains(index))
+        .collect();
+    let axis = widest_axis(candidates, &left);
+    let place = |index: usize| candidates[index].metadata.image_position;
+    left.sort_by(|&a, &b| place(a)[axis].total_cmp(&place(b)[axis]));
+    left.iter().enumerate().all(|(at, &one)| {
+        left[at + 1..]
+            .iter()
+            .take_while(|&&other| place(other)[axis] - place(one)[axis] <= DUPLICATE_EPS)
+            .all(|&other| {
+                (0..3).any(|axis| (place(other)[axis] - place(one)[axis]).abs() > DUPLICATE_EPS)
+            })
+    })
+}
+
+pub(super) fn prune_exact_duplicates(
+    candidates: Vec<SliceCandidate>,
+    images: &[DicomImage],
+) -> (Vec<SliceCandidate>, Vec<String>) {
+    // Some scanners and archives send a slice again as another image. Where other
+    // images differ in one place there are several moments, and those that are
+    // equal, such as the blank ones, are of each of them.
+    let mut removed = copies_among(&candidates, images, true);
+    if !removed.is_empty() && !are_apart(&candidates, &removed) {
+        removed = copies_among(&candidates, images, false);
     }
     let mut positions: Vec<f64> = removed
         .iter()

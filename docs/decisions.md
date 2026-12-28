@@ -352,6 +352,13 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   - Two files of one `SOPInstanceUID` with the same pixels are the same image even
     if a program rounded its positions or changed its times. With other pixels it is
     not known which one is right, and the series is refused as before.
+  - Some scanners and archives send a slice again as another image, with its own
+    `SOPInstanceUID` and `InstanceNumber`. It is a copy when the pixels, the place,
+    the scale, the grouping attributes and the `AcquisitionTime` are the same
+    (`ContentTime` may differ, as it says when each was written), but only if one
+    image is left in each place once all of these are dropped. If not, the series has
+    several moments, and slices that are equal in them, such as the blank ones,
+    belong to each.
   - Differing
   pixels at the same position are never merged; they are refused unless real
   distinguishing attributes allow splitting.
