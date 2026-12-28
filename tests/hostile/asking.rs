@@ -1,6 +1,6 @@
 //! What is asked of the viewer and of the MCP server, with sense or without it.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -118,17 +118,28 @@ pub fn some_requests(chance: &mut Chance, seeds: &Seeds) -> Files {
 
 /// Asks, says that there is no more and reads all of the answer.
 fn ask(port: u16, request: &[u8]) -> Vec<u8> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the viewer listens");
+    let mut stream = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(stream) => break stream,
+            // So many have been asked that the system has no ports left for a while.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::AddrInUse | ErrorKind::AddrNotAvailable
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => panic!("the viewer does not listen: {error}"),
+        }
+    };
     let _ = stream.write_all(request);
     let _ = stream.shutdown(Shutdown::Write);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let mut answer = Vec::new();
     // It may close before it has read everything.
     if let Err(error) = stream.read_to_end(&mut answer) {
-        let is_late = matches!(
-            error.kind(),
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-        );
+        let is_late = matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock);
         assert!(!is_late, "the viewer does not answer");
     }
     answer

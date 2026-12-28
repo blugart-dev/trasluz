@@ -150,7 +150,7 @@ impl Viewer {
             }
         }
         if let Ok(address) = self.listener.local_addr() {
-            let _ = TcpStream::connect(address);
+            until_done(|| TcpStream::connect(address));
         }
     }
 
@@ -227,6 +227,13 @@ impl Viewer {
     }
 }
 
+/// Tries again as long as it fails: the system may have no ports left for a while.
+fn until_done<T>(mut attempt: impl FnMut() -> io::Result<T>) {
+    while attempt().is_err() {
+        std::thread::sleep(TICK);
+    }
+}
+
 /// The head of a request, or why it is not read. Nothing if nobody spoke, was
 /// too slow, or it is time to end.
 fn read_head(
@@ -290,5 +297,24 @@ impl Answer<'_> {
             stream.write_all(piece)?;
         }
         stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a free port for a moment, it would have waited for ever.
+    #[test]
+    fn it_ends_even_if_it_cannot_wake_itself_up_at_first() {
+        let mut tries = 0;
+        until_done(|| {
+            tries += 1;
+            match tries {
+                1 | 2 => Err(io::Error::from(io::ErrorKind::AddrInUse)),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(tries, 3);
     }
 }
