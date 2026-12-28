@@ -216,7 +216,10 @@ See the performance and resource-bounds decisions in [decisions.md](decisions.md
 - **Robustness/privacy:** tests cover every-prefix truncation, random bytes,
   deep nesting, oversized declarations, malformed RLE/JPEG/JPEG-LS/JPEG 2000, hostile
   functional groups, and memory limits, and `tools/oracle` mutates JPEG 2000
-  streams and colour RLE/JPEG/JPEG-LS cines, but there is no coverage-guided fuzzing, formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
+  streams and colour RLE/JPEG/JPEG-LS cines. `tests/hostile` spoils files of every kind,
+  the requests to the viewer and the messages to the MCP server, thousands of each in
+  every run of the tests and as many as wanted by hand. It does not follow which code
+  has been reached: there is no coverage-guided fuzzing, formal verification, sanitizer run, 32-bit test, or multi-machine benchmark.
   Memory limits are caps on what the images need; only compressed data that
   no image needs is streamed. Default MCP mode avoids file-content
   and file-system strings by allow-list (not by text rewriting): invalid UIDs

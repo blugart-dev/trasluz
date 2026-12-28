@@ -657,6 +657,14 @@ fusion and what leaves it in [decisions-planes.md](decisions-planes.md).
   `tools/oracle/inflate_bombs.py` the memory of every command with small files
   that expand to a lot. `tests/memory/`, `tests/memory_many.rs` and
   `tests/memory_viewer.rs` count it in the tests.
+- `tests/hostile` tries broken files. The cases come from a seed, so a number is
+  enough to repeat one, and they run in programs apart: one that panics in any
+  thread, ends all of a sudden, takes too much memory or does not end is told by
+  its number. How many are tried is fixed, and not for how long, so that a slow
+  computer tries the same; the three minutes that a case may take are only to know
+  that it does not end. The stack is that of Windows, the smallest one. Other tests
+  there check that good files get to the end of each part, or the harness would try
+  only the door.
 - Rendering, scanning, and MCP caches enforce explicit dimension, file-size,
   memory, and cache limits to keep hostile or large inputs bounded.
 

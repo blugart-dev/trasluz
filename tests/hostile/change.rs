@@ -646,6 +646,47 @@ pub fn a_frame(chance: &mut Chance, bytes: &mut Vec<u8>, other: &[u8]) {
     bytes.splice(part.value..part.end, stream);
 }
 
+/// Another size, that the file and its streams agree on: a few bytes that say they are a
+/// very large image. If only one of them said it, nothing would be read.
+pub fn a_size(chance: &mut Chance, bytes: &mut [u8]) {
+    const SIDES: [u16; 14] = [
+        1, 2, 7, 9, 17, 64, 255, 256, 1000, 4096, 5000, 8192, 0x7FFF, 0xFFFF,
+    ];
+    let how = written(bytes);
+    let all = parts(bytes, 132, bytes.len(), how, 0);
+    let [rows, cols] = [(); 2].map(|()| *chance.pick(&SIDES));
+    for part in all.iter().filter(|part| part.end - part.value == 2) {
+        match part.tag {
+            TAG_ROWS => put(bytes, part.value, &how.of_short(rows)),
+            TAG_COLS => put(bytes, part.value, &how.of_short(cols)),
+            _ => {}
+        }
+    }
+    let one_tile = !chance.one_in(4);
+    for part in all.iter().filter(|part| part.tag == TAG_ITEM) {
+        let stream = &mut bytes[part.value..part.end];
+        for at in markers(stream) {
+            match stream[at + 1] {
+                0xC0 | 0xC1 | 0xC3 | 0xF7 => {
+                    put(stream, at + 5, &rows.to_be_bytes());
+                    put(stream, at + 7, &cols.to_be_bytes());
+                }
+                // Its place is at 0, and its tiles are as large if there is only one.
+                0x51 => {
+                    let size = [cols, rows].map(|side| u32::from(side).to_be_bytes());
+                    put(stream, at + 6, &size.concat());
+                    put(stream, at + 14, &[0; 8]);
+                    if one_tile {
+                        put(stream, at + 22, &size.concat());
+                        put(stream, at + 30, &[0; 8]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// What a ZIP says of its files, and of where it says it.
 pub fn a_zip(chance: &mut Chance, bytes: &mut Vec<u8>, other: &[u8]) {
     let is_head = |four: &[u8]| {

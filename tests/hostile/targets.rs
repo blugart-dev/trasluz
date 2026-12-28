@@ -10,7 +10,7 @@ use trasluz::volume::scan_directory;
 
 use crate::asking::{ask_server, ask_viewer, some_messages, some_requests};
 use crate::chance::Chance;
-use crate::change::{a_file, a_frame, a_zip, an_element, anywhere, times};
+use crate::change::{a_file, a_frame, a_size, a_zip, an_element, anywhere, times};
 use crate::common::doctor::*;
 use crate::common::facts::{USUAL, dosed};
 use crate::common::gunzip::gunzip;
@@ -156,6 +156,12 @@ fn a_codec(chance: &mut Chance, seeds: &Seeds) -> Files {
     };
     let other = chance.pick(made);
     let mut bytes = seed.bytes.clone();
+    if chance.one_in(8) {
+        a_size(chance, &mut bytes);
+        if chance.one_in(2) {
+            return vec![(seed.name.clone(), bytes)];
+        }
+    }
     for _ in 0..times(chance).min(4) {
         a_frame(chance, &mut bytes, &other.bytes);
     }

@@ -298,7 +298,8 @@ then asks for. `tests/languages.rs` has the list of those to compare.
 
 ## Invariants
 
-- Malformed or hostile input returns a typed error; it never panics.
+- Malformed or hostile input returns a typed error; it never panics
+  (`tests/hostile`).
 - Pixel and geometry data are never silently distorted: unrepresentable
   geometry is refused, while missing slices, lossy compression, and gantry tilt
   are reported as warnings.

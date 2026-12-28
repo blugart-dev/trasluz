@@ -47,6 +47,8 @@ cargo test --locked
 
 - **Tests.** A correction comes with a test that fails without it. Tests write their own DICOM
   files while they run (`tests/common`).
+- **Reading files.** If you change what reads them, try many broken ones too: the first lines of
+  `tests/hostile/main.rs` say how.
 - **Fixtures.** Only synthetic ones, with the program that makes them in `tools/oracle`.
 - **Dependencies.** No new ones without talking about it first. If they change,
   `THIRD-PARTY-LICENSES.txt` has to change too.
