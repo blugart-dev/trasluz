@@ -13,6 +13,7 @@
 //! have the files of a case and try only it, `TRASLUZ_HOSTILE_CASE=codecs:1:1234` (target, seed
 //! and number) and `one` instead of `many`.
 
+mod asking;
 mod chance;
 mod change;
 #[path = "../common/mod.rs"]
@@ -24,10 +25,12 @@ mod seeds;
 mod targets;
 mod work;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use chance::Chance;
 use seeds::Seeds;
+use serde_json::{Value, json};
 use targets::{ALL, named};
 
 const SEED: u64 = 1;
@@ -132,6 +135,61 @@ fn what_is_spoilt_was_good() {
             opens.err()
         );
     }
+}
+
+/// A PET that can be measured, with a CT under it.
+fn good_files() -> targets::Files {
+    let slices = targets::of_a_series(0, 9).into_iter().enumerate();
+    let under = (0..9).map(|at| (format!("CT/I{at}"), targets::under(at)));
+    slices.map(targets::numbered).chain(under).collect()
+}
+
+/// If all of it was refused at the door, nothing would be tried behind it.
+#[test]
+fn what_is_asked_of_the_viewer_can_be_done() {
+    let folder = common::TempDir::new("hostile-good");
+    targets::write(folder.path(), &good_files());
+    let answers = asking::answers_of_the_viewer(folder.path(), &[]).expect("it opens");
+    let routes = asking::of_the_page();
+    for (start, end) in [
+        ("p/", "-sag"),
+        ("i/", "-cor/1"),
+        ("f/", "/1"),
+        ("f/", "-cor/1"),
+        ("v/", "/41p"),
+    ] {
+        let is_done = routes.iter().zip(&answers).any(|(route, answer)| {
+            route.starts_with(start) && route.ends_with(end) && answer.starts_with(b"HTTP/1.1 200")
+        });
+        assert!(is_done, "{start}{end}");
+    }
+}
+
+#[test]
+fn what_is_asked_of_the_server_can_be_done() {
+    let folder = common::TempDir::new("hostile-good");
+    targets::write(folder.path(), &good_files());
+    let mut chance = Chance::of(SEED, "calls", 0);
+    let calls: Vec<Value> = (0..150).map(|_| asking::a_call(&mut chance)).collect();
+    let messages: Vec<Vec<u8>> = calls
+        .iter()
+        .map(|call| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}))
+        .map(|message| message.to_string().into_bytes())
+        .collect();
+    let messages: Vec<&[u8]> = messages.iter().map(|one| &one[..]).collect();
+    let answers = asking::answers_of_the_server(folder.path(), &messages);
+    assert_eq!(answers.len(), calls.len());
+    let is_done = |answer: &Option<Value>| {
+        let result = answer.as_ref().map(|one| &one["result"]);
+        result.is_some_and(|result| result.is_object() && result["isError"] != true)
+    };
+    let done: BTreeSet<&str> = calls
+        .iter()
+        .zip(&answers)
+        .filter(|(_, answer)| is_done(answer))
+        .filter_map(|(call, _)| call["name"].as_str())
+        .collect();
+    assert_eq!(done.len(), 10, "{done:?}");
 }
 
 /// The same case is the same bytes, and another one is not.
