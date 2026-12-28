@@ -4,6 +4,7 @@ use crate::error::Error;
 
 use super::primitives::parse_error;
 use super::types::{FrameMetadata, FunctionalGroup, RawFields, ValidatedImage};
+use super::validate::WITHOUT_PLACE;
 
 /// That of a DICOMDIR, whatever its name is.
 pub(super) const INDEX_SOP_CLASS: &str = "1.2.840.10008.1.3.10";
@@ -225,13 +226,16 @@ pub(super) fn frame_metadata_from_group(
         Some(index) => format!(" for frame {index} in shared/per-frame functional groups"),
         None => String::new(),
     };
+    let without_place = |missing: &str| {
+        Error::Unsupported(format!(
+            "{WITHOUT_PLACE} (missing {missing}{location}); it can be viewed, but not used as a volume"
+        ))
+    };
     let pixel_spacing_mm = match fg.pixel_spacing {
         Some(spacing) => spacing,
         None if allow_missing_geometry => fg.pixel_shape.unwrap_or([1.0, 1.0]),
         None => {
-            return Err(parse_error(format!(
-                "missing PixelSpacing (0028,0030){location}"
-            )));
+            return Err(without_place("PixelSpacing (0028,0030)"));
         }
     };
     if pixel_spacing_mm[0] <= 0.0 || pixel_spacing_mm[1] <= 0.0 {
@@ -243,9 +247,7 @@ pub(super) fn frame_metadata_from_group(
         Some(position) => position,
         None if allow_missing_geometry => [0.0, 0.0, 0.0],
         None => {
-            return Err(parse_error(format!(
-                "missing ImagePositionPatient (0020,0032){location}"
-            )));
+            return Err(without_place("ImagePositionPatient (0020,0032)"));
         }
     };
     if !image_position.iter().all(|value| value.is_finite()) {
@@ -257,9 +259,7 @@ pub(super) fn frame_metadata_from_group(
         Some(orientation) => orientation,
         None if allow_missing_geometry => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
         None => {
-            return Err(parse_error(format!(
-                "missing ImageOrientationPatient (0020,0037){location}"
-            )));
+            return Err(without_place("ImageOrientationPatient (0020,0037)"));
         }
     };
     if !image_orientation.iter().all(|value| value.is_finite()) {

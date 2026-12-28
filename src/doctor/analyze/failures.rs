@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::dicom::{DicomSummary, NOTHING_INSIDE, TransferSyntax};
+use crate::dicom::{DicomSummary, NOTHING_INSIDE, TransferSyntax, WITHOUT_PLACE};
 use crate::doctor::media::ReadError;
 use crate::doctor::{FileIssue, Issue, Language, Severity};
 use crate::error::Error;
@@ -46,7 +46,9 @@ pub(super) fn is_no_geometry_error(error: &Error) -> bool {
         ]
         .iter()
         .any(|tag| message.contains(tag)),
-        Error::Unsupported(message) => message.contains("without per-frame image positions"),
+        Error::Unsupported(message) => {
+            message.contains(WITHOUT_PLACE) || message.contains("without per-frame image positions")
+        }
         _ => false,
     }
 }

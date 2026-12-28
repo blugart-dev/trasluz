@@ -11,11 +11,11 @@ mod uncompressed_encap;
 pub(crate) use deflate::{Inflater, inflate_raw, inflate_raw_prefix};
 pub(crate) use parser::{
     CharacterSet, Content, Details, DicomSummary, Element, FileKind, Geometry, Irregularity,
-    NOTHING_INSIDE, Reading, Region, Scale, StoredPixels, configured_decode_memory_budget,
-    decoded_digests, digest_of, extract_series_uid, irregularities, is_unknown_character,
-    pack_raw_sample, parse_dicom_metadata, parse_dicom_selected_frames, parse_dicomdir,
-    read_frames, reduce_file, scan_dicom_summary, starts_with_data_set, stored_pixels, walk,
-    whole_file, with_file_header,
+    NOTHING_INSIDE, Reading, Region, Scale, StoredPixels, WITHOUT_PLACE,
+    configured_decode_memory_budget, decoded_digests, digest_of, extract_series_uid,
+    irregularities, is_unknown_character, pack_raw_sample, parse_dicom_metadata,
+    parse_dicom_selected_frames, parse_dicomdir, read_frames, reduce_file, scan_dicom_summary,
+    starts_with_data_set, stored_pixels, walk, whole_file, with_file_header,
 };
 pub use parser::{
     DEFAULT_DECODE_MEMORY_BUDGET_BYTES, DicomImage, DimensionIndexDefinition, Frame, FrameMetadata,

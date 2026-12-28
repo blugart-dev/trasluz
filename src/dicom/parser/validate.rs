@@ -23,6 +23,10 @@ use super::types::{
 /// one: it is not that a part of it has been lost.
 pub(crate) const NOTHING_INSIDE: &str = "the file says it is an image and holds none";
 
+/// Of an image that is whole and does not say where it lies: it is not that the
+/// file is wrong, but it cannot be a part of a volume.
+pub(crate) const WITHOUT_PLACE: &str = "an image without a place in the patient";
+
 /// Whether an image must say where it lies in the patient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Geometry {

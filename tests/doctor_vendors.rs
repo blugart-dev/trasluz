@@ -175,6 +175,26 @@ fn a_position_kept_in_another_place_is_not_said_to_be_missing() {
     }
 }
 
+/// A radiograph is whole without a place in the patient.
+#[test]
+fn a_flat_image_is_left_out_of_the_series_without_an_error_of_parsing() {
+    for missing in [TAG_IPP, TAG_IOP, TAG_PIXEL_SPACING] {
+        let mut spec = ct_slice(0, 1);
+        spec.modality = "DX".to_string();
+        let dir = TempDir::new("vendors-flat");
+        let bytes = image_bytes_with_tag_replacements(&spec, &[(missing, Vec::new())]);
+        dir.write("IM0", &bytes);
+        assert_healthy(&doctor(dir.path()));
+        let listed = series_json(dir.path());
+        let reason = listed["skipped"][0]["reason"].as_str().unwrap();
+        assert!(!reason.contains("parse error"), "{reason}");
+        assert!(
+            reason.contains("without a place in the patient"),
+            "{reason}"
+        );
+    }
+}
+
 /// Where other images differ, those that are equal are of other moments too.
 #[test]
 fn equal_slices_of_two_moments_stay_in_both() {
