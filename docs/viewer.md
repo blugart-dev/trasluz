@@ -5,7 +5,7 @@ What it does when a copy is dropped on it, and all that the page of the images h
 
 ## Check a disc, folder or ZIP without a terminal
 
-Drop it on the icon of `trasluz.exe`. The program opens every image, saves a
+Drop it on the icon of the program. The program opens every image, saves a
 report and shows the images in the browser, with the report one click away. If
 no image opens, or there is nothing in them, it opens the report. If there are no
 studies, it says what to give it instead, and saves nothing. A double click

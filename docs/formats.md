@@ -152,6 +152,8 @@ See the performance and resource-bounds decisions in [decisions.md](decisions.md
   studies, which are not included, and never next to a scanner nor in a clinic. Lossy compressed values are approximations and
   must not be treated as quantitative measurements; compression method/ratio
   metadata beyond the warning is not surfaced.
+- **Whose the reports are.** The check compares the patients of the images. Reports, PDF
+  and annotations are counted, and that one is of another person is not noticed.
 - **Positions kept elsewhere.** A reconstructed SPECT says where it lies inside
   `DetectorInformationSequence` (0054,0022), and the mosaics of United Imaging in
   private elements. They are not read: these images are seen one by one, without 3D,

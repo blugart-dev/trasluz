@@ -20,7 +20,7 @@ Imaging Archive, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 ## Status
 
-**Beta** (0.1.0-beta.8). Anything may change from one version to the next.
+**Beta** (0.1.0-beta.9). Anything may change from one version to the next.
 
 - **No clinician has tried it.** The way it measures, above all in a PET, has not been
   reviewed by a specialist.
@@ -31,6 +31,9 @@ Imaging Archive, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
   decoders were compared with OpenJPEG, libjpeg-turbo and CharLS (`tools/oracle`). It was
   also tried on public studies.
   That is not a validation.
+- **The page has been tried in Chrome and Edge on Windows, and nowhere else**: the two share an
+  engine. It has not been tried in Firefox, in Safari or on a real phone or tablet. The tests of
+  the page run in Node, without a browser.
 - It speaks English, Spanish, French, German, Portuguese and Italian. **No native speaker has
   reviewed the last four.**
 
@@ -52,9 +55,12 @@ the files. It never changes the copy.
 ## Download and use it
 
 1. Get the file for your computer from the
-   [releases](https://github.com/blugart-dev/trasluz/releases): `windows-x64.exe`,
-   `macos-arm64.zip` (Macs with an Apple chip) or `linux-x64.tar.gz`. On a Mac or on Linux,
-   open it to get the program.
+   [releases](https://github.com/blugart-dev/trasluz/releases). Its name has the version:
+   - Windows: `trasluz-0.1.0-beta.9-windows-x64.exe`, which is the program itself.
+   - Macs with an Apple chip: `trasluz-0.1.0-beta.9-macos-arm64.zip`.
+   - Linux: `trasluz-0.1.0-beta.9-linux-x64.tar.gz`.
+
+   On a Mac or on Linux, open it: the program is `trasluz`, in the folder that comes out.
 2. **Windows:** drop the disc, folder or ZIP on the icon of the program.
    **Mac:** double-click the program, drop the folder on the window that opens, and press Enter.
    **Linux:** in a terminal, `./trasluz` and the folder.
@@ -69,6 +75,14 @@ it from the page above.
   & Security*, and choose *Open Anyway* near the end.
 - To check the download, compare it with its `.sha256` file: `certutil -hashfile FILE SHA256` on
   Windows, `shasum -a 256 FILE` on the others.
+
+### No images at hand?
+
+The chest CT of the picture above is of LIDC-IDRI, a public collection of The Cancer Imaging
+Archive without the identity of the patients: <https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX>.
+Its series is in [docs/images/README.md](docs/images/README.md). The collection is large, so get
+only one patient, and read its licence before you publish anything of it. Trasluz has no images
+of its own: its tests make synthetic ones.
 
 ### Privacy
 
@@ -94,6 +108,15 @@ trasluz tags <file>                            the elements of a file
 trasluz mcp <dir>                              the MCP server
 trasluz help
 ```
+
+Here `trasluz` is the program, wherever it is. The one that you downloaded for Windows has a longer
+name: write that, or give the file the name `trasluz.exe`. From its folder, for the disc in drive D:
+
+```text
+.\trasluz-0.1.0-beta.9-windows-x64.exe doctor D:\
+```
+
+On a Mac or on Linux, from the folder that came out, it is `./trasluz doctor` and the folder.
 
 The exit code of `doctor` is its verdict, so a script can trust it. Options, JSON and exit codes
 are in [docs/cli.md](docs/cli.md).
